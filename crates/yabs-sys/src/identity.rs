@@ -91,6 +91,57 @@ pub fn unix_secs_to_rfc3339(secs: u64) -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
+
+/// 纯本地采集主机标识（绝不发起任何外网请求），供 yabs-privacy 默认脱敏或审计使用
+pub fn collect_host_identity() -> yabs_core::model::HostIdentity {
+    let hostname = read_hostname();
+    let primary_ip = detect_local_route_ip();
+    let product_uuid = read_trimmed("/sys/class/dmi/id/product_uuid");
+    let bios_serial = read_trimmed("/sys/class/dmi/id/product_serial")
+        .or_else(|| read_trimmed("/sys/class/dmi/id/board_serial"));
+
+    yabs_core::model::HostIdentity {
+        hostname,
+        primary_ip,
+        product_uuid,
+        bios_serial,
+    }
+}
+
+fn read_trimmed(path: &str) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(unix)]
+fn read_hostname() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most buf.len() bytes into buf
+    unsafe {
+        if libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) == 0 {
+            buf[255] = 0;
+            return CStr::from_ptr(buf.as_ptr() as *const libc::c_char)
+                .to_string_lossy()
+                .into_owned();
+        }
+    }
+    read_trimmed("/etc/hostname").unwrap_or_else(|| "unknown-host".to_string())
+}
+
+#[cfg(not(unix))]
+fn read_hostname() -> String {
+    "unknown-host".to_string()
+}
+
+/// 仅通过内核路由表查询默认出站网卡 IP（UDP connect 不发送任何网络数据包，100% 离线安全）
+fn detect_local_route_ip() -> Option<String> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("192.0.2.1:80").ok()?;
+    Some(sock.local_addr().ok()?.ip().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

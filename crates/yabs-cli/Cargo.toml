@@ -14,6 +14,8 @@ serde.workspace = true
 serde_json.workspace = true
 yabs-bench = { path = "../yabs-bench" }
 yabs-core = { path = "../yabs-core" }
+yabs-privacy = { path = "../yabs-privacy" }
+yabs-report = { path = "../yabs-report" }
 yabs-supplychain = { path = "../yabs-supplychain" }
 yabs-sys = { path = "../yabs-sys" }
 yabs-telemetry = { path = "../yabs-telemetry" }

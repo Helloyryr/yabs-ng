@@ -1,1 +1,1 @@
-//! yabs-privacy module (RFC scaffold)
+pub mod redact;

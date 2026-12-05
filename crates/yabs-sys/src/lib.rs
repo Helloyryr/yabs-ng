@@ -35,6 +35,7 @@ pub fn collect_system_fingerprint(workdir: &Path) -> SystemFingerprint {
         .unwrap_or(0);
 
     SystemFingerprint {
+        host: identity::collect_host_identity(),
         distro,
         kernel_release: identity::kernel_release(),
         arch: std::env::consts::ARCH.to_string(),

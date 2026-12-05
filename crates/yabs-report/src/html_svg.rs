@@ -1,0 +1,356 @@
+use crate::format::{escape_html, format_bw_mbps, format_bytes, format_iops, short_hash};
+use std::fmt::Write;
+use yabs_core::bench_model::{FullRunReport, TelemetryPoint};
+use yabs_core::envelope::IsolationMode;
+use yabs_core::rating::Tier;
+
+const REPORT_TEMPLATE: &str = include_str!("templates/report.html");
+
+pub fn render_html(report: &FullRunReport) -> String {
+    let env = &report.envelope;
+    let sys = &report.system;
+    let cpu = &report.cpu;
+    let st = &report.stability;
+
+    let tier_color = match report.verdict.tier {
+        Tier::LowEnd => "#22c55e",
+        Tier::MidRange => "#3b82f6",
+        Tier::HighEnd => "#a855f7",
+        Tier::Flagship => "#f97316",
+    };
+
+    let mode_badge = if report.network.offline_skipped {
+        "Offline-First · Zero-Upload"
+    } else {
+        "Net-Probe · Zero-Upload"
+    };
+    let privacy_badge = if env.redacted {
+        "Privacy: Redacted"
+    } else {
+        "Privacy: Raw"
+    };
+    let iso_badge = match &env.isolation_mode {
+        IsolationMode::StrictPinned { harness_cpu, .. } => format!("StrictPinned (CPU {harness_cpu})"),
+        IsolationMode::LogicalSeparated { harness_cpu } => format!("LogicalSeparated (CPU {harness_cpu})"),
+        IsolationMode::SharedCoreBestEffort { .. } => "Shared-1vCPU".to_string(),
+    };
+
+    let warnings_html = if report.verdict.warnings.is_empty() {
+        String::new()
+    } else {
+        let mut ul = String::from("<ul class=\"warn-list\">");
+        for w in &report.verdict.warnings {
+            let _ = write!(ul, "<li>{}</li>", escape_html(w));
+        }
+        ul.push_str("</ul>");
+        ul
+    };
+
+    let svg_telemetry = render_telemetry_svg(&report.telemetry_series);
+    let svg_radar = render_radar_svg(report);
+    let disk_section = render_disk_html(report);
+    let net_section = render_net_html(report);
+    let env_rows = render_envelope_rows(report);
+
+    REPORT_TEMPLATE
+        .replace("{{TITLE_SUFFIX}}", &escape_html(&env.timestamp_utc))
+        .replace("{{TOOL_VERSION}}", &escape_html(&env.tool_version))
+        .replace("{{TIMESTAMP_UTC}}", &escape_html(&env.timestamp_utc))
+        .replace("{{PRNG_SEED}}", &format!("{:#010x}", env.prng_seed))
+        .replace("{{BINARY_SHA_SHORT}}", &escape_html(&short_hash(&env.binary_sha256)))
+        .replace("{{MODE_BADGE}}", mode_badge)
+        .replace("{{PRIVACY_BADGE}}", privacy_badge)
+        .replace("{{ISOLATION_BADGE}}", &escape_html(&iso_badge))
+        .replace("{{VERDICT_COLOR}}", tier_color)
+        .replace(
+            "{{VERDICT_CLASS}}",
+            if report.verdict.downgraded { "downgraded" } else { "" },
+        )
+        .replace("{{VERDICT_TITLE}}", &escape_html(&report.verdict.final_title))
+        .replace("{{TIER_NAME}}", &escape_html(&report.verdict.tier_name))
+        .replace("{{RECOMMENDED_USES}}", &escape_html(&report.verdict.recommended_uses))
+        .replace("{{WARNINGS_HTML}}", &warnings_html)
+        .replace("{{SC_SCORE}}", &format!("{:.1}", cpu.calibrated_single_score))
+        .replace("{{MC_SCORE}}", &format!("{:.1}", cpu.calibrated_multi_score))
+        .replace("{{CPU_THREADS}}", &cpu.threads_used.to_string())
+        .replace(
+            "{{STEAL_SUMMARY}}",
+            &format!("{:.1}% / {:.1}%", st.avg_steal_pct, st.p95_steal_pct),
+        )
+        .replace(
+            "{{DECAY_SUMMARY}}",
+            &format!("-{:.1}%", cpu.burst_to_sustained_decay_pct),
+        )
+        .replace("{{SVG_TELEMETRY}}", &svg_telemetry)
+        .replace("{{SVG_RADAR}}", &svg_radar)
+        .replace("{{DISK_ENGINE}}", &escape_html(&report.disk.engine))
+        .replace("{{DISK_SECTION}}", &disk_section)
+        .replace("{{NET_SECTION}}", &net_section)
+        .replace("{{ENVELOPE_ROWS}}", &env_rows)
+        .replace("{{HOST_ARCH}}", &escape_html(&sys.arch))
+}
+
+/// 生成 1Hz 算力吞吐（蓝线）与 %Steal（红柱 + 5% 预警线）双轴矢量 SVG
+fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
+    let w = 480.0f64;
+    let h = 220.0f64;
+    let pad_l = 44.0f64;
+    let pad_r = 38.0f64;
+    let pad_t = 18.0f64;
+    let pad_b = 30.0f64;
+    let plot_w = w - pad_l - pad_r;
+    let plot_h = h - pad_t - pad_b;
+
+    if series.is_empty() {
+        return format!(
+            "<svg viewBox=\"0 0 {w} {h}\"><text x=\"240\" y=\"110\" text-anchor=\"middle\" fill=\"#93a3c8\" font-size=\"13\">No 1Hz telemetry samples recorded</text></svg>"
+        );
+    }
+
+    let max_ops = series
+        .iter()
+        .map(|p| p.ops_score)
+        .fold(100.0f64, f64::max)
+        * 1.15;
+    let max_steal = series
+        .iter()
+        .map(|p| p.steal_pct as f64)
+        .fold(20.0f64, f64::max);
+
+    let n = series.len();
+    let x_for = |i: usize| -> f64 {
+        if n <= 1 {
+            pad_l + plot_w / 2.0
+        } else {
+            pad_l + (i as f64 / (n - 1) as f64) * plot_w
+        }
+    };
+    let y_ops = |v: f64| -> f64 { pad_t + plot_h * (1.0 - (v / max_ops).clamp(0.0, 1.0)) };
+    let y_steal = |v: f64| -> f64 { pad_t + plot_h * (1.0 - (v / max_steal).clamp(0.0, 1.0)) };
+
+    let mut ops_pts = String::new();
+    let mut steal_bars = String::new();
+    let bar_w = (plot_w / (n.max(1) as f64) * 0.55).clamp(4.0, 26.0);
+
+    for (i, p) in series.iter().enumerate() {
+        let x = x_for(i);
+        let yo = y_ops(p.ops_score);
+        let _ = write!(ops_pts, "{x:.1},{yo:.1} ");
+
+        let ys = y_steal(p.steal_pct as f64);
+        let bh = (pad_t + plot_h - ys).max(1.0);
+        let color = if p.steal_pct > 5.0 { "#ef4444" } else { "#f59e0b" };
+        let _ = write!(
+            steal_bars,
+            "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"{color}\" fill-opacity=\"0.38\" rx=\"2\"/>",
+            x - bar_w / 2.0,
+            ys,
+            bar_w,
+            bh
+        );
+    }
+
+    let warn_y = y_steal(5.0);
+    format!(
+        "<svg viewBox=\"0 0 {w} {h}\" role=\"img\" aria-label=\"1Hz Telemetry Chart\">\
+         <line x1=\"{pad_l}\" y1=\"{pad_t}\" x2=\"{pad_l}\" y2=\"{b}\" stroke=\"#334155\" stroke-width=\"1\"/>\
+         <line x1=\"{pad_l}\" y1=\"{b}\" x2=\"{r}\" y2=\"{b}\" stroke=\"#334155\" stroke-width=\"1\"/>\
+         <line x1=\"{pad_l}\" y1=\"{warn_y:.1}\" x2=\"{r}\" y2=\"{warn_y:.1}\" stroke=\"#ef4444\" stroke-dasharray=\"4 3\" stroke-width=\"1\"/>\
+         <text x=\"{r}\" y=\"{wl:.1}\" text-anchor=\"end\" fill=\"#ef4444\" font-size=\"10\">5% Steal Threshold</text>\
+         {steal_bars}\
+         <polyline fill=\"none\" stroke=\"#60a5fa\" stroke-width=\"2.4\" points=\"{ops_pts}\"/>\
+         <text x=\"{pad_l}\" y=\"12\" fill=\"#60a5fa\" font-size=\"10\">Throughput (max {max_ops:.0})</text>\
+         <text x=\"{r}\" y=\"12\" text-anchor=\"end\" fill=\"#f59e0b\" font-size=\"10\">%Steal (max {max_steal:.0}%)</text>\
+         <text x=\"{mid}\" y=\"{lbl_y}\" text-anchor=\"middle\" fill=\"#93a3c8\" font-size=\"10\">Elapsed Seconds (1Hz Samples: {n})</text>\
+         </svg>",
+        b = pad_t + plot_h,
+        r = pad_l + plot_w,
+        wl = (warn_y - 3.0).max(12.0),
+        mid = pad_l + plot_w / 2.0,
+        lbl_y = h - 8.0
+    )
+}
+
+/// 四维能力雷达图（单核定级 / 多核扩展 / 稳定性 / 4K 随机 I/O）
+fn render_radar_svg(report: &FullRunReport) -> String {
+    let cx = 200.0f64;
+    let cy = 112.0f64;
+    let radius = 78.0f64;
+
+    let sc_norm = (report.cpu.calibrated_single_score / 2800.0).clamp(0.08, 1.0);
+    let ideal_mc = report.cpu.calibrated_single_score * (report.cpu.threads_used.max(1) as f64);
+    let mc_eff = if ideal_mc > 0.0 {
+        (report.cpu.calibrated_multi_score / ideal_mc).clamp(0.1, 1.0)
+    } else {
+        0.5
+    };
+    let stability_penalty = (report.stability.avg_steal_pct * 4.0
+        + report.stability.cgroup_throttled_pct * 3.0
+        + report.cpu.burst_to_sustained_decay_pct * 2.0)
+        / 100.0;
+    let stab_norm = (1.0 - stability_penalty).clamp(0.08, 1.0);
+    let disk_4k_iops = report
+        .disk
+        .blocks
+        .first()
+        .map(|b| b.read_iops + b.write_iops)
+        .unwrap_or(0.0);
+    let disk_norm = if disk_4k_iops > 0.0 {
+        (disk_4k_iops / 40_000.0).clamp(0.1, 1.0)
+    } else {
+        0.1
+    };
+
+    // 4 轴方位: 上(单核), 右(稳定性), 下(4K Disk), 左(多核效率)
+    let p_top = (cx, cy - radius * sc_norm);
+    let p_right = (cx + radius * stab_norm, cy);
+    let p_bottom = (cx, cy + radius * disk_norm);
+    let p_left = (cx - radius * mc_eff, cy);
+
+    let poly = format!(
+        "{:.1},{:.1} {:.1},{:.1} {:.1},{:.1} {:.1},{:.1}",
+        p_top.0, p_top.1, p_right.0, p_right.1, p_bottom.0, p_bottom.1, p_left.0, p_left.1
+    );
+
+    let mut rings = String::new();
+    for step in [0.33, 0.66, 1.0] {
+        let r = radius * step;
+        let _ = write!(
+            rings,
+            "<polygon points=\"{cx:.1},{t:.1} {ri:.1},{cy:.1} {cx:.1},{bo:.1} {le:.1},{cy:.1}\" fill=\"none\" stroke=\"#334155\" stroke-width=\"1\"/>",
+            t = cy - r,
+            ri = cx + r,
+            bo = cy + r,
+            le = cx - r
+        );
+    }
+
+    format!(
+        "<svg viewBox=\"0 0 400 220\" role=\"img\" aria-label=\"Capability Radar\">\
+         {rings}\
+         <line x1=\"{cx}\" y1=\"{t}\" x2=\"{cx}\" y2=\"{bo}\" stroke=\"#334155\" stroke-width=\"1\"/>\
+         <line x1=\"{le}\" y1=\"{cy}\" x2=\"{ri}\" y2=\"{cy}\" stroke=\"#334155\" stroke-width=\"1\"/>\
+         <polygon points=\"{poly}\" fill=\"#60a5fa\" fill-opacity=\"0.32\" stroke=\"#60a5fa\" stroke-width=\"2.2\"/>\
+         <text x=\"{cx}\" y=\"20\" text-anchor=\"middle\" fill=\"#93a3c8\" font-size=\"11\">Single-Core ({sc:.0}%)</text>\
+         <text x=\"378\" y=\"{cy}\" text-anchor=\"end\" fill=\"#93a3c8\" font-size=\"11\">Stability ({st:.0}%)</text>\
+         <text x=\"{cx}\" y=\"212\" text-anchor=\"middle\" fill=\"#93a3c8\" font-size=\"11\">4K Disk I/O ({dk:.0}%)</text>\
+         <text x=\"22\" y=\"{cy}\" text-anchor=\"start\" fill=\"#93a3c8\" font-size=\"11\">MC Scaling ({mc:.0}%)</text>\
+         </svg>",
+        t = cy - radius,
+        bo = cy + radius,
+        le = cx - radius,
+        ri = cx + radius,
+        sc = sc_norm * 100.0,
+        st = stab_norm * 100.0,
+        dk = disk_norm * 100.0,
+        mc = mc_eff * 100.0
+    )
+}
+
+fn render_disk_html(report: &FullRunReport) -> String {
+    if let Some(reason) = &report.disk.skipped_reason {
+        return format!("<p class=\"mono\">Skipped: {}</p>", escape_html(reason));
+    }
+    let mut s = String::from(
+        "<table><thead><tr><th>Block</th><th class=\"num\">Read BW (IOPS)</th><th class=\"num\">Write BW (IOPS)</th><th class=\"num\">P50 Lat</th><th class=\"num\">P99 Lat</th></tr></thead><tbody>",
+    );
+    for b in &report.disk.blocks {
+        let _ = write!(
+            s,
+            "<tr><td class=\"mono\">{}</td><td class=\"num\">{} ({})</td><td class=\"num\">{} ({})</td><td class=\"num\">{:.2} ms</td><td class=\"num\">{:.2} ms</td></tr>",
+            escape_html(&b.block_size),
+            format_bw_mbps(b.read_bw_mbps),
+            format_iops(b.read_iops),
+            format_bw_mbps(b.write_bw_mbps),
+            format_iops(b.write_iops),
+            b.latency_p50_ms,
+            b.latency_p99_ms
+        );
+    }
+    s.push_str("</tbody></table>");
+    s
+}
+
+fn render_net_html(report: &FullRunReport) -> String {
+    if report.network.offline_skipped {
+        return "<p class=\"mono\">Offline-first policy active: zero external network requests executed.</p>".to_string();
+    }
+    let mut s = String::from(
+        "<table><thead><tr><th>Region</th><th>Provider</th><th>Endpoint</th><th class=\"num\">TCP RTT</th><th>Status</th></tr></thead><tbody>",
+    );
+    for n in &report.network.nodes {
+        let rtt = n
+            .rtt_ms
+            .map(|v| format!("{v:.1} ms"))
+            .unwrap_or_else(|| "--".to_string());
+        let _ = write!(
+            s,
+            "<tr><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
+            escape_html(&n.region),
+            escape_html(&n.provider),
+            escape_html(&n.host),
+            rtt,
+            escape_html(&n.status)
+        );
+    }
+    s.push_str("</tbody></table>");
+    s
+}
+
+fn render_envelope_rows(report: &FullRunReport) -> String {
+    let e = &report.envelope;
+    let s = &report.system;
+    let rows: Vec<(&str, String)> = vec![
+        ("Binary SHA256", e.binary_sha256.clone()),
+        ("PRNG Seed", format!("{:#010x}", e.prng_seed)),
+        ("Kernel / Arch", format!("{} ({})", e.kernel_release, e.arch)),
+        ("Distro", s.distro.clone()),
+        ("Host / Primary IP", format!("{} / {}", s.host.hostname, s.host.primary_ip.as_deref().unwrap_or("none"))),
+        ("Virtualization", format!("{} (container={})", s.virt.hypervisor, s.virt.is_container)),
+        ("Cgroup CPU Quota", e.cgroup_cpu_quota.map(|q| format!("{q:.2} vCPU")).unwrap_or_else(|| "unlimited".to_string())),
+        ("Effective Avail RAM", format_bytes(s.memory.effective_available_bytes)),
+        ("Effective CPUset", e.cpuset_effective.clone()),
+        ("Scaling Governor", e.scaling_governor.clone()),
+        ("Mitigations Digest", e.cpu_mitigations_hash.clone()),
+        ("Observer Overhead", format!("{:.4}%", e.observer_cpu_overhead_pct)),
+    ];
+    let mut html = String::new();
+    for (k, v) in rows {
+        let _ = write!(
+            html,
+            "<tr><th>{}</th><td class=\"mono\">{}</td></tr>",
+            escape_html(k),
+            escape_html(&v)
+        );
+    }
+    html
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn telemetry_svg_contains_threshold_and_zero_external_links() {
+        let pts = vec![
+            TelemetryPoint {
+                elapsed_ms: 1000,
+                steal_pct: 1.5,
+                ops_score: 2100.0,
+                avg_freq_mhz: 3200,
+                cgroup_throttled_ms: 0.0,
+            },
+            TelemetryPoint {
+                elapsed_ms: 2000,
+                steal_pct: 12.0,
+                ops_score: 1650.0,
+                avg_freq_mhz: 2800,
+                cgroup_throttled_ms: 40.0,
+            },
+        ];
+        let svg = render_telemetry_svg(&pts);
+        assert!(svg.contains("<svg"));
+        assert!(svg.contains("5% Steal Threshold"));
+        assert!(!svg.contains("http://") && !svg.contains("https://"));
+    }
+}

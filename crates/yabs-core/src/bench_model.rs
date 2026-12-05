@@ -4,12 +4,20 @@ use crate::rating::{StabilityTelemetry, Verdict};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TelemetryPoint {
+    pub elapsed_ms: u32,
+    pub steal_pct: f32,
+    pub ops_score: f64,
+    pub avg_freq_mhz: u32,
+    pub cgroup_throttled_ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CpuBenchResult {
     pub engine: String,
     pub threads_used: usize,
     pub single_core_ops_per_sec: f64,
     pub multi_core_ops_per_sec: f64,
-    /// 按参考锚点折算的 Geekbench 6 等效单核/多核分（原始 ops/s 同步保留供审计）
     pub calibrated_single_score: f64,
     pub calibrated_multi_score: f64,
     pub burst_score: f64,
@@ -66,6 +74,8 @@ pub struct FullRunReport {
     pub preflight: PreflightPlan,
     pub cpu: CpuBenchResult,
     pub stability: StabilityTelemetry,
+    #[serde(default)]
+    pub telemetry_series: Vec<TelemetryPoint>,
     pub verdict: Verdict,
     pub disk: DiskBenchResult,
     pub network: NetworkBenchResult,

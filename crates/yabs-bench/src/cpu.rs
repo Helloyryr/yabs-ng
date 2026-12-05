@@ -13,7 +13,7 @@ use yabs_telemetry::sampler::{start_isolated_sampler, SamplerConfig};
 use yabs_telemetry::stats::TelemetryReport;
 
 /// v0.1 离线混合算力基准参考标定系数（10.0 ops/s ~= 1.0 GB6-eq，后续将用主流宿主实测回归精调）
-const OPS_PER_GB6_POINT: f64 = 10.0;
+pub const OPS_PER_GB6_POINT: f64 = 21.0;
 
 pub struct CpuBenchConfig {
     pub seed: u64,

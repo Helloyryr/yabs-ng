@@ -6,13 +6,16 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::Duration;
-use yabs_bench::cpu::{run_cpu_benchmark, CpuBenchConfig};
+use yabs_bench::cpu::{run_cpu_benchmark, CpuBenchConfig, OPS_PER_GB6_POINT};
 use yabs_bench::disk::{run_disk_benchmark, DiskBenchConfig};
 use yabs_bench::net::run_network_probes;
-use yabs_core::bench_model::{DiskBenchResult, FullRunReport};
+use yabs_core::bench_model::{DiskBenchResult, FullRunReport, TelemetryPoint};
 use yabs_core::envelope::{diff_envelopes, IsolationMode, MeasurementEnvelope};
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 use yabs_core::rating::{evaluate, ScoreScale, StabilityTelemetry};
+use yabs_privacy::redact::{redact_full_report, redact_system_fingerprint};
+use yabs_report::html_svg::render_html;
+use yabs_report::terminal::render_terminal;
 use yabs_telemetry::sampler::{start_isolated_sampler, SamplerConfig};
 
 #[derive(Parser)]
@@ -30,9 +33,12 @@ struct Cli {
 enum Commands {
     /// Run deterministic offline-first benchmark suite (CPU + Telemetry + Disk + optional Net)
     Run {
-        /// Strict offline mode (default true; pass --net to enable regional failover probes)
+        /// Enable regional TCP failover probes (default is strict offline mode)
         #[arg(long, default_value_t = false)]
         net: bool,
+        /// Disable privacy redaction (redaction is ON by default)
+        #[arg(long, default_value_t = false)]
+        no_redact: bool,
         /// Deterministic PRNG seed (decimal or 0x hex)
         #[arg(long, default_value_t = 0x5941_4253, value_parser = parse_seed)]
         seed: u64,
@@ -45,9 +51,15 @@ enum Commands {
         /// Skip disk benchmark
         #[arg(long, default_value_t = false)]
         skip_disk: bool,
-        /// Write JSON provenance report to path (use "-" or omit for stdout)
+        /// Write JSON provenance report to path (pass "-" for pure JSON stdout)
         #[arg(long)]
         json_out: Option<PathBuf>,
+        /// Write self-contained HTML/SVG audit report to explicit path
+        #[arg(long)]
+        html_out: Option<PathBuf>,
+        /// Disable automatic local HTML/SVG report generation
+        #[arg(long, default_value_t = false)]
+        no_html: bool,
         /// Exit with code 2 if dynamic stability downgrade is triggered
         #[arg(long, default_value_t = false)]
         fail_on_downgrade: bool,
@@ -58,21 +70,27 @@ enum Commands {
         seed: u64,
         #[arg(long, default_value_t = 0)]
         probe_secs: u64,
+        #[arg(long, default_value_t = false)]
+        no_redact: bool,
     },
-    /// Diff two JSON provenance reports and detect measurement condition drift
+    /// Diff two JSON provenance reports (environment drift + performance regression)
     Diff {
         baseline: PathBuf,
         current: PathBuf,
         /// Exit with code 3 if BREAKING environment drift is detected
         #[arg(long, default_value_t = false)]
         fail_on_drift: bool,
+        /// Exit with code 5 if single-core or multi-core score drops beyond threshold
+        #[arg(long, default_value_t = false)]
+        fail_on_regression: bool,
+        /// Regression alert threshold percentage (default 10.0%)
+        #[arg(long, default_value_t = 10.0)]
+        regression_threshold_pct: f64,
     },
-    /// Verify artifact SHA256 or Ed25519-signed component manifest (zero-trust gate)
+    /// Verify artifact SHA256 (mismatched file is immediately purged)
     Verify {
-        /// Path to local file to verify
         #[arg(long)]
         file: PathBuf,
-        /// Expected 64-char hex SHA256 (mismatched file is immediately purged)
         #[arg(long)]
         sha256: String,
     },
@@ -92,23 +110,41 @@ struct EnvelopeContainer {
     envelope: MeasurementEnvelope,
 }
 
+#[derive(Debug, Serialize)]
+struct PerfDelta {
+    single_core_delta_pct: f64,
+    multi_core_delta_pct: f64,
+    baseline_verdict: String,
+    current_verdict: String,
+    regression_detected: bool,
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Commands::Run {
             net,
+            no_redact,
             seed,
             cpu_secs,
             disk_mb,
             skip_disk,
             json_out,
+            html_out,
+            no_html,
             fail_on_downgrade,
         } => {
             let offline = !net;
+            let redact_enabled = !no_redact;
+            let pure_json_stdout = json_out
+                .as_ref()
+                .map(|p| p.as_os_str() == "-")
+                .unwrap_or(false);
+
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             let fp = yabs_sys::collect_system_fingerprint(&cwd);
             let mut envelope =
-                yabs_sys::build_envelope(env!("CARGO_PKG_VERSION"), seed, true, &fp);
+                yabs_sys::build_envelope(env!("CARGO_PKG_VERSION"), seed, redact_enabled, &fp);
             let preflight = yabs_sys::preflight::build_preflight_plan(&fp);
 
             let single_secs = (cpu_secs / 2).clamp(2, 8);
@@ -124,6 +160,19 @@ fn main() -> ExitCode {
             );
             envelope.observer_cpu_overhead_pct =
                 (tel_report.observer_cpu_overhead_pct * 10_000.0).round() / 10_000.0;
+
+            let telemetry_series: Vec<TelemetryPoint> = tel_report
+                .samples
+                .iter()
+                .map(|s| TelemetryPoint {
+                    elapsed_ms: s.elapsed_ms,
+                    steal_pct: (s.steal_pct * 10.0).round() / 10.0,
+                    ops_score: ((s.ops_delta as f64 / OPS_PER_GB6_POINT) * 10.0).round() / 10.0,
+                    avg_freq_mhz: s.avg_freq_mhz,
+                    cgroup_throttled_ms: (s.cgroup_throttled_us as f64 / 1000.0 * 100.0).round()
+                        / 100.0,
+                })
+                .collect();
 
             let verdict = evaluate(
                 ScoreScale::Geekbench6Eq,
@@ -147,7 +196,7 @@ fn main() -> ExitCode {
             } else {
                 let size_mb = disk_mb.unwrap_or(preflight.disk_test_size_mb);
                 run_disk_benchmark(&DiskBenchConfig {
-                    workdir: cwd,
+                    workdir: cwd.clone(),
                     seed,
                     file_size_mb: size_mb,
                     secs_per_block_size: 2,
@@ -156,27 +205,63 @@ fn main() -> ExitCode {
 
             let net_res = run_network_probes(offline, 800);
 
-            let report = FullRunReport {
+            let mut report = FullRunReport {
                 envelope,
                 system: fp,
                 preflight,
                 cpu: cpu_res,
                 stability: tel_report.summary,
+                telemetry_series,
                 verdict,
                 disk: disk_res,
                 network: net_res,
             };
 
-            let rendered = serde_json::to_string_pretty(&report).unwrap();
-            match json_out {
-                Some(path) if path.as_os_str() != "-" => {
-                    if let Err(e) = fs::write(&path, &rendered) {
-                        eprintln!("failed to write report to {:?}: {e}", path);
+            if redact_enabled {
+                redact_full_report(&mut report);
+            }
+
+            let mut artifacts: Vec<(&str, String)> = Vec::new();
+            let json_payload = serde_json::to_string_pretty(&report).unwrap();
+
+            if let Some(path) = &json_out {
+                if path.as_os_str() != "-" {
+                    if let Err(e) = fs::write(path, &json_payload) {
+                        eprintln!("failed to write JSON report to {:?}: {e}", path);
                         return ExitCode::FAILURE;
                     }
-                    eprintln!("Report written to {:?}", path);
+                    artifacts.push(("JSON Provenance", path.display().to_string()));
                 }
-                _ => println!("{rendered}"),
+            }
+
+            let effective_html_path = if let Some(explicit) = html_out {
+                Some(explicit)
+            } else if !no_html && !pure_json_stdout {
+                let stamp = report
+                    .envelope
+                    .timestamp_utc
+                    .replace([':', '-'], "");
+                Some(cwd.join(format!("yabs-ng-{stamp}.html")))
+            } else {
+                None
+            };
+
+            if let Some(hpath) = effective_html_path {
+                let html = render_html(&report);
+                if let Err(e) = fs::write(&hpath, &html) {
+                    eprintln!("failed to write HTML report to {:?}: {e}", hpath);
+                    return ExitCode::FAILURE;
+                }
+                artifacts.push((
+                    "Audit HTML/SVG",
+                    format!("{} ({} KB, self-contained)", hpath.display(), html.len() / 1024),
+                ));
+            }
+
+            if pure_json_stdout {
+                println!("{json_payload}");
+            } else {
+                print!("{}", render_terminal(&report, &artifacts));
             }
 
             if fail_on_downgrade && report.verdict.downgraded {
@@ -184,11 +269,16 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Commands::InspectEnv { seed, probe_secs } => {
+        Commands::InspectEnv {
+            seed,
+            probe_secs,
+            no_redact,
+        } => {
+            let redact_enabled = !no_redact;
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            let fp = yabs_sys::collect_system_fingerprint(&cwd);
+            let mut fp = yabs_sys::collect_system_fingerprint(&cwd);
             let mut envelope =
-                yabs_sys::build_envelope(env!("CARGO_PKG_VERSION"), seed, true, &fp);
+                yabs_sys::build_envelope(env!("CARGO_PKG_VERSION"), seed, redact_enabled, &fp);
             let preflight = yabs_sys::preflight::build_preflight_plan(&fp);
 
             if probe_secs > 0 {
@@ -213,6 +303,10 @@ fn main() -> ExitCode {
                     (report.observer_cpu_overhead_pct * 10_000.0).round() / 10_000.0;
             }
 
+            if redact_enabled {
+                redact_system_fingerprint(&mut fp);
+            }
+
             let out = EnvInspectOutput {
                 envelope,
                 system: fp,
@@ -225,6 +319,8 @@ fn main() -> ExitCode {
             baseline,
             current,
             fail_on_drift,
+            fail_on_regression,
+            regression_threshold_pct,
         } => {
             let base_raw = match fs::read_to_string(&baseline) {
                 Ok(s) => s,
@@ -256,15 +352,51 @@ fn main() -> ExitCode {
             };
 
             let drifts = diff_envelopes(&base.envelope, &curr.envelope);
-            if drifts.is_empty() {
-                println!("✅ MeasurementEnvelope identical: conditions are strictly comparable.");
-                return ExitCode::SUCCESS;
-            }
+            let has_breaking_drift = drifts.iter().any(|d| d.severity == "BREAKING");
 
-            println!("{}", serde_json::to_string_pretty(&drifts).unwrap());
-            let has_breaking = drifts.iter().any(|d| d.severity == "BREAKING");
-            if fail_on_drift && has_breaking {
+            let perf_delta = match (
+                serde_json::from_str::<FullRunReport>(&base_raw),
+                serde_json::from_str::<FullRunReport>(&curr_raw),
+            ) {
+                (Ok(b), Ok(c)) => {
+                    let sc_pct = pct_change(
+                        b.cpu.calibrated_single_score,
+                        c.cpu.calibrated_single_score,
+                    );
+                    let mc_pct = pct_change(
+                        b.cpu.calibrated_multi_score,
+                        c.cpu.calibrated_multi_score,
+                    );
+                    let reg = sc_pct <= -regression_threshold_pct
+                        || mc_pct <= -regression_threshold_pct
+                        || (!b.verdict.downgraded && c.verdict.downgraded);
+                    Some(PerfDelta {
+                        single_core_delta_pct: sc_pct,
+                        multi_core_delta_pct: mc_pct,
+                        baseline_verdict: b.verdict.final_title,
+                        current_verdict: c.verdict.final_title,
+                        regression_detected: reg,
+                    })
+                }
+                _ => None,
+            };
+
+            let summary = serde_json::json!({
+                "envelope_drifts": drifts,
+                "performance_delta": perf_delta,
+            });
+            println!("{}", serde_json::to_string_pretty(&summary).unwrap());
+
+            if fail_on_drift && has_breaking_drift {
                 return ExitCode::from(3);
+            }
+            if fail_on_regression
+                && perf_delta
+                    .as_ref()
+                    .map(|p| p.regression_detected)
+                    .unwrap_or(false)
+            {
+                return ExitCode::from(5);
             }
             ExitCode::SUCCESS
         }
@@ -293,6 +425,13 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
     }
+}
+
+fn pct_change(base: f64, curr: f64) -> f64 {
+    if base <= 0.0 {
+        return 0.0;
+    }
+    (((curr - base) / base) * 1000.0).round() / 10.0
 }
 
 fn parse_seed(raw: &str) -> Result<u64, String> {

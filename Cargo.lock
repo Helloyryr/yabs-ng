@@ -522,6 +522,8 @@ dependencies = [
  "serde_json",
  "yabs-bench",
  "yabs-core",
+ "yabs-privacy",
+ "yabs-report",
  "yabs-supplychain",
  "yabs-sys",
  "yabs-telemetry",
@@ -537,10 +539,16 @@ dependencies = [
 [[package]]
 name = "yabs-privacy"
 version = "0.1.0"
+dependencies = [
+ "yabs-core",
+]
 
 [[package]]
 name = "yabs-report"
 version = "0.1.0"
+dependencies = [
+ "yabs-core",
+]
 
 [[package]]
 name = "yabs-supplychain"

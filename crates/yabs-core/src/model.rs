@@ -1,5 +1,13 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HostIdentity {
+    pub hostname: String,
+    pub primary_ip: Option<String>,
+    pub product_uuid: Option<String>,
+    pub bios_serial: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CpuInfo {
     pub model_name: String,
@@ -44,6 +52,8 @@ pub struct VirtInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemFingerprint {
+    #[serde(default)]
+    pub host: HostIdentity,
     pub distro: String,
     pub kernel_release: String,
     pub arch: String,
