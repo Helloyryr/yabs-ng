@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicU64;
@@ -141,6 +142,15 @@ fn main() -> ExitCode {
                 .map(|p| p.as_os_str() == "-")
                 .unwrap_or(false);
 
+            let show_progress = !pure_json_stdout;
+            let progress = |msg: &str| {
+                if show_progress {
+                    eprint!("\r\x1b[2K[yabs-ng] {msg}");
+                    let _ = io::stderr().flush();
+                }
+            };
+
+            progress("[1/4] Probing hardware ABI, cgroup quotas & isolation plan...");
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             let fp = yabs_sys::collect_system_fingerprint(&cwd);
             let mut envelope =
@@ -148,6 +158,10 @@ fn main() -> ExitCode {
             let preflight = yabs_sys::preflight::build_preflight_plan(&fp);
 
             let single_secs = (cpu_secs / 2).clamp(2, 8);
+            let total_cpu_s = single_secs + cpu_secs.max(2);
+            progress(&format!(
+                "[2/4] Running deterministic CPU benchmark & 1Hz telemetry (~{total_cpu_s}s)..."
+            ));
             let (cpu_res, tel_report) = run_cpu_benchmark(
                 &CpuBenchConfig {
                     seed,
@@ -195,6 +209,9 @@ fn main() -> ExitCode {
                 }
             } else {
                 let size_mb = disk_mb.unwrap_or(preflight.disk_test_size_mb);
+                progress(&format!(
+                    "[3/4] Running O_DIRECT incompressible disk I/O ({size_mb} MiB: 4K / 64K / 1M)..."
+                ));
                 run_disk_benchmark(&DiskBenchConfig {
                     workdir: cwd.clone(),
                     seed,
@@ -203,6 +220,9 @@ fn main() -> ExitCode {
                 })
             };
 
+            if !offline {
+                progress("[4/4] Running concurrent regional TCP failover probes...");
+            }
             let net_res = run_network_probes(offline, 800);
 
             let mut report = FullRunReport {
@@ -258,6 +278,10 @@ fn main() -> ExitCode {
                 ));
             }
 
+            if show_progress {
+                eprint!("\r\x1b[2K");
+                let _ = io::stderr().flush();
+            }
             if pure_json_stdout {
                 println!("{json_payload}");
             } else {

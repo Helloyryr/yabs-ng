@@ -29,6 +29,10 @@ esac
 
 BIN="yabs-ng-${TARGET}"
 
+status() {
+  printf '\r\033[2K[yabs-ng] %s' "$1" >&2
+}
+
 fetch() {
   url="$1"
   dest="$2"
@@ -37,6 +41,7 @@ fetch() {
   elif command -v wget >/dev/null 2>&1; then
     wget -qO "$dest" --timeout=10 "$url"
   else
+    echo "" >&2
     echo "Error: neither curl nor wget is available." >&2
     exit 1
   fi
@@ -45,22 +50,23 @@ fetch() {
 TMPDIR="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR"' EXIT INT TERM
 
+status "Downloading ${BIN}..."
 fetch "${BASE_URL}/${BIN}" "${TMPDIR}/${BIN}"
+status "Verifying SHA256 checksum..."
 fetch "${BASE_URL}/SHA256SUMS" "${TMPDIR}/SHA256SUMS"
 
-# Strictly verify SHA256 before setting executable bit
 if command -v sha256sum >/dev/null 2>&1; then
   (cd "$TMPDIR" && grep "  ${BIN}\$" SHA256SUMS | sha256sum -c - >/dev/null)
 elif command -v shasum >/dev/null 2>&1; then
   (cd "$TMPDIR" && grep "  ${BIN}\$" SHA256SUMS | shasum -a 256 -c - >/dev/null)
 else
+  echo "" >&2
   echo "Error: sha256sum/shasum not found; refusing to execute unverified binary." >&2
   exit 1
 fi
 
 chmod 755 "${TMPDIR}/${BIN}"
 
-# Support installing to PATH via `--install`, otherwise run directly
 if [ "${1:-}" = "--install" ]; then
   INSTALL_DIR="${YABS_INSTALL_DIR:-/usr/local/bin}"
   if [ ! -w "$INSTALL_DIR" ]; then
@@ -69,11 +75,12 @@ if [ "${1:-}" = "--install" ]; then
   fi
   cp "${TMPDIR}/${BIN}" "${INSTALL_DIR}/yabs-ng"
   chmod 755 "${INSTALL_DIR}/yabs-ng"
-  echo "Installed verified yabs-ng (${TARGET}) to ${INSTALL_DIR}/yabs-ng"
+  printf '\r\033[2KInstalled verified yabs-ng (%s) to %s/yabs-ng\n' "$TARGET" "$INSTALL_DIR" >&2
   exit 0
 fi
 
-# Default to `run` subcommand when invoked with no args or option flags (e.g. --net)
+status "SHA256 verified. Starting benchmark..."
+
 case "${1:-}" in
   run|inspect-env|diff|verify|demo-verdict|--help|-h|--version|-V)
     exec "${TMPDIR}/${BIN}" "$@"

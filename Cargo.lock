@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "yabs-bench"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "libc",
  "sha2",
@@ -515,7 +515,7 @@ dependencies = [
 
 [[package]]
 name = "yabs-cli"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "clap",
  "serde",
@@ -531,28 +531,28 @@ dependencies = [
 
 [[package]]
 name = "yabs-core"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "yabs-privacy"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "yabs-core",
 ]
 
 [[package]]
 name = "yabs-report"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "yabs-core",
 ]
 
 [[package]]
 name = "yabs-supplychain"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "ed25519-dalek",
  "serde",
@@ -563,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "yabs-sys"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "libc",
  "sha2",
@@ -573,7 +573,7 @@ dependencies = [
 
 [[package]]
 name = "yabs-telemetry"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "serde",
  "yabs-core",
