@@ -1,1 +1,2 @@
-//! yabs-supplychain module (RFC scaffold)
+pub mod manifest;
+pub mod verify;

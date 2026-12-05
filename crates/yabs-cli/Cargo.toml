@@ -12,6 +12,8 @@ path = "src/main.rs"
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+yabs-bench = { path = "../yabs-bench" }
 yabs-core = { path = "../yabs-core" }
+yabs-supplychain = { path = "../yabs-supplychain" }
 yabs-sys = { path = "../yabs-sys" }
 yabs-telemetry = { path = "../yabs-telemetry" }

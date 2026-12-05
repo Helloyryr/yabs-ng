@@ -1,0 +1,72 @@
+use crate::envelope::MeasurementEnvelope;
+use crate::model::{PreflightPlan, SystemFingerprint};
+use crate::rating::{StabilityTelemetry, Verdict};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CpuBenchResult {
+    pub engine: String,
+    pub threads_used: usize,
+    pub single_core_ops_per_sec: f64,
+    pub multi_core_ops_per_sec: f64,
+    /// 按参考锚点折算的 Geekbench 6 等效单核/多核分（原始 ops/s 同步保留供审计）
+    pub calibrated_single_score: f64,
+    pub calibrated_multi_score: f64,
+    pub burst_score: f64,
+    pub sustained_p50_score: f64,
+    pub sustained_p95_score: f64,
+    pub burst_to_sustained_decay_pct: f64,
+    pub duration_secs: u64,
+    pub telemetry_samples: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskBlockResult {
+    pub block_size: String,
+    pub read_bw_mbps: f64,
+    pub write_bw_mbps: f64,
+    pub read_iops: f64,
+    pub write_iops: f64,
+    pub latency_p50_ms: f64,
+    pub latency_p99_ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskBenchResult {
+    pub engine: String,
+    pub test_file_size_mb: u64,
+    pub direct_io_requested: bool,
+    pub direct_io_effective: bool,
+    pub skipped_reason: Option<String>,
+    pub blocks: Vec<DiskBlockResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkNodeProbe {
+    pub region: String,
+    pub provider: String,
+    pub host: String,
+    pub port: u16,
+    pub reachable: bool,
+    pub rtt_ms: Option<f64>,
+    pub failover_used: bool,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkBenchResult {
+    pub offline_skipped: bool,
+    pub nodes: Vec<NetworkNodeProbe>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FullRunReport {
+    pub envelope: MeasurementEnvelope,
+    pub system: SystemFingerprint,
+    pub preflight: PreflightPlan,
+    pub cpu: CpuBenchResult,
+    pub stability: StabilityTelemetry,
+    pub verdict: Verdict,
+    pub disk: DiskBenchResult,
+    pub network: NetworkBenchResult,
+}

@@ -30,12 +30,12 @@ pub struct StabilityTelemetry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Verdict {
     pub tier: Tier,
-    pub tier_name: &'static str,
-    pub short_label: &'static str,
+    pub tier_name: String,
+    pub short_label: String,
     pub downgraded: bool,
     pub final_title: String,
     pub warnings: Vec<String>,
-    pub recommended_uses: &'static str,
+    pub recommended_uses: String,
 }
 
 pub fn evaluate(scale: ScoreScale, single_score: f64, tel: &StabilityTelemetry) -> Verdict {
@@ -114,12 +114,12 @@ pub fn evaluate(scale: ScoreScale, single_score: f64, tel: &StabilityTelemetry) 
 
     Verdict {
         tier,
-        tier_name,
-        short_label,
+        tier_name: tier_name.to_string(),
+        short_label: short_label.to_string(),
         downgraded,
         final_title,
         warnings,
-        recommended_uses,
+        recommended_uses: recommended_uses.to_string(),
     }
 }
 
