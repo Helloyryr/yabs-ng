@@ -16,7 +16,7 @@ pub fn plan_isolation(available_cpus: &[usize]) -> IsolationMode {
         IsolationMode::LogicalSeparated { harness_cpu }
     } else {
         IsolationMode::SharedCoreBestEffort {
-            reason: "仅检测到单核可用，遥测控制面与被测负载共享核心（将实测并披露自身 CPU 开销）"
+            reason: "Single vCPU available; telemetry harness shares core (overhead measured and disclosed)"
                 .to_string(),
         }
     }

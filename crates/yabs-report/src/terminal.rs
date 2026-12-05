@@ -95,7 +95,7 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
     );
     if !report.preflight.notes.is_empty() {
         for note in &report.preflight.notes {
-            let _ = writeln!(out, "  Preflight     : ⚠ {}", note);
+            let _ = writeln!(out, "  Preflight     : [!] {}", note);
         }
     }
     let _ = writeln!(out);

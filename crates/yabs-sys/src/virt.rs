@@ -57,10 +57,10 @@ pub fn collect_virt_info() -> VirtInfo {
 
     let mut oversell_signals = Vec::new();
     if virtio_balloon_present {
-        oversell_signals.push("virtio_balloon 内存气球驱动活跃".to_string());
+        oversell_signals.push("virtio_balloon active".to_string());
     }
     if ksm_enabled {
-        oversell_signals.push("KSM 内存页合并已开启".to_string());
+        oversell_signals.push("KSM enabled".to_string());
     }
 
     VirtInfo {

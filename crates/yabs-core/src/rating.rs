@@ -47,30 +47,30 @@ pub fn evaluate(scale: ScoreScale, single_score: f64, tel: &StabilityTelemetry) 
     let (tier, tier_name, short_label, recommended_uses) = if single_score < low_max {
         (
             Tier::LowEnd,
-            "🟢 入门 / 低端级 (Low-End / Legacy)",
-            "入门算力",
-            "轻量网络代理、探针监控、纯静态博客、冷备存储、低并发脚本",
+            "Low-End / Legacy",
+            "Low-End",
+            "Lightweight proxy, uptime probes, static sites, cold backup, low-concurrency scripts",
         )
     } else if single_score < mid_max {
         (
             Tier::MidRange,
-            "🔵 中端 / 主流级 (Mid-Range / Balanced)",
-            "主流算力",
-            "常规建站、中小型数据库、Docker 微服务、常规测试环境",
+            "Mid-Range / Balanced",
+            "Mid-Range",
+            "Web apps (WordPress/Node/Go), small-to-medium databases, Docker microservices, staging",
         )
     } else if single_score < high_max {
         (
             Tier::HighEnd,
-            "🟣 高端 / 性能级 (High-End / Performance)",
-            "高端算力",
-            "高并发 API 网关、重度数据库、大型多人联机游戏服、轻量视频转码、CI/CD",
+            "High-End / Performance",
+            "High-End",
+            "High-concurrency API gateways, heavy databases, game servers, light transcoding, CI/CD",
         )
     } else {
         (
             Tier::Flagship,
-            "🟠 旗舰 / 怪兽级 (Flagship / Extreme)",
-            "旗舰算力",
-            "Rust/C++ 大型项目高频编译、低延迟量化/金融计算、AI 推理预处理",
+            "Flagship / Extreme",
+            "Flagship",
+            "Large Rust/C++ builds, low-latency quant/compute, AI inference preprocessing, heavy dev",
         )
     };
 
@@ -78,9 +78,9 @@ pub fn evaluate(scale: ScoreScale, single_score: f64, tel: &StabilityTelemetry) 
     let mut warnings: Vec<String> = Vec::new();
 
     if tel.avg_steal_pct > 5.0 || tel.p95_steal_pct > 10.0 {
-        flags.push("严重超售");
+        flags.push("Severe Oversell");
         warnings.push(format!(
-            "测试期间 {:.1}% 时间被宿主机剥夺算力 (Avg %st={:.1}%, P95={:.1}%)",
+            "Host CPU steal exceeded 5% for {:.1}% of the run (Avg %st={:.1}%, P95={:.1}%)",
             tel.steal_over_5_time_pct, tel.avg_steal_pct, tel.p95_steal_pct
         ));
     }
@@ -90,9 +90,9 @@ pub fn evaluate(scale: ScoreScale, single_score: f64, tel: &StabilityTelemetry) 
         || tel.freq_drop_pct > 15.0
         || tel.burst_to_sustained_decay_pct > 20.0
     {
-        flags.push("限频/降频");
+        flags.push("Throttled / Contention");
         warnings.push(format!(
-            "检测到算力节流或突发衰减 (cgroup限流 {:.1}%, CPU PSI {:.1}%, 主频跌落 {:.1}%, 持续衰减 {:.1}%)",
+            "Compute throttling or contention detected (cgroup {:.1}%, CPU PSI {:.1}%, freq drop {:.1}%, decay {:.1}%)",
             tel.cgroup_throttled_pct,
             tel.psi_cpu_some_pct,
             tel.freq_drop_pct,
@@ -101,15 +101,17 @@ pub fn evaluate(scale: ScoreScale, single_score: f64, tel: &StabilityTelemetry) 
     }
 
     if tel.balloon_or_ksm_detected && (tel.psi_mem_some_pct > 5.0 || tel.avg_steal_pct > 3.0) {
-        flags.push("内存超售风险");
-        warnings.push("检测到宿主机气球内存回收/KSM 合并且伴随资源争抢压力".to_string());
+        flags.push("Memory Oversell Risk");
+        warnings.push(
+            "Host memory ballooning/KSM detected alongside active resource contention".to_string(),
+        );
     }
 
     let downgraded = !flags.is_empty();
     let final_title = if downgraded {
-        format!("{} · ⚠️ {}（稳定性降级）", short_label, flags.join("/"))
+        format!("{} · [WARN] {} (Stability Downgraded)", short_label, flags.join(" / "))
     } else {
-        format!("{} · ✅ 算力稳定", short_label)
+        format!("{} · [PASS] Stable Performance", short_label)
     };
 
     Verdict {
@@ -139,7 +141,8 @@ mod tests {
         let v = evaluate(ScoreScale::Geekbench6Eq, 1920.0, &tel);
         assert_eq!(v.tier, Tier::HighEnd);
         assert!(v.downgraded);
-        assert!(v.final_title.contains("严重超售/限频/降频") || v.final_title.contains("严重超售"));
+        assert!(v.final_title.contains("Severe Oversell"));
+        assert!(v.final_title.contains("Stability Downgraded"));
     }
 
     #[test]
@@ -154,6 +157,6 @@ mod tests {
         let v = evaluate(ScoreScale::Geekbench6Eq, 2680.0, &tel);
         assert_eq!(v.tier, Tier::Flagship);
         assert!(!v.downgraded);
-        assert!(v.final_title.contains("算力稳定"));
+        assert!(v.final_title.contains("Stable Performance"));
     }
 }

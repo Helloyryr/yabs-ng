@@ -95,7 +95,7 @@ pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
                 test_file_size_mb: file_size_mb,
                 direct_io_requested: true,
                 direct_io_effective: false,
-                skipped_reason: Some(format!("无法创建磁盘测试文件: {e}")),
+                skipped_reason: Some(format!("failed to create disk test file: {e}")),
                 blocks: Vec::new(),
             };
         }
@@ -110,7 +110,7 @@ pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
                 test_file_size_mb: file_size_mb,
                 direct_io_requested: true,
                 direct_io_effective: false,
-                skipped_reason: Some(format!("无法打开磁盘测试文件: {e}")),
+                skipped_reason: Some(format!("failed to open disk test file: {e}")),
                 blocks: Vec::new(),
             };
         }

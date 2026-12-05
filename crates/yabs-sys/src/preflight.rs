@@ -35,7 +35,7 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
         plan.disk_test_size_mb = 256;
         plan.disk_iodepth = 16;
         plan.notes.push(format!(
-            "可用内存/cgroup 剩余配额 ({} MiB) 低于 1536 MiB，已优雅降级至轻量算法 (threads={}, disk={} MiB)",
+            "Effective available RAM/cgroup quota ({} MiB) < 1536 MiB; degraded to lite mode (threads={}, disk={} MiB)",
             fp.memory.effective_available_bytes / (1024 * 1024),
             plan.cpu_threads,
             plan.disk_test_size_mb
@@ -51,7 +51,7 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
     if fp.storage.workdir_avail_bytes > 0 && fp.storage.workdir_avail_bytes < min_disk {
         plan.skip_disk = true;
         plan.notes.push(format!(
-            "工作目录可用空间 ({} MiB) 不足 {} MiB，自动跳过磁盘压测",
+            "Available disk space ({} MiB) < {} MiB; skipping disk benchmark",
             fp.storage.workdir_avail_bytes / (1024 * 1024),
             min_disk / (1024 * 1024)
         ));
@@ -62,7 +62,7 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
         let avail_gb = fp.storage.workdir_avail_bytes / (1024 * 1024 * 1024);
         if avail_gb < min_gb {
             plan.notes.push(format!(
-                "检测到 ZFS 文件系统且剩余空间 ({avail_gb} GiB) 低于 spa_asize_inflation 建议值 ({min_gb} GiB)，磁盘测试结果可能失真"
+                "ZFS detected with free space ({avail_gb} GiB) below spa_asize_inflation threshold ({min_gb} GiB); disk scores may be inaccurate"
             ));
         }
     }
