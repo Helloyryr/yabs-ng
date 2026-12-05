@@ -1,0 +1,7 @@
+/target
+/dist
+/artifacts
+*.html
+*.json
+!Cargo.lock
+.DS_Store
