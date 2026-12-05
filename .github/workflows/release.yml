@@ -1,0 +1,79 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+
+env:
+  SOURCE_DATE_EPOCH: "1764950400"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install locked Rust toolchain
+        run: rustup show
+
+      - name: Install Linux cross linkers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu
+
+      - name: Install Sigstore Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Run full test suite
+        run: cargo test --workspace --locked
+
+      - name: Build 3-arch static Linux musl binaries & verify reproducibility
+        shell: bash
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: riscv64-linux-gnu-gcc
+        run: |
+          set -euo pipefail
+          export RUSTFLAGS="--remap-path-prefix=${GITHUB_WORKSPACE}=/build --remap-path-prefix=${HOME}=/home -C target-feature=+crt-static"
+
+          # Reproducibility gate before publishing
+          D1=$(mktemp -d /tmp/yabs-rel-a.XXXXXX)
+          D2=$(mktemp -d /tmp/yabs-rel-b.XXXXXX)
+          trap 'rm -rf "$D1" "$D2"' EXIT
+          CARGO_TARGET_DIR="$D1" cargo build --release --locked --target x86_64-unknown-linux-musl -p yabs-cli
+          CARGO_TARGET_DIR="$D2" cargo build --release --locked --target x86_64-unknown-linux-musl -p yabs-cli
+          test "$(sha256sum "$D1/x86_64-unknown-linux-musl/release/yabs-ng" | awk '{print $1}')" \
+            =  "$(sha256sum "$D2/x86_64-unknown-linux-musl/release/yabs-ng" | awk '{print $1}')"
+
+          mkdir -p dist
+          for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl riscv64gc-unknown-linux-musl; do
+            cargo build --release --locked --target "$t" -p yabs-cli
+            cp "target/$t/release/yabs-ng" "dist/yabs-ng-$t"
+          done
+
+          file dist/yabs-ng-*
+          (cd dist && sha256sum yabs-ng-* > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+          # Keyless Sigstore OIDC signature for SHA256SUMS
+          cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            dist/yabs-ng-x86_64-unknown-linux-musl \
+            dist/yabs-ng-aarch64-unknown-linux-musl \
+            dist/yabs-ng-riscv64gc-unknown-linux-musl \
+            dist/SHA256SUMS \
+            dist/SHA256SUMS.sigstore.json \
+            --title "yabs-ng ${GITHUB_REF_NAME}" \
+            --generate-notes

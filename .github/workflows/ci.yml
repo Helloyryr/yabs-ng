@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  SOURCE_DATE_EPOCH: "1764950400"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-and-repro:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install locked Rust toolchain from rust-toolchain.toml
+        run: rustup show
+
+      - name: Install Linux cross linkers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace --locked
+
+      - name: Verify byte-for-byte reproducible build (x86_64-unknown-linux-musl)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RUSTFLAGS="--remap-path-prefix=${GITHUB_WORKSPACE}=/build --remap-path-prefix=${HOME}=/home -C target-feature=+crt-static"
+          D1=$(mktemp -d /tmp/yabs-ci-a.XXXXXX)
+          D2=$(mktemp -d /tmp/yabs-ci-b.XXXXXX)
+          trap 'rm -rf "$D1" "$D2"' EXIT
+
+          CARGO_TARGET_DIR="$D1" cargo build --release --locked --target x86_64-unknown-linux-musl -p yabs-cli
+          CARGO_TARGET_DIR="$D2" cargo build --release --locked --target x86_64-unknown-linux-musl -p yabs-cli
+
+          H1=$(sha256sum "$D1/x86_64-unknown-linux-musl/release/yabs-ng" | awk '{print $1}')
+          H2=$(sha256sum "$D2/x86_64-unknown-linux-musl/release/yabs-ng" | awk '{print $1}')
+          echo "Pass 1: $H1"
+          echo "Pass 2: $H2"
+          test "$H1" = "$H2"
+
+      - name: Cross-compile aarch64 and riscv64 static binaries
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: riscv64-linux-gnu-gcc
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=${GITHUB_WORKSPACE}=/build --remap-path-prefix=${HOME}=/home -C target-feature=+crt-static"
+          cargo build --release --locked --target aarch64-unknown-linux-musl -p yabs-cli
+          cargo build --release --locked --target riscv64gc-unknown-linux-musl -p yabs-cli
+          file target/aarch64-unknown-linux-musl/release/yabs-ng target/riscv64gc-unknown-linux-musl/release/yabs-ng
