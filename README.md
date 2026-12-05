@@ -1,3 +1,4 @@
+cat <<'EOF' > README.md
 # YABS-NG · Deterministic Linux Performance Instrument
 
 > 从脆弱的 Bash 胶水脚本升级为**可复现构建、隔离遥测、隐私优先、支持环境漂移差分**的单二进制 Linux 性能计量仪器。
@@ -45,7 +46,12 @@ curl -fsSLO "${BASE}/yabs-ng-${ARCH}"
 curl -fsSLO "${BASE}/SHA256SUMS"
 grep "yabs-ng-${ARCH}" SHA256SUMS | sha256sum -c -
 chmod +x "yabs-ng-${ARCH}"
-2. 常用运行方式Bash# 默认模式：严格离线 + 自动脱敏 + Swiss-Watch 终端输出 + 本地自包含 HTML/SVG 报告
+```
+
+### 2. 常用运行方式
+
+```bash
+# 默认模式：严格离线 + 自动脱敏 + Swiss-Watch 终端输出 + 本地自包含 HTML/SVG 报告
 ./yabs-ng-x86_64-unknown-linux-musl run
 
 # 启用区域 TCP 熔断探针，并同时导出 JSON 供后续 diff 对比
@@ -56,7 +62,24 @@ chmod +x "yabs-ng-${ARCH}"
 
 # 对比两次测试的测量条件漂移与性能回归
 ./yabs-ng-x86_64-unknown-linux-musl diff baseline.json today.json --fail-on-drift --fail-on-regression
-3. 自动化巡检退出码约定（供 ops/fleet-bench.sh 与 CI 消费）Exit Code含义0执行成功，未触发任何门禁告警2触发 --fail-on-downgrade 稳定性降级门禁3diff 检测到 BREAKING 级别 MeasurementEnvelope 环境漂移4verify 零信任供应链 SHA256 校验失败（可疑产物已销毁）5diff 检测到超出阈值的性能回归Workspace 架构与本地可复现构建Plaintextcrates/
+```
+
+### 3. 自动化巡检退出码约定（供 `ops/fleet-bench.sh` 与 CI 消费）
+
+| Exit Code | 含义 |
+| :---: | :--- |
+| `0` | 执行成功，未触发任何门禁告警 |
+| `2` | 触发 `--fail-on-downgrade` 稳定性降级门禁 |
+| `3` | `diff` 检测到 `BREAKING` 级别 `MeasurementEnvelope` 环境漂移 |
+| `4` | `verify` 零信任供应链 SHA256 校验失败（可疑产物已销毁） |
+| `5` | `diff` 检测到超出阈值的性能回归 |
+
+---
+
+## Workspace 架构与本地可复现构建
+
+```text
+crates/
 ├── yabs-core/          # 纯领域模型：MeasurementEnvelope、四档定性、动态修正与 Diff
 ├── yabs-sys/           # 原生内核 ABI：sysfs / cgroup v2 / 虚拟化与超售指纹 / sched_setaffinity / 降级护航
 ├── yabs-telemetry/     # 零堆分配 1Hz 隔离遥测采样器（%steal / cgroup / PSI / cpufreq）
@@ -68,5 +91,12 @@ chmod +x "yabs-ng-${ARCH}"
 ops/
 ├── Makefile            # 三端静态构建与双目录从零可复现验证（verify-repro）
 └── fleet-bench.sh      # 极薄多节点巡检编排层
-本地验证单元测试与逐字节可复现构建：Bashcargo test --workspace --locked
+```
+
+本地验证单元测试与逐字节可复现构建：
+
+```bash
+cargo test --workspace --locked
 make -f ops/Makefile verify-repro
+```
+EOF
