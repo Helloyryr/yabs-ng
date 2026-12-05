@@ -1,7 +1,7 @@
 /target
 /dist
 /artifacts
-*.html
-*.json
+/*.html
+/*.json
 !Cargo.lock
 .DS_Store
