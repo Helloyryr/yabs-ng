@@ -35,7 +35,20 @@ cat <<'EOF' > README.md
 
 ## 快速上手（Linux VPS）
 
-### 1. 下载并校验发布产物（以 `x86_64` 为例，ARM64 替换为 `aarch64`）
+### 1. 一行命令直接运行（自动识别 x86_64/ARM64/RISC-V + 强制 SHA256 验签后执行）
+
+```bash
+# 默认离线脱敏模式（零外传，本地生成自包含 HTML/SVG 报告）
+curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh
+
+# 启用区域 TCP 熔断探针并导出 JSON
+curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- --net --json-out baseline.json
+
+# 校验并安装到 /usr/local/bin/yabs-ng（便于长期复用与执行 diff）
+curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- --install
+```
+
+### 2. 手动下载并校验发布产物（以 `x86_64` 为例，ARM64 替换为 `aarch64`）
 
 ```bash
 VER="v0.1.0"
@@ -48,7 +61,7 @@ grep "yabs-ng-${ARCH}" SHA256SUMS | sha256sum -c -
 chmod +x "yabs-ng-${ARCH}"
 ```
 
-### 2. 常用运行方式
+### 3. 常用运行方式
 
 ```bash
 # 默认模式：严格离线 + 自动脱敏 + Swiss-Watch 终端输出 + 本地自包含 HTML/SVG 报告
@@ -64,7 +77,7 @@ chmod +x "yabs-ng-${ARCH}"
 ./yabs-ng-x86_64-unknown-linux-musl diff baseline.json today.json --fail-on-drift --fail-on-regression
 ```
 
-### 3. 自动化巡检退出码约定（供 `ops/fleet-bench.sh` 与 CI 消费）
+### 4. 自动化巡检退出码约定（供 `ops/fleet-bench.sh` 与 CI 消费）
 
 | Exit Code | 含义 |
 | :---: | :--- |
