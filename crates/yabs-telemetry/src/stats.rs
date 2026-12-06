@@ -113,6 +113,12 @@ pub fn summarize(
         (avg, p50, p05, 0.0)
     };
 
+    let floor_drop_pct = if sustained_ops_p50 > 0.0 && sustained_ops_p05 < sustained_ops_p50 {
+        (sustained_ops_p50 - sustained_ops_p05) / sustained_ops_p50 * 100.0
+    } else {
+        0.0
+    };
+
     TelemetryReport {
         samples,
         summary: StabilityTelemetry {
@@ -125,6 +131,7 @@ pub fn summarize(
             psi_io_some_pct: total_psi_io_us as f64 / wall_us * 100.0,
             freq_drop_pct,
             burst_to_sustained_decay_pct: decay_pct,
+            sustained_p95_floor_drop_pct: floor_drop_pct,
             balloon_or_ksm_detected,
         },
         burst_ops_avg,

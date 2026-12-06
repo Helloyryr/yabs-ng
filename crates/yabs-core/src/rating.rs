@@ -28,6 +28,8 @@ pub struct StabilityTelemetry {
     pub psi_io_some_pct: f64,
     pub freq_drop_pct: f64,
     pub burst_to_sustained_decay_pct: f64,
+    #[serde(default)]
+    pub sustained_p95_floor_drop_pct: f64,
     pub balloon_or_ksm_detected: bool,
 }
 
@@ -115,6 +117,14 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
             tel.psi_cpu_some_pct,
             tel.freq_drop_pct,
             tel.burst_to_sustained_decay_pct
+        ));
+    }
+
+    if tel.sustained_p95_floor_drop_pct > 30.0 {
+        flags.push("High Jitter / Tail Drop");
+        warnings.push(format!(
+            "Sustained throughput P95-Floor dropped {:.1}% below P50 median (severe scheduling jitter)",
+            tel.sustained_p95_floor_drop_pct
         ));
     }
 

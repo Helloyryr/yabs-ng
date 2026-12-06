@@ -13,7 +13,7 @@ use yabs_telemetry::sampler::{start_isolated_sampler, SamplerConfig};
 use yabs_telemetry::stats::TelemetryReport;
 
 /// Native Index v2 scale divisor (honestly reported as "Native Index", never "GB6-eq")
-pub const NATIVE_OPS_PER_INDEX_PT: f64 = 16.0;
+pub const NATIVE_OPS_PER_INDEX_PT: f64 = 24.0;
 
 pub struct CpuBenchConfig {
     pub seed: u64,
@@ -74,16 +74,9 @@ impl Scratchpad {
             idx = (acc as usize) & mask;
         }
 
-        // 3) 8-lane independent FP64 multiply-add (auto-vectorizes to AVX2/AVX-512/NEON)
+        // 3) 8-lane independent FP64 FMA (runtime AVX2+FMA dispatch on x86_64, NEON on ARM64)
         let seed_f = (acc & 0xff) as f64 * 1e-4;
-        let mut lanes = [seed_f; 8];
-        for chunk in 0..64 {
-            let base = chunk * 8;
-            for k in 0..8 {
-                lanes[k] = self.fp_a[base + k].mul_add(self.fp_b[base + k], lanes[k]);
-            }
-        }
-        let fp_sum = (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]) + (lanes[4] + lanes[5]) + (lanes[6] + lanes[7]);
+        let fp_sum = fp64_dot8(&self.fp_a, &self.fp_b, seed_f);
 
         *state = black_box(acc ^ fp_sum.to_bits());
     }
@@ -187,13 +180,14 @@ pub fn run_cpu_benchmark(
     }
 
     thread::sleep(Duration::from_secs(multi_secs));
+    // Stop sampler while workers are still at full load so trailing samples are never partial
+    let tel_report = sampler.stop_and_collect();
     stop_flag.store(true, Ordering::Release);
 
     for w in workers {
         let _ = w.join();
     }
     let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
-    let tel_report = sampler.stop_and_collect();
 
     let total_multi_ops = ops_counter.load(Ordering::Relaxed);
     let multi_ops_per_sec = total_multi_ops as f64 / elapsed_s;
@@ -255,6 +249,45 @@ fn run_single_core_window(
 
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
+}
+
+
+#[inline(always)]
+fn fp64_dot8(a: &[f64; 512], b: &[f64; 512], seed_f: f64) -> f64 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma")
+        {
+            // SAFETY: AVX2 and FMA support verified at runtime before invoking target_feature fn
+            return unsafe { fp64_dot8_avx2(a, b, seed_f) };
+        }
+    }
+    fp64_dot8_scalar(a, b, seed_f)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn fp64_dot8_avx2(a: &[f64; 512], b: &[f64; 512], seed_f: f64) -> f64 {
+    let mut lanes = [seed_f; 8];
+    for chunk in 0..64 {
+        let base = chunk * 8;
+        for k in 0..8 {
+            lanes[k] = a[base + k].mul_add(b[base + k], lanes[k]);
+        }
+    }
+    (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]) + (lanes[4] + lanes[5]) + (lanes[6] + lanes[7])
+}
+
+fn fp64_dot8_scalar(a: &[f64; 512], b: &[f64; 512], seed_f: f64) -> f64 {
+    let mut lanes = [seed_f; 8];
+    for chunk in 0..64 {
+        let base = chunk * 8;
+        for k in 0..8 {
+            lanes[k] = a[base + k].mul_add(b[base + k], lanes[k]);
+        }
+    }
+    (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]) + (lanes[4] + lanes[5]) + (lanes[6] + lanes[7])
 }
 
 #[cfg(test)]

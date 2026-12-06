@@ -53,11 +53,11 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
     let st = &report.stability;
 
     let mode_str = if report.network.offline_skipped {
-        "Offline-First (Zero-Upload)"
+        "Offline-First (No-Upload)"
     } else if report.network.iperf3_used {
-        "Net-iperf3 (Zero-Upload)"
+        "Net-iperf3 (No-Upload)"
     } else {
-        "Net-RTT (Zero-Upload)"
+        "Net-RTT (No-Upload)"
     };
     let privacy_str = if env.redacted { "Redacted" } else { "Unredacted" };
 
@@ -73,7 +73,7 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
     write_banner_line(
         &mut out,
         &format!(
-            "  Mode: {:<27} │ Privacy: {:<10} │ Seed: {:#010x}",
+            "  Mode: {:<25} │ Privacy: {:<10} │ Seed: {:#010x}",
             mode_str, privacy_str, env.prng_seed
         ),
     );
@@ -282,19 +282,19 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
     } else {
         let _ = writeln!(
             out,
-            "  {:<5} │ {:<21} │ {:<21} │ {:>8} │ {:>8}",
+            "  {:<5} │ {:<20} │ {:<20} │ {:>9} │ {:>9}",
             "Block", "Read BW (IOPS)", "Write BW (IOPS)", "P50 Lat", "P99 Lat"
         );
         let _ = writeln!(
             out,
-            "  ──────┼───────────────────────┼───────────────────────┼──────────┼─────────"
+            "  ──────┼──────────────────────┼──────────────────────┼───────────┼──────────"
         );
         for b in &report.disk.blocks {
             let r_col = format!("{} ({})", format_bw_mbps(b.read_bw_mbps), format_iops(b.read_iops));
             let w_col = format!("{} ({})", format_bw_mbps(b.write_bw_mbps), format_iops(b.write_iops));
             let _ = writeln!(
                 out,
-                "  {:<5} │ {:<21} │ {:<21} │ {:>5.2} ms │ {:>5.2} ms",
+                "  {:<5} │ {:<20} │ {:<20} │ {:>6.2} ms │ {:>6.2} ms",
                 b.block_size, r_col, w_col, b.latency_p50_ms, b.latency_p99_ms
             );
         }
@@ -320,7 +320,16 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
         );
         for n in &report.network.nodes {
             let rtt = n.rtt_ms.map(|v| format!("{v:.1} ms")).unwrap_or_else(|| "--".to_string());
-            let retr = n.retransmits.map(|v| v.to_string()).unwrap_or_else(|| "--".to_string());
+            let retr = n
+                .retransmits
+                .map(|v| {
+                    if v >= 100_000 {
+                        format!("{:.1}k", v as f64 / 1000.0)
+                    } else {
+                        v.to_string()
+                    }
+                })
+                .unwrap_or_else(|| "--".to_string());
             let _ = writeln!(
                 out,
                 "  {:<7} │ {:<9} │ {:>10} │ {:>10} │ {:>5} │ {:>8} │ {}",
