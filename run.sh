@@ -111,13 +111,16 @@ fi
 
 printf '\r\033[2K' >&2
 
-rc=0
+set +e
 case "${1:-}" in
   run|inspect-env|diff|verify|demo-verdict|--help|-h|--version|-V)
-    "${TMPDIR}/${BIN}" "$@" \vert{}\vert{} rc=$?
+    "${TMPDIR}/${BIN}" "$@"
+    rc=$?
     ;;
   *)
-    "${TMPDIR}/${BIN}" run "$@" \vert{}\vert{} rc=$?
+    "${TMPDIR}/${BIN}" run "$@"
+    rc=$?
     ;;
 esac
+set -e
 exit "$rc"
