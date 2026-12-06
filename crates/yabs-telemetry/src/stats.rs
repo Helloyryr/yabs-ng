@@ -67,8 +67,9 @@ pub fn summarize(
     let steals: Vec<f64> = samples.iter().map(|s| s.steal_pct as f64).collect();
     let avg_steal_pct = steals.iter().sum::<f64>() / n;
     let p95_steal_pct = percentile(&steals, 0.95);
-    let steal_over_5_time_pct =
-        samples.iter().filter(|s| s.steal_pct > 5.0).count() as f64 / n * 100.0;
+    let max_steal_pct = steals.iter().copied().fold(0.0f64, f64::max);
+    let steal_over_5_secs = samples.iter().filter(|s| s.steal_pct > 5.0).count();
+    let steal_over_5_time_pct = steal_over_5_secs as f64 / n * 100.0;
 
     let wall_us = n * 1_000_000.0;
     let total_thr_us: u64 = samples.iter().map(|s| s.cgroup_throttled_us).sum();
@@ -142,7 +143,9 @@ pub fn summarize(
         summary: StabilityTelemetry {
             avg_steal_pct,
             p95_steal_pct,
+            max_steal_pct,
             steal_over_5_time_pct,
+            steal_over_5_secs,
             cgroup_throttled_pct: total_thr_us as f64 / wall_us * 100.0,
             psi_cpu_some_pct: total_psi_cpu_us as f64 / wall_us * 100.0,
             psi_mem_some_pct: total_psi_mem_us as f64 / wall_us * 100.0,
@@ -186,7 +189,8 @@ mod tests {
         assert!((rep.summary.burst_to_sustained_decay_pct - 30.0).abs() < 0.01);
         assert!(rep.sustained_ops_p05 <= rep.sustained_ops_p50);
         assert_eq!(rep.summary.sustained_jitter_bad_samples, 2);
-        // 1/12 spike (8.3%) must surface in P95 steal rather than rounding away
         assert!((rep.summary.p95_steal_pct - 9.5).abs() < 0.01);
+        assert!((rep.summary.max_steal_pct - 9.5).abs() < 0.01);
+        assert_eq!(rep.summary.steal_over_5_secs, 1);
     }
 }

@@ -5,7 +5,7 @@ use crate::format::{
 use std::fmt::Write;
 use yabs_core::bench_model::{FullRunReport, TelemetryPoint};
 use yabs_core::envelope::IsolationMode;
-use yabs_core::rating::Tier;
+use yabs_core::rating::{HealthStatus, SubScore, Tier};
 
 const REPORT_TEMPLATE: &str = include_str!("templates/report.html");
 const MAX_SVG_POINTS: usize = 120;
@@ -51,16 +51,45 @@ pub fn render_html(report: &FullRunReport) -> String {
         IsolationMode::SharedCoreBestEffort { .. } => "Shared-1vCPU".to_string(),
     };
 
-    let warnings_html = if report.verdict.warnings.is_empty() {
-        String::new()
-    } else {
-        let mut ul = String::from("<ul class=\"warn-list\">");
-        for w in &report.verdict.warnings {
-            let _ = write!(ul, "<li>{}</li>", escape_html(w));
-        }
-        ul.push_str("</ul>");
-        ul
+    let fmt_badge = |name: &str, sub: &SubScore| -> String {
+        let color = match sub.health {
+            HealthStatus::Pass => "#22c55e",
+            HealthStatus::Watch => "#f59e0b",
+            HealthStatus::Warn => "#ef4444",
+            HealthStatus::Skip => "#64748b",
+        };
+        let label = if sub.health == HealthStatus::Skip {
+            format!("{name}: SKIP")
+        } else {
+            format!("{name}: {} · {}", sub.grade.as_str(), sub.health.as_str())
+        };
+        format!(
+            "<span class=\"mono\" style=\"display:inline-block;margin:2px 6px 2px 0;padding:2px 8px;border:1px solid {color};border-radius:4px;color:{color};font-size:12px\">{}</span>",
+            escape_html(&label)
+        )
     };
+    let sc = &report.verdict.scorecard;
+    let mut warnings_html = format!(
+        "<div style=\"margin:8px 0\">{}{}{}{}</div>",
+        fmt_badge("CPU", &sc.cpu),
+        fmt_badge("MEM", &sc.memory),
+        fmt_badge("DISK", &sc.disk),
+        fmt_badge("NET", &sc.network),
+    );
+    if !report.verdict.warnings.is_empty() || !report.verdict.watches.is_empty() {
+        warnings_html.push_str("<ul class=\"warn-list\">");
+        for w in &report.verdict.warnings {
+            let _ = write!(warnings_html, "<li><strong>[WARN]</strong> {}</li>", escape_html(w));
+        }
+        for w in &report.verdict.watches {
+            let _ = write!(
+                warnings_html,
+                "<li style=\"color:#fbbf24\"><strong>[WATCH]</strong> {}</li>",
+                escape_html(w)
+            );
+        }
+        warnings_html.push_str("</ul>");
+    }
 
     let svg_telemetry = render_telemetry_svg(&report.telemetry_series);
     let svg_radar = render_radar_svg(report);
@@ -88,7 +117,7 @@ pub fn render_html(report: &FullRunReport) -> String {
             if report.verdict.downgraded { "downgraded" } else { "" },
         )
         .replace("{{VERDICT_TITLE}}", &escape_html(&report.verdict.final_title))
-        .replace("{{TIER_NAME}}", &escape_html(&report.verdict.tier_name))
+        .replace("{{TIER_NAME}}", &escape_html(&format!("{} · {}", report.verdict.archetype, report.verdict.tier_name)))
         .replace("{{RECOMMENDED_USES}}", &escape_html(&report.verdict.recommended_uses))
         .replace("{{WARNINGS_HTML}}", &warnings_html)
         .replace("{{SCORE_LABEL}}", &escape_html(&cpu.score_label))

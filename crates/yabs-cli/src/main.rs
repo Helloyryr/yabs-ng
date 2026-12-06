@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use yabs_bench::cpu::{run_cpu_benchmark, CpuBenchConfig, NATIVE_OPS_PER_INDEX_PT};
+use yabs_bench::cpu::{run_cpu_benchmark, run_jitter_probe, CpuBenchConfig, NATIVE_OPS_PER_INDEX_PT};
 use yabs_bench::disk::{run_disk_benchmark, DiskBenchConfig};
 use yabs_bench::geekbench::{run_geekbench_with_telemetry, GeekbenchConfig};
 use yabs_bench::mem::{run_memory_benchmark, MemBenchConfig};
@@ -366,8 +366,39 @@ fn main() -> ExitCode {
                     &fp,
                     &envelope.isolation_mode,
                 ) {
-                    Ok((res, tel, prov)) => {
+                    Ok((mut res, mut tel, prov)) => {
                         envelope.external_tools.push(prov);
+                        progress(
+                            "[2/5] Running 10s native multi-core jitter probe (micro-stability check)...",
+                        );
+                        let jitter = run_jitter_probe(
+                            seed,
+                            10,
+                            &fp,
+                            &preflight,
+                            &envelope.isolation_mode,
+                        );
+                        res.burst_score = jitter.burst_score;
+                        res.sustained_p50_score = jitter.sustained_p50_score;
+                        res.sustained_p95_floor_score = jitter.sustained_p95_floor_score;
+                        res.burst_to_sustained_decay_pct = jitter.burst_to_sustained_decay_pct;
+
+                        let js = &jitter.telemetry.summary;
+                        tel.summary.p95_steal_pct = tel.summary.p95_steal_pct.max(js.p95_steal_pct);
+                        tel.summary.max_steal_pct = tel.summary.max_steal_pct.max(js.max_steal_pct);
+                        tel.summary.steal_over_5_secs =
+                            tel.summary.steal_over_5_secs.saturating_add(js.steal_over_5_secs);
+                        tel.summary.cgroup_throttled_pct =
+                            tel.summary.cgroup_throttled_pct.max(js.cgroup_throttled_pct);
+                        tel.summary.psi_cpu_some_pct =
+                            tel.summary.psi_cpu_some_pct.max(js.psi_cpu_some_pct);
+                        tel.summary.psi_mem_some_pct =
+                            tel.summary.psi_mem_some_pct.max(js.psi_mem_some_pct);
+                        tel.summary.freq_drop_pct = tel.summary.freq_drop_pct.max(js.freq_drop_pct);
+                        tel.summary.burst_to_sustained_decay_pct = js.burst_to_sustained_decay_pct;
+                        tel.summary.sustained_p95_floor_drop_pct = js.sustained_p95_floor_drop_pct;
+                        tel.summary.sustained_jitter_bad_samples = js.sustained_jitter_bad_samples;
+
                         let scale = if gb_ver == 7 {
                             ScoreScale::Geekbench7
                         } else {
@@ -503,6 +534,11 @@ fn main() -> ExitCode {
             tel_report.summary.psi_io_some_pct =
                 tel_report.summary.psi_io_some_pct.max(disk_res.psi_io_some_pct);
             let disk_4k = disk_res.blocks.first();
+            let disk_1m_bw_mbps = disk_res
+                .blocks
+                .iter()
+                .find(|b| b.block_size == "1M")
+                .map(|b| (b.read_bw_mbps + b.write_bw_mbps) / 2.0);
             let disk_max_p99_ms = disk_res
                 .blocks
                 .iter()
@@ -510,6 +546,16 @@ fn main() -> ExitCode {
                 .reduce(f64::max);
             let net_max_retransmits = net_res.nodes.iter().filter_map(|n| n.retransmits).max();
             let net_failed_nodes = net_res.nodes.iter().filter(|n| !n.reachable).count();
+            let net_peak_mbps = net_res
+                .nodes
+                .iter()
+                .filter_map(|n| match (n.send_mbps, n.recv_mbps) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (Some(a), None) | (None, Some(a)) => Some(a),
+                    (None, None) => None,
+                })
+                .reduce(f64::max);
+            let mem_ok = mem_res.as_ref().filter(|m| m.skipped_reason.is_none());
             let verdict = evaluate(&RatingContext {
                 scale: score_scale,
                 single_score: cpu_res.single_core_score,
@@ -519,11 +565,21 @@ fn main() -> ExitCode {
                     envelope.isolation_mode,
                     IsolationMode::StrictPinned { .. }
                 ),
+                cpu_cores: fp.cpu.available_cpus.len().max(1),
+                mem_avail_gib: fp.memory.effective_available_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+                mem_copy_gbps: mem_ok.map(|m| m.seq_copy_gbps),
+                mem_dram_lat_ns: mem_ok.map(|m| m.dram_lat_ns),
+                total_disk_gib: fp.storage.total_local_disk_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
                 disk_4k_iops: disk_4k.map(|b| b.read_iops + b.write_iops),
                 disk_4k_p99_ms: disk_4k.map(|b| b.latency_p99_ms),
-                disk_is_fio_qd64: (disk_res.engine.starts_with("fio") || disk_res.engine.starts_with("native-io_uring")) && !disk_res.queue_depth.contains("QD=1"),
+                disk_1m_bw_mbps,
+                disk_is_high_qd: !disk_res.queue_depth.contains("QD=1"),
                 disk_psi_io_pct: disk_res.psi_io_some_pct,
                 disk_max_p99_ms,
+                disk_skipped: disk_res.skipped_reason.is_some(),
+                net_offline: net_res.offline_skipped,
+                net_iperf3_used: net_res.iperf3_used,
+                net_peak_mbps,
                 net_max_retransmits,
                 net_failed_nodes,
                 net_total_nodes: net_res.nodes.len(),
@@ -803,11 +859,21 @@ fn main() -> ExitCode {
                 telemetry: &sample,
                 has_avx2: true,
                 is_shared_low_core: false,
+                cpu_cores: 4,
+                mem_avail_gib: 8.0,
+                mem_copy_gbps: Some(85.0),
+                mem_dram_lat_ns: Some(68.0),
+                total_disk_gib: 80.0,
                 disk_4k_iops: Some(25_000.0),
                 disk_4k_p99_ms: Some(1.2),
-                disk_is_fio_qd64: true,
+                disk_1m_bw_mbps: Some(900.0),
+                disk_is_high_qd: true,
                 disk_psi_io_pct: 0.4,
                 disk_max_p99_ms: Some(8.5),
+                disk_skipped: false,
+                net_offline: true,
+                net_iperf3_used: false,
+                net_peak_mbps: None,
                 net_max_retransmits: None,
                 net_failed_nodes: 0,
                 net_total_nodes: 0,

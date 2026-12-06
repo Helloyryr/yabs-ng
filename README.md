@@ -34,7 +34,9 @@ curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](htt
 # 深度审计（30s CPU 稳态 + 全 5 区域测速 + 自动生成 HTML/SVG 与 JSON）
 curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- --full
 
-# 兼容原版 YABS 标尺：官方 Geekbench 6 + 1Hz 隔离遥测护航 + 临时拉取 fio/iperf3（退出销毁）
+# 兼容原版 YABS 标尺：官方 Geekbench 6 + 10s 混合抖动探针 + 1Hz 隔离遥测护航
+# 注：日常自用排雷直接跑默认模式（离线约 20–30s，加 --net 约 1 分钟内）即可；
+# 仅需横向对齐全网 Geekbench 6 榜单时再加 --gb 6（现代 EPYC/Ryzen 约 2–4 分钟，老旧无 AVX2 低配 CPU 通常需 10–20 分钟）。
 curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- \
   --gb 6 --upload --net --fetch-tools --allow-unverified-download
 ```
@@ -45,13 +47,13 @@ curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](htt
 
 ```bash
 # Ubuntu 22.04–26.04 / Debian 11–13
-curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng_0.5.0_amd64.deb](https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng_0.5.0_amd64.deb)
-sudo dpkg -i yabs-ng_0.5.0_amd64.deb
+curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng_0.5.1_amd64.deb](https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng_0.5.1_amd64.deb)
+sudo dpkg -i yabs-ng_0.5.1_amd64.deb
 yabs-ng run --net
 
 # Rocky Linux 8/9/10 (RHEL 系)
-curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng-0.5.0-1.x86_64.rpm](https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng-0.5.0-1.x86_64.rpm)
-sudo rpm -ivh yabs-ng-0.5.0-1.x86_64.rpm
+curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng-0.5.1-1.x86_64.rpm](https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng-0.5.1-1.x86_64.rpm)
+sudo rpm -ivh yabs-ng-0.5.1-1.x86_64.rpm
 yabs-ng run --net
 ```
 
@@ -65,7 +67,7 @@ curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](htt
 
 ## 与原版 YABS 的能力对比
 
-| 维度 | 经典 YABS | `yabs-ng` (v0.5.0) |
+| 维度 | 经典 YABS | `yabs-ng` (v0.5.1) |
 | :--- | :--- | :--- |
 | **实现形态** | Bash 脚本 + 外部依赖 | 单静态 Rust `musl` 二进制（`1.4–1.8 MB`，提供 `.deb`/`.rpm`） |
 | **CPU 与超售审计** | Geekbench 单次短跑 | 内置确定性压测 / 可选官方 Geekbench 6/7 + 全程 1Hz 隔离遥测（`%Steal` / PSI / cgroup / 降频 / Burst 衰减） |

@@ -21,6 +21,14 @@ pub struct CpuBenchConfig {
     pub multi_core_secs: u64,
 }
 
+pub struct JitterProbeResult {
+    pub burst_score: f64,
+    pub sustained_p50_score: f64,
+    pub sustained_p95_floor_score: f64,
+    pub burst_to_sustained_decay_pct: f64,
+    pub telemetry: TelemetryReport,
+}
+
 struct Scratchpad {
     crypto_block: [u8; 4096],
     /// 1 MiB table in full mode overflows legacy 256 KiB L2 caches into L3; 128 KiB in lite mode
@@ -56,15 +64,12 @@ impl Scratchpad {
         }
     }
 
-    /// 混合算力单元 v2：SHA-256 + 1 MiB 跨 L2/L3 随机游走 + 8 路独立可向量化 FP64（真实反映现代 SIMD/缓存差距）
     #[inline(never)]
     fn run_one_op(&mut self, state: &mut u64) {
-        // 1) Crypto: SHA-256 over 4 KiB
         self.crypto_block[0..8].copy_from_slice(&state.to_le_bytes());
         let digest = Sha256::digest(&self.crypto_block);
         let h = u64::from_le_bytes(digest[0..8].try_into().unwrap());
 
-        // 2) Integer + L2/L3 cache pointer walk
         let mask = self.cache_table.len() - 1;
         let mut idx = (h as usize) & mask;
         let mut acc = h;
@@ -74,7 +79,6 @@ impl Scratchpad {
             idx = (acc as usize) & mask;
         }
 
-        // 3) 8-lane independent FP64 FMA (runtime AVX2+FMA dispatch on x86_64, NEON on ARM64)
         let seed_f = (acc & 0xff) as f64 * 1e-4;
         let fp_sum = fp64_dot8(&self.fp_a, &self.fp_b, seed_f);
 
@@ -82,15 +86,12 @@ impl Scratchpad {
     }
 }
 
-pub fn run_cpu_benchmark(
-    cfg: &CpuBenchConfig,
+fn resolve_cpu_topology(
     fp: &SystemFingerprint,
     plan: &PreflightPlan,
     isolation: &IsolationMode,
-) -> (CpuBenchResult, TelemetryReport) {
-    let lite_mode = plan.cpu_engine == "native_lite";
-
-    let (harness_cpu, workload_cpus, multi_threads) = match isolation {
+) -> (Option<usize>, Vec<usize>, usize) {
+    match isolation {
         IsolationMode::StrictPinned {
             harness_cpu,
             workload_cpus,
@@ -114,19 +115,19 @@ pub fn run_cpu_benchmark(
         IsolationMode::SharedCoreBestEffort { .. } => {
             (None, fp.cpu.available_cpus.clone(), plan.cpu_threads.max(1))
         }
-    };
+    }
+}
 
-    // Phase 1: Single-core window
-    let single_pin = workload_cpus.first().copied();
-    let single_ops_per_sec = run_single_core_window(
-        cfg.seed,
-        lite_mode,
-        single_pin,
-        Duration::from_secs(cfg.single_core_secs.max(1)),
-    );
-
-    // Phase 2: Multi-core sustained window + Barrier-synchronized isolated 1Hz telemetry
-    let multi_secs = cfg.multi_core_secs.max(2);
+fn run_multicore_window(
+    seed: u64,
+    lite_mode: bool,
+    multi_secs: u64,
+    fp: &SystemFingerprint,
+    isolation: &IsolationMode,
+    harness_cpu: Option<usize>,
+    workload_cpus: &[usize],
+    multi_threads: usize,
+) -> (f64, TelemetryReport) {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let ops_counter = Arc::new(AtomicU64::new(0));
     let ready_barrier = Arc::new(Barrier::new(multi_threads + 1));
@@ -141,7 +142,6 @@ pub fn run_cpu_benchmark(
         } else {
             None
         };
-        let seed = cfg.seed;
 
         let handle = thread::Builder::new()
             .name(format!("yabs-cpu-w{tid}"))
@@ -153,7 +153,6 @@ pub fn run_cpu_benchmark(
                 let mut state = seed.wrapping_add(tid as u64);
                 let mut local_batch = 0u64;
 
-                // Wait until all workers finish Scratchpad allocation before starting clock & sampler
                 bar_c.wait();
 
                 while !stop_c.load(Ordering::Relaxed) {
@@ -172,7 +171,6 @@ pub fn run_cpu_benchmark(
         workers.push(handle);
     }
 
-    // Release all workers simultaneously, then start measurement clock and 1Hz sampler
     ready_barrier.wait();
     let ops_start = ops_counter.load(Ordering::Relaxed);
     let start = Instant::now();
@@ -188,7 +186,6 @@ pub fn run_cpu_benchmark(
     );
 
     thread::sleep(Duration::from_secs(multi_secs));
-    // Stop sampler while workers are still at full load so trailing samples are never partial
     let tel_report = sampler.stop_and_collect();
     let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
     let total_multi_ops = ops_counter.load(Ordering::Relaxed).saturating_sub(ops_start);
@@ -197,7 +194,38 @@ pub fn run_cpu_benchmark(
     for w in workers {
         let _ = w.join();
     }
-    let multi_ops_per_sec = total_multi_ops as f64 / elapsed_s;
+
+    (total_multi_ops as f64 / elapsed_s, tel_report)
+}
+
+pub fn run_cpu_benchmark(
+    cfg: &CpuBenchConfig,
+    fp: &SystemFingerprint,
+    plan: &PreflightPlan,
+    isolation: &IsolationMode,
+) -> (CpuBenchResult, TelemetryReport) {
+    let lite_mode = plan.cpu_engine == "native_lite";
+    let (harness_cpu, workload_cpus, multi_threads) = resolve_cpu_topology(fp, plan, isolation);
+
+    let single_pin = workload_cpus.first().copied();
+    let single_ops_per_sec = run_single_core_window(
+        cfg.seed,
+        lite_mode,
+        single_pin,
+        Duration::from_secs(cfg.single_core_secs.max(1)),
+    );
+
+    let multi_secs = cfg.multi_core_secs.max(2);
+    let (multi_ops_per_sec, tel_report) = run_multicore_window(
+        cfg.seed,
+        lite_mode,
+        multi_secs,
+        fp,
+        isolation,
+        harness_cpu,
+        &workload_cpus,
+        multi_threads,
+    );
 
     let result = CpuBenchResult {
         engine: format!("{} (chacha8-sha256-l3-simd8)", plan.cpu_engine),
@@ -217,6 +245,38 @@ pub fn run_cpu_benchmark(
     };
 
     (result, tel_report)
+}
+
+/// 轻量级多核抖动探针（默认 10s）：专供官方 Geekbench 6/7 模式补齐 Burst vs Sust 与 P95-Floor 稳定性诊断
+pub fn run_jitter_probe(
+    seed: u64,
+    duration_secs: u64,
+    fp: &SystemFingerprint,
+    plan: &PreflightPlan,
+    isolation: &IsolationMode,
+) -> JitterProbeResult {
+    let lite_mode = plan.cpu_engine == "native_lite";
+    let (harness_cpu, workload_cpus, multi_threads) = resolve_cpu_topology(fp, plan, isolation);
+    let secs = duration_secs.max(8);
+
+    let (_ops, tel_report) = run_multicore_window(
+        seed,
+        lite_mode,
+        secs,
+        fp,
+        isolation,
+        harness_cpu,
+        &workload_cpus,
+        multi_threads,
+    );
+
+    JitterProbeResult {
+        burst_score: round1(tel_report.burst_ops_avg / NATIVE_OPS_PER_INDEX_PT),
+        sustained_p50_score: round1(tel_report.sustained_ops_p50 / NATIVE_OPS_PER_INDEX_PT),
+        sustained_p95_floor_score: round1(tel_report.sustained_ops_p05 / NATIVE_OPS_PER_INDEX_PT),
+        burst_to_sustained_decay_pct: round1(tel_report.summary.burst_to_sustained_decay_pct),
+        telemetry: tel_report,
+    }
 }
 
 fn run_single_core_window(
@@ -258,7 +318,6 @@ fn run_single_core_window(
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }
-
 
 #[inline(always)]
 fn fp64_dot8(a: &[f64; 512], b: &[f64; 512], seed_f: f64) -> f64 {

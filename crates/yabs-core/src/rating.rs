@@ -17,11 +17,85 @@ pub enum Tier {
     Flagship,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Grade {
+    #[default]
+    Na,
+    D,
+    C,
+    B,
+    A,
+    S,
+}
+
+impl Grade {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Grade::S => "S",
+            Grade::A => "A",
+            Grade::B => "B",
+            Grade::C => "C",
+            Grade::D => "D",
+            Grade::Na => "-",
+        }
+    }
+
+    pub fn rank(self) -> u8 {
+        match self {
+            Grade::Na => 0,
+            Grade::D => 1,
+            Grade::C => 2,
+            Grade::B => 3,
+            Grade::A => 4,
+            Grade::S => 5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum HealthStatus {
+    Pass,
+    Watch,
+    Warn,
+    #[default]
+    Skip,
+}
+
+impl HealthStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HealthStatus::Pass => "PASS",
+            HealthStatus::Watch => "WATCH",
+            HealthStatus::Warn => "WARN",
+            HealthStatus::Skip => "SKIP",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SubScore {
+    pub grade: Grade,
+    pub health: HealthStatus,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Scorecard {
+    pub cpu: SubScore,
+    pub memory: SubScore,
+    pub disk: SubScore,
+    pub network: SubScore,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StabilityTelemetry {
     pub avg_steal_pct: f64,
     pub p95_steal_pct: f64,
+    #[serde(default)]
+    pub max_steal_pct: f64,
     pub steal_over_5_time_pct: f64,
+    #[serde(default)]
+    pub steal_over_5_secs: usize,
     pub cgroup_throttled_pct: f64,
     pub psi_cpu_some_pct: f64,
     pub psi_mem_some_pct: f64,
@@ -42,11 +116,21 @@ pub struct RatingContext<'a> {
     pub telemetry: &'a StabilityTelemetry,
     pub has_avx2: bool,
     pub is_shared_low_core: bool,
+    pub cpu_cores: usize,
+    pub mem_avail_gib: f64,
+    pub mem_copy_gbps: Option<f64>,
+    pub mem_dram_lat_ns: Option<f64>,
+    pub total_disk_gib: f64,
     pub disk_4k_iops: Option<f64>,
     pub disk_4k_p99_ms: Option<f64>,
-    pub disk_is_fio_qd64: bool,
+    pub disk_1m_bw_mbps: Option<f64>,
+    pub disk_is_high_qd: bool,
     pub disk_psi_io_pct: f64,
     pub disk_max_p99_ms: Option<f64>,
+    pub disk_skipped: bool,
+    pub net_offline: bool,
+    pub net_iperf3_used: bool,
+    pub net_peak_mbps: Option<f64>,
     pub net_max_retransmits: Option<u64>,
     pub net_failed_nodes: usize,
     pub net_total_nodes: usize,
@@ -57,61 +141,68 @@ pub struct Verdict {
     pub tier: Tier,
     pub tier_name: String,
     pub short_label: String,
+    #[serde(default)]
+    pub archetype: String,
+    #[serde(default)]
+    pub scorecard: Scorecard,
     pub downgraded: bool,
     pub final_title: String,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub watches: Vec<String>,
     pub recommended_uses: String,
 }
 
 pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
+    let tel = ctx.telemetry;
+    let mut flags: Vec<&str> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut watches: Vec<String> = Vec::new();
+
+    // 1. CPU Tier & Grade
     let (low_max, mid_max, high_max) = match ctx.scale {
         ScoreScale::Geekbench5 => (750.0, 1350.0, 2000.0),
         ScoreScale::Geekbench6 | ScoreScale::Geekbench7 => (950.0, 1650.0, 2500.0),
         ScoreScale::NativeIndex => (900.0, 1650.0, 2600.0),
     };
-
-    let (tier, tier_name, short_label, base_uses) = if ctx.single_score < low_max {
-        (
-            Tier::LowEnd,
-            "Low-End / Legacy",
-            "Low-End",
-            "Lightweight proxy, uptime probes, static sites, cold backup, low-concurrency scripts",
-        )
+    let (tier, tier_name, short_label) = if ctx.single_score < low_max {
+        (Tier::LowEnd, "Low-End / Legacy", "Low-End")
     } else if ctx.single_score < mid_max {
-        (
-            Tier::MidRange,
-            "Mid-Range / Balanced",
-            "Mid-Range",
-            "Web apps (WordPress/Node/Go), small-to-medium databases, Docker microservices, staging",
-        )
+        (Tier::MidRange, "Mid-Range / Balanced", "Mid-Range")
     } else if ctx.single_score < high_max {
-        (
-            Tier::HighEnd,
-            "High-End / Performance",
-            "High-End",
-            "High-concurrency API gateways, heavy databases, game servers, light transcoding, CI/CD",
-        )
+        (Tier::HighEnd, "High-End / Performance", "High-End")
     } else {
-        (
-            Tier::Flagship,
-            "Flagship / Extreme",
-            "Flagship",
-            "Large Rust/C++ builds, low-latency quant/compute, AI inference preprocessing, heavy dev",
-        )
+        (Tier::Flagship, "Flagship / Extreme", "Flagship")
     };
 
-    let tel = ctx.telemetry;
-    let mut flags: Vec<&str> = Vec::new();
-    let mut warnings: Vec<String> = Vec::new();
-    let mut host_or_io_downgraded = false;
-    let mut net_congested = false;
+    let cpu_grade = match ctx.scale {
+        ScoreScale::Geekbench5 => score_to_grade(ctx.single_score, 500.0, 850.0, 1350.0, 1950.0),
+        ScoreScale::Geekbench6 | ScoreScale::Geekbench7 => {
+            score_to_grade(ctx.single_score, 600.0, 1050.0, 1650.0, 2400.0)
+        }
+        ScoreScale::NativeIndex => score_to_grade(ctx.single_score, 700.0, 1100.0, 1750.0, 2500.0),
+    };
+
+    let mut cpu_warn = false;
+    let mut cpu_watch = false;
 
     if tel.avg_steal_pct > 5.0 || tel.p95_steal_pct > 10.0 {
         flags.push("Severe Oversell");
-        host_or_io_downgraded = true;
+        cpu_warn = true;
         warnings.push(format!(
-            "Host CPU steal exceeded 5% for {:.1}% of the run (Avg %st={:.1}%, P95={:.1}%)",
-            tel.steal_over_5_time_pct, tel.avg_steal_pct, tel.p95_steal_pct
+            "Host CPU steal exceeded 5% for {:.1}% of the run (Avg %st={:.1}%, P95={:.1}%, Peak={:.1}%)",
+            tel.steal_over_5_time_pct,
+            tel.avg_steal_pct,
+            tel.p95_steal_pct,
+            tel.max_steal_pct.max(tel.p95_steal_pct)
+        ));
+    } else if tel.max_steal_pct > 10.0 || tel.steal_over_5_secs >= 2 || tel.avg_steal_pct > 2.0 {
+        cpu_watch = true;
+        watches.push(format!(
+            "Transient host CPU steal spikes detected (Avg {:.1}%, Peak {:.1}%, {}s > 5%)",
+            tel.avg_steal_pct,
+            tel.max_steal_pct.max(tel.p95_steal_pct),
+            tel.steal_over_5_secs
         ));
     }
 
@@ -121,7 +212,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         || tel.burst_to_sustained_decay_pct > 20.0
     {
         flags.push("Contention");
-        host_or_io_downgraded = true;
+        cpu_warn = true;
         warnings.push(format!(
             "Compute throttling or contention detected (cgroup {:.1}%, CPU PSI {:.1}%, freq drop {:.1}%, decay {:.1}%)",
             tel.cgroup_throttled_pct,
@@ -129,9 +220,17 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
             tel.freq_drop_pct,
             tel.burst_to_sustained_decay_pct
         ));
+    } else if tel.psi_cpu_some_pct > 5.0
+        || tel.cgroup_throttled_pct > 2.0
+        || tel.burst_to_sustained_decay_pct > 12.0
+    {
+        cpu_watch = true;
+        watches.push(format!(
+            "Moderate CPU scheduling pressure (CPU PSI {:.1}%, cgroup {:.1}%, decay {:.1}%)",
+            tel.psi_cpu_some_pct, tel.cgroup_throttled_pct, tel.burst_to_sustained_decay_pct
+        ));
     }
 
-    // 1–2 核共享机型避免单秒偶发毛刺误报 High Jitter：要求多拍异常或伴随抢占/PSI 压力
     let jitter_confirmed = if ctx.is_shared_low_core {
         tel.sustained_p95_floor_drop_pct > 35.0
             && (tel.sustained_jitter_bad_samples >= 2
@@ -143,93 +242,427 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
     };
     if jitter_confirmed {
         flags.push("High Jitter");
-        host_or_io_downgraded = true;
+        cpu_warn = true;
         warnings.push(format!(
             "Sustained throughput P95-Floor dropped {:.1}% below P50 median ({} degraded samples)",
             tel.sustained_p95_floor_drop_pct,
             tel.sustained_jitter_bad_samples.max(1)
         ));
-    }
-
-    if ctx.disk_psi_io_pct > 20.0
-        || ctx.disk_max_p99_ms.map(|p| p > 500.0).unwrap_or(false)
-    {
-        flags.push("I/O Stalled");
-        host_or_io_downgraded = true;
-        warnings.push(format!(
-            "Severe storage stall detected during disk I/O (PSI I/O {:.1}%, max P99 {:.1} ms)",
-            ctx.disk_psi_io_pct,
-            ctx.disk_max_p99_ms.unwrap_or(0.0)
+    } else if tel.sustained_p95_floor_drop_pct > 25.0 && tel.sustained_jitter_bad_samples >= 1 {
+        cpu_watch = true;
+        watches.push(format!(
+            "Occasional CPU throughput dips observed (P95-Floor -{:.1}% below P50)",
+            tel.sustained_p95_floor_drop_pct
         ));
     }
 
-    if tel.balloon_or_ksm_detected && (tel.psi_mem_some_pct > 5.0 || tel.avg_steal_pct > 3.0) {
-        flags.push("Mem Oversell");
-        host_or_io_downgraded = true;
-        warnings.push(
-            "Host memory ballooning/KSM detected alongside active resource contention".to_string(),
-        );
-    }
+    let cpu_sub = SubScore {
+        grade: cpu_grade,
+        health: if cpu_warn {
+            HealthStatus::Warn
+        } else if cpu_watch {
+            HealthStatus::Watch
+        } else {
+            HealthStatus::Pass
+        },
+        detail: format!("SC {:.0}", ctx.single_score),
+    };
 
-    if let Some(max_retr) = ctx.net_max_retransmits {
-        if max_retr >= 15_000 {
-            flags.push("Net Congestion");
-            net_congested = true;
+    // 2. Memory Sub-Score
+    let mut mem_warn = false;
+    let mem_sub = if let (Some(copy_gbps), Some(dram_ns)) = (ctx.mem_copy_gbps, ctx.mem_dram_lat_ns)
+    {
+        let mut pts: i32 = if copy_gbps < 15.0 {
+            1
+        } else if copy_gbps < 35.0 {
+            2
+        } else if copy_gbps < 70.0 {
+            3
+        } else if copy_gbps < 150.0 {
+            4
+        } else {
+            5
+        };
+        if dram_ns > 130.0 {
+            pts = (pts - 1).max(1);
+        } else if dram_ns <= 55.0 && copy_gbps >= 40.0 {
+            pts = (pts + 1).min(5);
+        }
+        let grade = rank_to_grade(pts as u8);
+
+        let mut mem_watch = false;
+        if (tel.balloon_or_ksm_detected && (tel.psi_mem_some_pct > 5.0 || tel.avg_steal_pct > 3.0))
+            || tel.psi_mem_some_pct > 10.0
+        {
+            flags.push("Mem Oversell");
+            mem_warn = true;
             warnings.push(format!(
-                "Heavy TCP retransmissions observed during iperf3 (peak {max_retr} retr); route policing or packet loss likely"
+                "Memory oversell or active pressure detected (Mem PSI {:.1}%, balloon/KSM={})",
+                tel.psi_mem_some_pct, tel.balloon_or_ksm_detected
+            ));
+        } else if tel.psi_mem_some_pct > 2.0 || dram_ns > 130.0 {
+            mem_watch = true;
+            watches.push(format!(
+                "Elevated memory latency or pressure (DRAM {:.1} ns, Mem PSI {:.1}%)",
+                dram_ns, tel.psi_mem_some_pct
             ));
         }
-    }
-    if ctx.net_total_nodes >= 2 && ctx.net_failed_nodes * 2 >= ctx.net_total_nodes {
-        if !net_congested {
-            flags.push("Net Degraded");
-            net_congested = true;
-        }
-        warnings.push(format!(
-            "{} of {} regional network endpoints failed or circuit-broke",
-            ctx.net_failed_nodes, ctx.net_total_nodes
-        ));
-    }
 
-    let disk_weak = match (ctx.disk_4k_iops, ctx.disk_4k_p99_ms, ctx.disk_is_fio_qd64) {
+        SubScore {
+            grade,
+            health: if mem_warn {
+                HealthStatus::Warn
+            } else if mem_watch {
+                HealthStatus::Watch
+            } else {
+                HealthStatus::Pass
+            },
+            detail: format!("{copy_gbps:.1} GB/s · {dram_ns:.0}ns"),
+        }
+    } else {
+        if tel.balloon_or_ksm_detected && (tel.psi_mem_some_pct > 5.0 || tel.avg_steal_pct > 3.0) {
+            flags.push("Mem Oversell");
+            mem_warn = true;
+            warnings.push(
+                "Host memory ballooning/KSM detected alongside active resource contention"
+                    .to_string(),
+            );
+        }
+        SubScore {
+            grade: Grade::Na,
+            health: if mem_warn {
+                HealthStatus::Warn
+            } else {
+                HealthStatus::Skip
+            },
+            detail: "skipped".to_string(),
+        }
+    };
+
+    // 3. Disk Sub-Score
+    let mut disk_warn = false;
+    let disk_sub = if ctx.disk_skipped || ctx.disk_4k_iops.is_none() {
+        SubScore {
+            grade: Grade::Na,
+            health: HealthStatus::Skip,
+            detail: "skipped".to_string(),
+        }
+    } else {
+        let iops = ctx.disk_4k_iops.unwrap_or(0.0);
+        let bw1m = ctx.disk_1m_bw_mbps.unwrap_or(0.0);
+        let grade = if ctx.disk_is_high_qd {
+            if iops >= 80_000.0 || (iops >= 45_000.0 && bw1m >= 1_500.0) {
+                Grade::S
+            } else if iops >= 35_000.0 || (iops >= 20_000.0 && bw1m >= 800.0) {
+                Grade::A
+            } else if iops >= 12_000.0 || (iops >= 6_000.0 && bw1m >= 300.0) {
+                Grade::B
+            } else if iops >= 3_000.0 || bw1m >= 100.0 {
+                Grade::C
+            } else {
+                Grade::D
+            }
+        } else if iops >= 12_000.0 {
+            Grade::A
+        } else if iops >= 5_000.0 {
+            Grade::B
+        } else if iops >= 1_500.0 {
+            Grade::C
+        } else {
+            Grade::D
+        };
+
+        let max_p99 = ctx.disk_max_p99_ms.unwrap_or(0.0);
+        let mut disk_watch = false;
+        if ctx.disk_psi_io_pct > 20.0 || max_p99 > 500.0 {
+            flags.push("I/O Stalled");
+            disk_warn = true;
+            warnings.push(format!(
+                "Severe storage stall detected during disk I/O (PSI I/O {:.1}%, max P99 {:.1} ms)",
+                ctx.disk_psi_io_pct, max_p99
+            ));
+        } else if ctx.disk_psi_io_pct > 10.0 || max_p99 > 150.0 {
+            disk_watch = true;
+            watches.push(format!(
+                "Elevated storage tail latency or I/O pressure (PSI I/O {:.1}%, max P99 {:.1} ms)",
+                ctx.disk_psi_io_pct, max_p99
+            ));
+        }
+
+        SubScore {
+            grade,
+            health: if disk_warn {
+                HealthStatus::Warn
+            } else if disk_watch {
+                HealthStatus::Watch
+            } else {
+                HealthStatus::Pass
+            },
+            detail: format!("4K {:.1}k IOPS", iops / 1000.0),
+        }
+    };
+
+    // 4. Network Sub-Score
+    let mut net_warn = false;
+    let net_sub = if ctx.net_offline || ctx.net_total_nodes == 0 {
+        SubScore {
+            grade: Grade::Na,
+            health: HealthStatus::Skip,
+            detail: "offline".to_string(),
+        }
+    } else if !ctx.net_iperf3_used {
+        let all_failed = ctx.net_failed_nodes == ctx.net_total_nodes;
+        let partial_failed = ctx.net_failed_nodes > 0;
+        if all_failed {
+            flags.push("Net Degraded");
+            net_warn = true;
+            warnings.push(format!(
+                "All {} regional network endpoints failed or circuit-broke",
+                ctx.net_total_nodes
+            ));
+        } else if partial_failed {
+            watches.push(format!(
+                "{} of {} regional endpoints failed TCP health probe",
+                ctx.net_failed_nodes, ctx.net_total_nodes
+            ));
+        }
+        SubScore {
+            grade: if all_failed {
+                Grade::D
+            } else if partial_failed {
+                Grade::C
+            } else {
+                Grade::B
+            },
+            health: if all_failed {
+                HealthStatus::Warn
+            } else if partial_failed {
+                HealthStatus::Watch
+            } else {
+                HealthStatus::Pass
+            },
+            detail: "RTT-only".to_string(),
+        }
+    } else {
+        let peak_mbps = ctx.net_peak_mbps.unwrap_or(0.0);
+        let grade = if peak_mbps >= 2_000.0 {
+            Grade::S
+        } else if peak_mbps >= 800.0 {
+            Grade::A
+        } else if peak_mbps >= 300.0 {
+            Grade::B
+        } else if peak_mbps >= 100.0 {
+            Grade::C
+        } else {
+            Grade::D
+        };
+
+        let mut net_watch = false;
+        if let Some(max_retr) = ctx.net_max_retransmits {
+            if max_retr >= 15_000 {
+                flags.push("Net Congestion");
+                net_warn = true;
+                warnings.push(format!(
+                    "Heavy TCP retransmissions observed during iperf3 (peak {max_retr} retr); route policing or packet loss likely"
+                ));
+            } else if max_retr >= 2_000 {
+                net_watch = true;
+                watches.push(format!(
+                    "Moderate TCP retransmissions observed (peak {max_retr} retr); check peak-hour route stability"
+                ));
+            }
+        }
+        if ctx.net_total_nodes >= 2 && ctx.net_failed_nodes * 2 >= ctx.net_total_nodes {
+            if !net_warn {
+                flags.push("Net Degraded");
+                net_warn = true;
+            }
+            warnings.push(format!(
+                "{} of {} regional network endpoints failed or circuit-broke",
+                ctx.net_failed_nodes, ctx.net_total_nodes
+            ));
+        } else if ctx.net_failed_nodes > 0 && !net_warn {
+            net_watch = true;
+            watches.push(format!(
+                "{} of {} regional network endpoints were unreachable or busy",
+                ctx.net_failed_nodes, ctx.net_total_nodes
+            ));
+        }
+
+        SubScore {
+            grade,
+            health: if net_warn {
+                HealthStatus::Warn
+            } else if net_watch {
+                HealthStatus::Watch
+            } else {
+                HealthStatus::Pass
+            },
+            detail: format!("Peak {peak_mbps:.0} Mbps"),
+        }
+    };
+
+    let scorecard = Scorecard {
+        cpu: cpu_sub,
+        memory: mem_sub,
+        disk: disk_sub,
+        network: net_sub,
+    };
+
+    // 5. Machine Archetype Classification
+    let downgraded = !flags.is_empty();
+    let archetype = classify_archetype(ctx, &scorecard, downgraded);
+
+    // 6. Final Title & Tailored Advice
+    let final_title = if downgraded {
+        format!(
+            "{} ({}) · [WARN] {} (Stability Downgraded)",
+            short_label,
+            archetype,
+            flags.join(" + ")
+        )
+    } else if !watches.is_empty() {
+        format!(
+            "{} ({}) · [WATCH] Usable with Caveats",
+            short_label, archetype
+        )
+    } else {
+        format!("{} ({}) · [PASS] Stable Performance", short_label, archetype)
+    };
+
+    let host_or_io_warn = cpu_warn || mem_warn || disk_warn;
+    let disk_weak = match (ctx.disk_4k_iops, ctx.disk_4k_p99_ms, ctx.disk_is_high_qd) {
         (Some(iops), _, true) if iops < 5_000.0 => true,
         (Some(iops), Some(p99), false) if iops < 3_500.0 && p99 > 2.0 => true,
         _ => false,
     };
 
-    let downgraded = !flags.is_empty();
-    let final_title = if downgraded {
-        format!(
-            "{} · [WARN] {} (Stability Downgraded)",
-            short_label,
-            flags.join(" + ")
-        )
-    } else {
-        format!("{} · [PASS] Stable Performance", short_label)
-    };
-
-    let recommended_uses = if host_or_io_downgraded {
-        "Fault-tolerant / non-critical batch or proxy tasks only; avoid latency-sensitive databases or real-time gateways due to active host/storage contention".to_string()
-    } else if net_congested {
-        format!(
-            "{base_uses} (note: heavy TCP retransmissions/loss detected; verify peering before latency-sensitive WAN workloads)"
-        )
-    } else if disk_weak && matches!(tier, Tier::MidRange | Tier::HighEnd | Tier::Flagship) {
-        "Compute-bound web/API/CI tasks; 4K random I/O is modest, so avoid write-heavy databases".to_string()
-    } else if !ctx.has_avx2 && matches!(tier, Tier::MidRange | Tier::HighEnd) {
-        "General web/container workloads (note: CPU lacks AVX2, limiting modern media/ML/crypto acceleration)".to_string()
-    } else {
-        base_uses.to_string()
-    };
+    let recommended_uses = build_advice(
+        &archetype,
+        tier,
+        host_or_io_warn,
+        net_warn,
+        disk_weak,
+        ctx.has_avx2,
+        !watches.is_empty(),
+    );
 
     Verdict {
         tier,
         tier_name: tier_name.to_string(),
         short_label: short_label.to_string(),
+        archetype,
+        scorecard,
         downgraded,
         final_title,
         warnings,
+        watches,
         recommended_uses,
+    }
+}
+
+fn score_to_grade(score: f64, d_max: f64, c_max: f64, b_max: f64, a_max: f64) -> Grade {
+    if score < d_max {
+        Grade::D
+    } else if score < c_max {
+        Grade::C
+    } else if score < b_max {
+        Grade::B
+    } else if score < a_max {
+        Grade::A
+    } else {
+        Grade::S
+    }
+}
+
+fn rank_to_grade(r: u8) -> Grade {
+    match r {
+        0 => Grade::Na,
+        1 => Grade::D,
+        2 => Grade::C,
+        3 => Grade::B,
+        4 => Grade::A,
+        _ => Grade::S,
+    }
+}
+
+fn classify_archetype(ctx: &RatingContext<'_>, sc: &Scorecard, downgraded: bool) -> String {
+    let cpu_r = sc.cpu.grade.rank();
+    let mem_r = sc.memory.grade.rank();
+    let disk_r = sc.disk.grade.rank();
+    let net_r = sc.network.grade.rank();
+
+    if ctx.total_disk_gib >= 500.0
+        && cpu_r <= 2
+        && ctx.disk_4k_iops.map(|i| i < 12_000.0).unwrap_or(true)
+    {
+        return "Storage / Archival".to_string();
+    }
+    if cpu_r >= 4 && ((disk_r > 0 && disk_r <= 2) || (net_r > 0 && net_r <= 2)) {
+        return "Compute-Heavy".to_string();
+    }
+    if ctx.mem_avail_gib >= 16.0
+        && (ctx.mem_avail_gib / ctx.cpu_cores.max(1) as f64) >= 4.0
+        && mem_r >= 4
+        && cpu_r <= 3
+    {
+        return "Memory-Optimized".to_string();
+    }
+    if net_r >= 4 && sc.network.health == HealthStatus::Pass && cpu_r <= 2 {
+        return "Network / Transit".to_string();
+    }
+    if cpu_r >= 4 && (disk_r == 0 || disk_r >= 4) && (mem_r == 0 || mem_r >= 4) {
+        return "All-Round Flagship".to_string();
+    }
+    if downgraded && cpu_r <= 2 {
+        return "Budget / Contended".to_string();
+    }
+    if cpu_r <= 2 {
+        return "Entry / Budget".to_string();
+    }
+    "Balanced".to_string()
+}
+
+fn build_advice(
+    archetype: &str,
+    tier: Tier,
+    host_or_io_warn: bool,
+    net_warn: bool,
+    disk_weak: bool,
+    has_avx2: bool,
+    has_watches: bool,
+) -> String {
+    if host_or_io_warn {
+        if archetype == "Storage / Archival" {
+            return "Best kept for cold backups, object archiving, or non-urgent bulk storage; avoid latency-sensitive apps or databases due to active host/I/O contention".to_string();
+        }
+        return "Fault-tolerant / non-critical batch or proxy tasks only; avoid latency-sensitive databases or real-time gateways due to active host/storage contention".to_string();
+    }
+
+    let base = match archetype {
+        "Storage / Archival" => "Cold backups, media/object storage, archival sync, and sequential bulk workloads (avoid random-I/O databases)",
+        "Compute-Heavy" => "CPU-bound builds, encoding, batch compute, and API workers (watch storage/network bottlenecks)",
+        "Memory-Optimized" => "In-memory caches (Redis/Valkey), JVM services, search indexes, and memory-heavy analytics",
+        "Network / Transit" => "Reverse proxies, edge gateways, VPN/tunnel relays, and high-throughput content delivery",
+        "All-Round Flagship" => "Large Rust/C++ builds, heavy databases, low-latency quant/compute, and demanding production workloads",
+        _ => match tier {
+            Tier::LowEnd => "Lightweight proxy, uptime probes, static sites, cold backup, low-concurrency scripts",
+            Tier::MidRange => "Web apps (WordPress/Node/Go), small-to-medium databases, Docker microservices, staging",
+            Tier::HighEnd => "High-concurrency API gateways, heavy databases, game servers, light transcoding, CI/CD",
+            Tier::Flagship => "Large Rust/C++ builds, low-latency quant/compute, AI inference preprocessing, heavy dev",
+        },
+    };
+
+    if net_warn {
+        format!("{base} (note: heavy TCP retransmissions/loss detected; verify WAN peering before latency-sensitive network workloads)")
+    } else if disk_weak && matches!(tier, Tier::MidRange | Tier::HighEnd | Tier::Flagship) {
+        format!("{base} (note: 4K random I/O is modest; avoid write-heavy databases)")
+    } else if !has_avx2 && matches!(tier, Tier::MidRange | Tier::HighEnd) {
+        format!("{base} (note: CPU lacks AVX2, limiting modern media/ML/crypto acceleration)")
+    } else if has_watches {
+        format!("{base} (review Watch items above before deploying latency-critical production workloads)")
+    } else {
+        base.to_string()
     }
 }
 
@@ -244,11 +677,21 @@ mod tests {
             telemetry: tel,
             has_avx2: true,
             is_shared_low_core: false,
+            cpu_cores: 4,
+            mem_avail_gib: 8.0,
+            mem_copy_gbps: Some(85.0),
+            mem_dram_lat_ns: Some(68.0),
+            total_disk_gib: 80.0,
             disk_4k_iops: Some(25_000.0),
             disk_4k_p99_ms: Some(1.2),
-            disk_is_fio_qd64: true,
+            disk_1m_bw_mbps: Some(900.0),
+            disk_is_high_qd: true,
             disk_psi_io_pct: 1.0,
             disk_max_p99_ms: Some(15.0),
+            disk_skipped: false,
+            net_offline: true,
+            net_iperf3_used: false,
+            net_peak_mbps: None,
             net_max_retransmits: None,
             net_failed_nodes: 0,
             net_total_nodes: 0,
@@ -260,15 +703,52 @@ mod tests {
         let tel = StabilityTelemetry {
             avg_steal_pct: 9.4,
             p95_steal_pct: 19.2,
+            max_steal_pct: 22.0,
             steal_over_5_time_pct: 26.7,
+            steal_over_5_secs: 4,
             cgroup_throttled_pct: 6.2,
             ..Default::default()
         };
         let v = evaluate(&base_ctx(&tel));
         assert_eq!(v.tier, Tier::HighEnd);
+        assert_eq!(v.scorecard.cpu.grade, Grade::A);
+        assert_eq!(v.scorecard.cpu.health, HealthStatus::Warn);
         assert!(v.downgraded);
         assert!(v.final_title.contains("Severe Oversell"));
         assert!(v.recommended_uses.contains("avoid latency-sensitive databases"));
+    }
+
+    #[test]
+    fn long_run_steal_spikes_trigger_watch_even_when_average_is_diluted() {
+        let tel = StabilityTelemetry {
+            avg_steal_pct: 0.1,
+            p95_steal_pct: 0.4,
+            max_steal_pct: 16.5,
+            steal_over_5_time_pct: 0.2,
+            steal_over_5_secs: 3,
+            ..Default::default()
+        };
+        let v = evaluate(&base_ctx(&tel));
+        assert!(!v.downgraded);
+        assert_eq!(v.scorecard.cpu.health, HealthStatus::Watch);
+        assert!(!v.watches.is_empty());
+        assert!(v.final_title.contains("[WATCH]"));
+    }
+
+    #[test]
+    fn storage_vps_is_classified_as_storage_archival_archetype() {
+        let tel = StabilityTelemetry::default();
+        let mut ctx = base_ctx(&tel);
+        ctx.single_score = 450.0;
+        ctx.total_disk_gib = 2000.0;
+        ctx.disk_4k_iops = Some(4_500.0);
+        ctx.disk_1m_bw_mbps = Some(220.0);
+        ctx.disk_psi_io_pct = 12.0;
+        ctx.disk_max_p99_ms = Some(320.0);
+        let v = evaluate(&ctx);
+        assert_eq!(v.archetype, "Storage / Archival");
+        assert_eq!(v.scorecard.disk.health, HealthStatus::Watch);
+        assert!(v.recommended_uses.contains("Cold backups"));
     }
 
     #[test]
@@ -283,19 +763,25 @@ mod tests {
         let mut ctx = base_ctx(&tel);
         ctx.is_shared_low_core = true;
         let v = evaluate(&ctx);
-        assert!(!v.downgraded, "1-sample blip on 2-core shared host should not false-trigger");
+        assert!(!v.downgraded);
+        assert_eq!(v.scorecard.cpu.health, HealthStatus::Watch);
     }
 
     #[test]
-    fn heavy_network_retransmits_surface_in_verdict() {
+    fn heavy_network_retransmits_surface_in_verdict_and_net_scorecard() {
         let tel = StabilityTelemetry::default();
         let mut ctx = base_ctx(&tel);
+        ctx.net_offline = false;
+        ctx.net_iperf3_used = true;
+        ctx.net_peak_mbps = Some(667.0);
         ctx.net_max_retransmits = Some(31_131);
         ctx.net_total_nodes = 3;
         let v = evaluate(&ctx);
         assert!(v.downgraded);
+        assert_eq!(v.scorecard.network.grade, Grade::B);
+        assert_eq!(v.scorecard.network.health, HealthStatus::Warn);
         assert!(v.final_title.contains("Net Congestion"));
-        assert!(v.recommended_uses.contains("verify peering"));
+        assert!(v.recommended_uses.contains("verify WAN peering"));
     }
 
     #[test]
@@ -308,6 +794,7 @@ mod tests {
         ctx.disk_max_p99_ms = Some(10_804.5);
         let v = evaluate(&ctx);
         assert!(v.downgraded);
+        assert_eq!(v.scorecard.disk.health, HealthStatus::Warn);
         assert!(v.final_title.contains("I/O Stalled"));
     }
 
@@ -316,14 +803,22 @@ mod tests {
         let tel = StabilityTelemetry {
             avg_steal_pct: 0.2,
             p95_steal_pct: 0.6,
+            max_steal_pct: 0.9,
             freq_drop_pct: 2.0,
             burst_to_sustained_decay_pct: 3.5,
             ..Default::default()
         };
         let mut ctx = base_ctx(&tel);
         ctx.single_score = 2680.0;
+        ctx.mem_copy_gbps = Some(320.0);
+        ctx.disk_4k_iops = Some(60_000.0);
+        ctx.disk_1m_bw_mbps = Some(2_200.0);
         let v = evaluate(&ctx);
         assert_eq!(v.tier, Tier::Flagship);
+        assert_eq!(v.archetype, "All-Round Flagship");
+        assert_eq!(v.scorecard.cpu.grade, Grade::S);
+        assert_eq!(v.scorecard.memory.grade, Grade::S);
+        assert_eq!(v.scorecard.disk.grade, Grade::S);
         assert!(!v.downgraded);
         assert!(v.final_title.contains("Stable Performance"));
     }

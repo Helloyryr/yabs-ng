@@ -9,7 +9,7 @@ use crate::style::{
 use std::fmt::Write;
 use yabs_core::bench_model::FullRunReport;
 use yabs_core::envelope::IsolationMode;
-use yabs_core::rating::Tier;
+use yabs_core::rating::{HealthStatus, SubScore};
 
 #[derive(Debug, Clone, Copy)]
 pub struct RenderOptions {
@@ -82,7 +82,7 @@ fn write_kv_plain(
     text: &str,
     style_val: impl Fn(&str) -> String,
 ) {
-    let prefix_vis = 2 + label.chars().count() + 3; // "  {label} : "
+    let prefix_vis = 2 + label.chars().count() + 3;
     let indent = " ".repeat(prefix_vis);
     let avail = width.saturating_sub(prefix_vis).max(20);
     let lines = wrap_plain_text(text, avail, avail);
@@ -96,7 +96,6 @@ fn write_kv_plain(
     }
 }
 
-/// 按语义分段（已闭合 ANSI 样式）折行，确保各行都在自适应宽度内且不截断 ANSI 序列
 fn write_kv_segments(
     out: &mut String,
     width: usize,
@@ -160,7 +159,7 @@ fn write_box_row(
     text_style: impl Fn(&str) -> String,
 ) {
     let box_w = width.saturating_sub(2);
-    let inner_w = box_w.saturating_sub(4); // "│ " + " │"
+    let inner_w = box_w.saturating_sub(4);
     let label_w = label.chars().count();
     let avail = inner_w.saturating_sub(label_w).max(16);
     let indent = " ".repeat(label_w);
@@ -178,6 +177,85 @@ fn write_box_row(
         let pad = inner_w.saturating_sub(visible_width(&content));
         let _ = writeln!(out, "  {vbar} {content}{} {vbar}", " ".repeat(pad));
     }
+}
+
+fn write_box_segments(
+    out: &mut String,
+    width: usize,
+    st: Styler,
+    border_style: fn(&Styler, &str) -> String,
+    label: &str,
+    label_styled: &str,
+    segments: &[String],
+    sep_styled: &str,
+) {
+    let box_w = width.saturating_sub(2);
+    let inner_w = box_w.saturating_sub(4);
+    let label_w = label.chars().count();
+    let avail = inner_w.saturating_sub(label_w).max(16);
+    let indent = " ".repeat(label_w);
+    let vbar = border_style(&st, "│");
+    let sep_vis = visible_width(sep_styled);
+
+    let mut line = String::new();
+    let mut line_vis = 0usize;
+    let mut first_line = true;
+
+    let flush_line = |out: &mut String, left: &str, body: &str| {
+        let content = format!("{left}{body}");
+        let pad = inner_w.saturating_sub(visible_width(&content));
+        let _ = writeln!(out, "  {vbar} {content}{} {vbar}", " ".repeat(pad));
+    };
+
+    for seg in segments {
+        let seg_vis = visible_width(seg);
+        let add_vis = if line_vis == 0 {
+            seg_vis
+        } else {
+            sep_vis + seg_vis
+        };
+
+        if line_vis > 0 && line_vis + add_vis > avail {
+            let left = if first_line {
+                label_styled
+            } else {
+                indent.as_str()
+            };
+            flush_line(out, left, &line);
+            first_line = false;
+            line.clear();
+            line_vis = 0;
+        }
+
+        if line_vis > 0 {
+            line.push_str(sep_styled);
+            line_vis += sep_vis;
+        }
+        line.push_str(seg);
+        line_vis += seg_vis;
+    }
+
+    let left = if first_line {
+        label_styled
+    } else {
+        indent.as_str()
+    };
+    flush_line(out, left, &line);
+}
+
+fn format_subscore_badge(st: Styler, name: &str, sub: &SubScore) -> String {
+    let badge = if sub.health == HealthStatus::Skip {
+        st.dim("[SKIP]")
+    } else {
+        let raw = format!("[{} · {}]", sub.grade.as_str(), sub.health.as_str());
+        match sub.health {
+            HealthStatus::Pass => st.bold_green(&raw),
+            HealthStatus::Watch => st.bold_yellow(&raw),
+            HealthStatus::Warn => st.bold_red(&raw),
+            HealthStatus::Skip => st.dim(&raw),
+        }
+    };
+    format!("{} {badge}", st.bold(name))
 }
 
 fn render_colored_sparkline(values: &[f32], max_width: usize, st: Styler) -> String {
@@ -202,7 +280,6 @@ fn render_colored_sparkline(values: &[f32], max_width: usize, st: Styler) -> Str
     out
 }
 
-/// 动态列宽防溢出表格渲染器（支持单元格内嵌 ANSI 颜色，自动对齐所有竖线）
 fn render_table(
     out: &mut String,
     st: Styler,
@@ -224,7 +301,6 @@ fn render_table(
 
     let sep = st.dim(" │ ");
 
-    // Header row
     let mut hdr_line = String::from("  ");
     for (j, (title, align, _)) in headers.iter().enumerate() {
         if j > 0 {
@@ -245,7 +321,6 @@ fn render_table(
     }
     let _ = writeln!(out, "{hdr_line}");
 
-    // Divider row
     let mut div_raw = String::from("  ");
     for (j, &w) in col_w.iter().enumerate() {
         if j > 0 {
@@ -255,7 +330,6 @@ fn render_table(
     }
     let _ = writeln!(out, "{}", st.dim(&div_raw));
 
-    // Data rows
     for row in rows {
         let mut line = String::from("  ");
         for (j, cell) in row.iter().enumerate() {
@@ -320,7 +394,7 @@ pub fn render_terminal_with_options(
     };
     let privacy_str = if env.redacted { "Redacted" } else { "Unredacted" };
 
-    // TOP BANNER (closed rounded box scaled to adaptive width)
+    // TOP BANNER
     let border = "─".repeat(width - 2);
     let _ = writeln!(out, "{}", st.dim(&format!("╭{border}╮")));
     let title_line = format!(
@@ -406,7 +480,10 @@ pub fn render_terminal_with_options(
         "Isolation    ",
         &[
             iso_desc,
-            format!("Overhead: {}", st.cyan(&format!("{:.4}%", env.observer_cpu_overhead_pct))),
+            format!(
+                "Overhead: {}",
+                st.cyan(&format!("{:.4}%", env.observer_cpu_overhead_pct))
+            ),
         ],
         &sep,
     );
@@ -490,9 +567,10 @@ pub fn render_terminal_with_options(
     let steals: Vec<f32> = report.telemetry_series.iter().map(|p| p.steal_pct).collect();
     let spark = render_colored_sparkline(&steals, 16, st);
     let flag_mark = |b: bool| if b { st.green("✔") } else { st.dim("✖") };
+    let is_gb = cpu.score_label.starts_with("Geekbench");
 
-    let suite_desc = if cpu.score_label.starts_with("Geekbench") {
-        format!("Official {}", cpu.score_label)
+    let suite_desc = if is_gb {
+        format!("Official {} + 10s Jitter Probe", cpu.score_label)
     } else {
         "Seeded Deterministic Suite".to_string()
     };
@@ -524,7 +602,10 @@ pub fn render_terminal_with_options(
         st,
         "Score        ",
         &[
-            format!("Single-Core {}", st.bold_cyan(&format!("{:.1}", cpu.single_core_score))),
+            format!(
+                "Single-Core {}",
+                st.bold_cyan(&format!("{:.1}", cpu.single_core_score))
+            ),
             format!(
                 "Multi-Core {} ({}T) {}",
                 st.bold_cyan(&format!("{:.1}", cpu.multi_core_score)),
@@ -547,6 +628,11 @@ pub fn render_terminal_with_options(
         } else {
             st.cyan(&format!("{:.1}", cpu.sustained_p95_floor_score))
         };
+        let probe_tag = if is_gb {
+            format!(" {}", st.dim("[10s probe]"))
+        } else {
+            String::new()
+        };
         write_kv_segments(
             &mut out,
             width,
@@ -558,7 +644,7 @@ pub fn render_terminal_with_options(
                     st.cyan(&format!("{:.1}", cpu.burst_score)),
                     st.cyan(&format!("{:.1}", cpu.sustained_p50_score))
                 ),
-                format!("P95-Floor {floor_styled} ({decay_str})"),
+                format!("P95-Floor {floor_styled} ({decay_str}){probe_tag}"),
             ],
             &sep,
         );
@@ -569,6 +655,7 @@ pub fn render_terminal_with_options(
 
     let steal_avg_s = color_metric(st, tel.avg_steal_pct, 2.0, 5.0, "%");
     let steal_p95_s = color_metric(st, tel.p95_steal_pct, 5.0, 10.0, "%");
+    let steal_peak_s = color_metric(st, tel.max_steal_pct.max(tel.p95_steal_pct), 5.0, 10.0, "%");
     let steal_gt5_s = color_metric(st, tel.steal_over_5_time_pct, 5.0, 15.0, "%");
     write_kv_segments(
         &mut out,
@@ -578,6 +665,7 @@ pub fn render_terminal_with_options(
         &[
             format!("{spark}  Avg {steal_avg_s}"),
             format!("P95 {steal_p95_s}"),
+            format!("Peak {steal_peak_s}"),
             format!("{steal_gt5_s} time > 5%"),
         ],
         &sep,
@@ -588,82 +676,25 @@ pub fn render_terminal_with_options(
         st,
         "Throttling   ",
         &[
-            format!("cgroup {}", color_metric(st, tel.cgroup_throttled_pct, 2.0, 5.0, "%")),
-            format!("CPU PSI {}", color_metric(st, tel.psi_cpu_some_pct, 5.0, 10.0, "%")),
-            format!("Mem PSI {}", color_metric(st, tel.psi_mem_some_pct, 2.0, 5.0, "%")),
-            format!("Freq drop {}", color_metric(st, tel.freq_drop_pct, 8.0, 15.0, "%")),
+            format!(
+                "cgroup {}",
+                color_metric(st, tel.cgroup_throttled_pct, 2.0, 5.0, "%")
+            ),
+            format!(
+                "CPU PSI {}",
+                color_metric(st, tel.psi_cpu_some_pct, 5.0, 10.0, "%")
+            ),
+            format!(
+                "Mem PSI {}",
+                color_metric(st, tel.psi_mem_some_pct, 2.0, 5.0, "%")
+            ),
+            format!(
+                "Freq drop {}",
+                color_metric(st, tel.freq_drop_pct, 8.0, 15.0, "%")
+            ),
         ],
         &sep,
     );
-    let _ = writeln!(out);
-
-    // CLOSED VERDICT BOX
-    let box_border = "─".repeat(width - 4);
-    let box_style_fn: fn(&Styler, &str) -> String = if report.verdict.downgraded {
-        Styler::yellow
-    } else {
-        Styler::green
-    };
-    let _ = writeln!(out, "  {}", box_style_fn(&st, &format!("╭{box_border}╮")));
-
-    let title_style = |s: &str| {
-        if report.verdict.downgraded {
-            st.bold_yellow(s)
-        } else {
-            st.bold_green(s)
-        }
-    };
-    write_box_row(
-        &mut out,
-        width,
-        st,
-        box_style_fn,
-        "VERDICT : ",
-        &st.bold("VERDICT : "),
-        &report.verdict.final_title,
-        title_style,
-    );
-
-    let tier_style = |s: &str| match report.verdict.tier {
-        Tier::LowEnd => st.green(s),
-        Tier::MidRange => st.cyan(s),
-        Tier::HighEnd => st.magenta(s),
-        Tier::Flagship => st.bold_yellow(s),
-    };
-    write_box_row(
-        &mut out,
-        width,
-        st,
-        box_style_fn,
-        "Tier    : ",
-        &st.dim("Tier    : "),
-        &report.verdict.tier_name,
-        tier_style,
-    );
-    for (i, w) in report.verdict.warnings.iter().enumerate() {
-        let lbl = format!("Alert {}: ", i + 1);
-        write_box_row(
-            &mut out,
-            width,
-            st,
-            box_style_fn,
-            &lbl,
-            &st.bold_yellow(&lbl),
-            w,
-            |s| st.yellow(s),
-        );
-    }
-    write_box_row(
-        &mut out,
-        width,
-        st,
-        box_style_fn,
-        "Advice  : ",
-        &st.dim("Advice  : "),
-        &report.verdict.recommended_uses,
-        |s| s.to_string(),
-    );
-    let _ = writeln!(out, "  {}", box_style_fn(&st, &format!("╰{box_border}╯")));
     let _ = writeln!(out);
 
     // 3. MEMORY BANDWIDTH & CACHE LATENCY
@@ -683,7 +714,10 @@ pub fn render_terminal_with_options(
                 "Throughput   ",
                 &[
                     format!("Read {}", st.cyan(&format!("{:.2} GB/s", mem.seq_read_gbps))),
-                    format!("Write {}", st.cyan(&format!("{:.2} GB/s", mem.seq_write_gbps))),
+                    format!(
+                        "Write {}",
+                        st.cyan(&format!("{:.2} GB/s", mem.seq_write_gbps))
+                    ),
                     format!(
                         "Copy {} {}",
                         st.bold_cyan(&format!("{:.2} GB/s", mem.seq_copy_gbps)),
@@ -693,9 +727,9 @@ pub fn render_terminal_with_options(
                 &sep,
             );
             let dram_str = format!("{:.1} ns", mem.dram_lat_ns);
-            let dram_styled = if mem.dram_lat_ns > 115.0 {
+            let dram_styled = if mem.dram_lat_ns > 130.0 {
                 st.bold_red(&dram_str)
-            } else if mem.dram_lat_ns > 75.0 {
+            } else if mem.dram_lat_ns > 85.0 {
                 st.yellow(&dram_str)
             } else {
                 st.green(&dram_str)
@@ -766,7 +800,7 @@ pub fn render_terminal_with_options(
                 let p99_raw = format_lat_ms(b.latency_p99_ms);
                 let p99 = if b.latency_p99_ms > 500.0 {
                     st.bold_red(&p99_raw)
-                } else if b.latency_p99_ms > 50.0 {
+                } else if b.latency_p99_ms > 150.0 {
                     st.yellow(&p99_raw)
                 } else {
                     st.green(&p99_raw)
@@ -789,7 +823,7 @@ pub fn render_terminal_with_options(
     }
     let _ = writeln!(out);
 
-    // 4. NETWORK
+    // 5. NETWORK
     if report.network.offline_skipped {
         let _ = writeln!(
             out,
@@ -884,8 +918,98 @@ pub fn render_terminal_with_options(
             &rows,
         );
     }
+    let _ = writeln!(out);
 
-    // 6. EXECUTION TIMING
+    // 6. FINAL VERDICT (holistic 4-dimension scorecard at the end of the report)
+    let _ = writeln!(out, "{}", st.bold_cyan("▸ FINAL VERDICT"));
+    let box_border = "─".repeat(width - 4);
+    let has_watches = !report.verdict.watches.is_empty();
+    let box_style_fn: fn(&Styler, &str) -> String = if report.verdict.downgraded {
+        Styler::red
+    } else if has_watches {
+        Styler::yellow
+    } else {
+        Styler::green
+    };
+    let _ = writeln!(out, "  {}", box_style_fn(&st, &format!("╭{box_border}╮")));
+
+    let sc = &report.verdict.scorecard;
+    let sc_segs = vec![
+        format_subscore_badge(st, "CPU", &sc.cpu),
+        format_subscore_badge(st, "MEM", &sc.memory),
+        format_subscore_badge(st, "DISK", &sc.disk),
+        format_subscore_badge(st, "NET", &sc.network),
+    ];
+    write_box_segments(
+        &mut out,
+        width,
+        st,
+        box_style_fn,
+        "SCORECARD : ",
+        &st.bold("SCORECARD : "),
+        &sc_segs,
+        &sep,
+    );
+
+    let title_style = |s: &str| {
+        if report.verdict.downgraded {
+            st.bold_red(s)
+        } else if has_watches {
+            st.bold_yellow(s)
+        } else {
+            st.bold_green(s)
+        }
+    };
+    write_box_row(
+        &mut out,
+        width,
+        st,
+        box_style_fn,
+        "PROFILE   : ",
+        &st.dim("PROFILE   : "),
+        &report.verdict.final_title,
+        title_style,
+    );
+
+    for (i, w) in report.verdict.warnings.iter().enumerate() {
+        let lbl = format!("Alert {:<3} : ", i + 1);
+        write_box_row(
+            &mut out,
+            width,
+            st,
+            box_style_fn,
+            &lbl,
+            &st.bold_red(&lbl),
+            w,
+            |s| st.red(s),
+        );
+    }
+    for (i, w) in report.verdict.watches.iter().enumerate() {
+        let lbl = format!("Watch {:<3} : ", i + 1);
+        write_box_row(
+            &mut out,
+            width,
+            st,
+            box_style_fn,
+            &lbl,
+            &st.bold_yellow(&lbl),
+            w,
+            |s| st.yellow(s),
+        );
+    }
+    write_box_row(
+        &mut out,
+        width,
+        st,
+        box_style_fn,
+        "Advice    : ",
+        &st.dim("Advice    : "),
+        &report.verdict.recommended_uses,
+        |s| s.to_string(),
+    );
+    let _ = writeln!(out, "  {}", box_style_fn(&st, &format!("╰{box_border}╯")));
+
+    // 7. EXECUTION TIMING
     if report.timings.total_ms > 0 {
         let t = &report.timings;
         let mem_t = match &report.memory {
@@ -951,6 +1075,7 @@ fn color_net_status(st: Styler, status: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yabs_core::rating::Grade;
 
     #[test]
     fn banner_and_closed_verdict_box_align_at_any_adaptive_width() {
@@ -964,21 +1089,69 @@ mod tests {
                     &mut s,
                     width,
                     st,
-                    &format!("  {} · Deterministic Instrument", st.bold_cyan("YABS-NG v0.4.0")),
+                    &format!("  {} · Deterministic Instrument", st.bold_cyan("YABS-NG v0.5.1")),
                 );
                 let _ = writeln!(s, "{}", st.dim(&format!("╰{border}╯")));
 
                 let box_b = "─".repeat(width - 4);
                 let _ = writeln!(s, "  {}", st.yellow(&format!("╭{box_b}╮")));
+                let segs = vec![
+                    format_subscore_badge(
+                        st,
+                        "CPU",
+                        &SubScore {
+                            grade: Grade::A,
+                            health: HealthStatus::Pass,
+                            detail: String::new(),
+                        },
+                    ),
+                    format_subscore_badge(
+                        st,
+                        "MEM",
+                        &SubScore {
+                            grade: Grade::B,
+                            health: HealthStatus::Watch,
+                            detail: String::new(),
+                        },
+                    ),
+                    format_subscore_badge(
+                        st,
+                        "DISK",
+                        &SubScore {
+                            grade: Grade::B,
+                            health: HealthStatus::Pass,
+                            detail: String::new(),
+                        },
+                    ),
+                    format_subscore_badge(
+                        st,
+                        "NET",
+                        &SubScore {
+                            grade: Grade::A,
+                            health: HealthStatus::Warn,
+                            detail: String::new(),
+                        },
+                    ),
+                ];
+                write_box_segments(
+                    &mut s,
+                    width,
+                    st,
+                    Styler::yellow,
+                    "SCORECARD : ",
+                    &st.bold("SCORECARD : "),
+                    &segs,
+                    &st.dim(" │ "),
+                );
                 write_box_row(
                     &mut s,
                     width,
                     st,
                     Styler::yellow,
-                    "VERDICT : ",
-                    &st.bold("VERDICT : "),
-                    "High-End · [WARN] Severe Oversell + Net Congestion (Stability Downgraded)",
-                    |txt| st.bold_yellow(txt),
+                    "PROFILE   : ",
+                    &st.dim("PROFILE   : "),
+                    "High-End (Balanced) · [WARN] Severe Oversell + Net Congestion (Stability Downgraded)",
+                    |txt| st.bold_red(txt),
                 );
                 let _ = writeln!(s, "  {}", st.yellow(&format!("╰{box_b}╯")));
 
