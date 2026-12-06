@@ -325,9 +325,9 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "memchr"
-version = "2.8.3"
+version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "miniz_oxide"
@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "yabs-bench"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "flate2",
  "libc",
@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "yabs-cli"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "clap",
  "serde",
@@ -657,21 +657,21 @@ dependencies = [
 
 [[package]]
 name = "yabs-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "yabs-privacy"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "yabs-core",
 ]
 
 [[package]]
 name = "yabs-report"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "libc",
  "yabs-core",
@@ -679,7 +679,7 @@ dependencies = [
 
 [[package]]
 name = "yabs-supplychain"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "ed25519-dalek",
  "serde",
@@ -690,7 +690,7 @@ dependencies = [
 
 [[package]]
 name = "yabs-sys"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "libc",
  "sha2",
@@ -700,7 +700,7 @@ dependencies = [
 
 [[package]]
 name = "yabs-telemetry"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "serde",
  "yabs-core",
