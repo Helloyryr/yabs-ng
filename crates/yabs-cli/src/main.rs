@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use yabs_bench::cpu::{run_cpu_benchmark, CpuBenchConfig, NATIVE_OPS_PER_INDEX_PT};
 use yabs_bench::disk::{run_disk_benchmark, DiskBenchConfig};
 use yabs_bench::geekbench::{run_geekbench_with_telemetry, GeekbenchConfig};
-use yabs_bench::net::{run_network_benchmark, NetBenchConfig};
+use yabs_bench::net::{run_network_benchmark, IpFamily, NetBenchConfig};
 use yabs_bench::tools::{resolve_external_tools, ToolResolveConfig};
 use yabs_core::bench_model::{DiskBenchResult, FullRunReport, StageTimings, TelemetryPoint};
 use yabs_core::envelope::{diff_envelopes, IsolationMode, MeasurementEnvelope};
@@ -47,6 +47,12 @@ enum Commands {
         /// Only run TCP RTT failover probes (skip iperf3 bandwidth transfers)
         #[arg(long, default_value_t = false)]
         rtt_only: bool,
+        /// Force IPv4 only for network probes and iperf3 (default: auto dual-stack)
+        #[arg(short = '4', long, default_value_t = false, conflicts_with = "ipv6")]
+        ipv4: bool,
+        /// Force IPv6 only for network probes and iperf3 (default: auto dual-stack)
+        #[arg(short = '6', long, default_value_t = false, conflicts_with = "ipv4")]
+        ipv6: bool,
         /// Run official Geekbench 6 or 7 wrapped with 1Hz isolated telemetry
         #[arg(long, value_parser = parse_gb_version)]
         gb: Option<u8>,
@@ -200,6 +206,8 @@ fn main() -> ExitCode {
             net,
             reduce_net,
             rtt_only,
+            ipv4,
+            ipv6,
             gb,
             upload,
             gb_license,
@@ -375,30 +383,17 @@ fn main() -> ExitCode {
                 })
             };
 
-            tel_report.summary.psi_io_some_pct =
-                tel_report.summary.psi_io_some_pct.max(disk_res.psi_io_some_pct);
-            let disk_4k = disk_res.blocks.first();
-            let disk_max_p99_ms = disk_res
-                .blocks
-                .iter()
-                .map(|b| b.latency_p99_ms)
-                .reduce(f64::max);
-            let verdict = evaluate(&RatingContext {
-                scale: score_scale,
-                single_score: cpu_res.single_core_score,
-                telemetry: &tel_report.summary,
-                has_avx2: fp.cpu.avx2_supported,
-                disk_4k_iops: disk_4k.map(|b| b.read_iops + b.write_iops),
-                disk_4k_p99_ms: disk_4k.map(|b| b.latency_p99_ms),
-                disk_is_fio_qd64: disk_res.engine.starts_with("fio"),
-                disk_psi_io_pct: disk_res.psi_io_some_pct,
-                disk_max_p99_ms,
-            });
-
             let disk_ms = disk_t0.elapsed().as_millis() as u64;
 
             // Phase 4: Network
             let net_t0 = Instant::now();
+            let ip_family = if ipv6 {
+                IpFamily::Ipv6Only
+            } else if ipv4 {
+                IpFamily::Ipv4Only
+            } else {
+                IpFamily::Auto
+            };
             if !offline_net {
                 let msg = if rtt_only {
                     "[4/4] Running concurrent regional TCP RTT failover probes..."
@@ -411,12 +406,41 @@ fn main() -> ExitCode {
                 offline: offline_net,
                 reduced: reduce_net,
                 rtt_only,
+                ip_family,
                 probe_timeout_ms: 800,
                 iperf_secs: 5,
                 iperf3_bin: resolved_tools.iperf3_bin.clone(),
             });
-
             let network_ms = net_t0.elapsed().as_millis() as u64;
+
+            tel_report.summary.psi_io_some_pct =
+                tel_report.summary.psi_io_some_pct.max(disk_res.psi_io_some_pct);
+            let disk_4k = disk_res.blocks.first();
+            let disk_max_p99_ms = disk_res
+                .blocks
+                .iter()
+                .map(|b| b.latency_p99_ms)
+                .reduce(f64::max);
+            let net_max_retransmits = net_res.nodes.iter().filter_map(|n| n.retransmits).max();
+            let net_failed_nodes = net_res.nodes.iter().filter(|n| !n.reachable).count();
+            let verdict = evaluate(&RatingContext {
+                scale: score_scale,
+                single_score: cpu_res.single_core_score,
+                telemetry: &tel_report.summary,
+                has_avx2: fp.cpu.avx2_supported,
+                is_shared_low_core: !matches!(
+                    envelope.isolation_mode,
+                    IsolationMode::StrictPinned { .. }
+                ),
+                disk_4k_iops: disk_4k.map(|b| b.read_iops + b.write_iops),
+                disk_4k_p99_ms: disk_4k.map(|b| b.latency_p99_ms),
+                disk_is_fio_qd64: disk_res.engine.starts_with("fio"),
+                disk_psi_io_pct: disk_res.psi_io_some_pct,
+                disk_max_p99_ms,
+                net_max_retransmits,
+                net_failed_nodes,
+                net_total_nodes: net_res.nodes.len(),
+            });
             let total_ms = run_t0.elapsed().as_millis() as u64;
 
             let mut report = FullRunReport {
@@ -671,11 +695,15 @@ fn main() -> ExitCode {
                 single_score: 1920.0,
                 telemetry: &sample,
                 has_avx2: true,
+                is_shared_low_core: false,
                 disk_4k_iops: Some(25_000.0),
                 disk_4k_p99_ms: Some(1.2),
                 disk_is_fio_qd64: true,
                 disk_psi_io_pct: 0.4,
                 disk_max_p99_ms: Some(8.5),
+                net_max_retransmits: None,
+                net_failed_nodes: 0,
+                net_total_nodes: 0,
             });
             println!("{}", serde_json::to_string_pretty(&verdict).unwrap());
             ExitCode::SUCCESS

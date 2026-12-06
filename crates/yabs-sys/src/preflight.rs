@@ -1,71 +1,154 @@
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 
-pub const LOW_MEM_THRESHOLD_BYTES: u64 = 1536 * 1024 * 1024; // 1.5 GiB
-const MIN_DISK_BYTES_STD: u64 = 2 * 1024 * 1024 * 1024;      // 2.0 GiB
-const MIN_DISK_BYTES_LITE: u64 = 512 * 1024 * 1024;          // 512 MiB
+const LITE_MEM_THRESHOLD_MIB: u64 = 1536;
+const MIN_DISK_AVAIL_MIB: u64 = 384;
 
-/// 启动前智能资源感知：结合 MemAvailable 与 cgroup 剩余配额自动优雅降级，防止 OOM 跑死机器
+/// 严格按可用内存 / cgroup 限额与磁盘剩余空间生成执行计划（不按 CPU 架构一刀切降级 ARM64）
 pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
-    let mut threads = fp.cpu.available_cpus.len().max(1);
+    let mut notes = Vec::new();
+    let mut degraded = false;
+
+    let mut cpu_threads = fp.cpu.available_cpus.len().max(1);
     if let Some(quota) = fp.cgroup_cpu_quota {
-        let quota_threads = quota.ceil().max(1.0) as usize;
-        threads = threads.min(quota_threads);
-    }
-
-    let is_edge_arch = matches!(fp.arch.as_str(), "aarch64" | "arm" | "riscv64");
-    let mut plan = PreflightPlan {
-        cpu_engine: "native_full".to_string(),
-        cpu_threads: threads,
-        disk_test_size_mb: if is_edge_arch { 512 } else { 2048 },
-        disk_iodepth: 64,
-        skip_disk: false,
-        degraded: false,
-        notes: Vec::new(),
-    };
-
-    // 内存 / cgroup 配额低于 1.5 GiB 时自动切换轻量模式
-    if fp.memory.effective_available_bytes > 0
-        && fp.memory.effective_available_bytes < LOW_MEM_THRESHOLD_BYTES
-    {
-        plan.degraded = true;
-        plan.cpu_engine = "native_lite".to_string();
-        if plan.cpu_threads > 2 {
-            plan.cpu_threads = (plan.cpu_threads / 2).max(1);
+        if quota > 0.0 {
+            let quota_threads = quota.ceil().max(1.0) as usize;
+            cpu_threads = cpu_threads.min(quota_threads);
         }
-        plan.disk_test_size_mb = 256;
-        plan.disk_iodepth = 16;
-        plan.notes.push(format!(
-            "Effective available RAM/cgroup quota ({} MiB) < 1536 MiB; degraded to lite mode (threads={}, disk={} MiB)",
-            fp.memory.effective_available_bytes / (1024 * 1024),
-            plan.cpu_threads,
-            plan.disk_test_size_mb
-        ));
     }
 
-    // 磁盘可用空间防护
-    let min_disk = if plan.degraded || is_edge_arch {
-        MIN_DISK_BYTES_LITE
-    } else {
-        MIN_DISK_BYTES_STD
-    };
-    if fp.storage.workdir_avail_bytes > 0 && fp.storage.workdir_avail_bytes < min_disk {
-        plan.skip_disk = true;
-        plan.notes.push(format!(
-            "Available disk space ({} MiB) < {} MiB; skipping disk benchmark",
-            fp.storage.workdir_avail_bytes / (1024 * 1024),
-            min_disk / (1024 * 1024)
-        ));
-    }
+    let eff_mem_mib = fp.memory.effective_available_bytes / (1024 * 1024);
+    let avail_disk_mib = fp.storage.workdir_avail_bytes / (1024 * 1024);
 
-    // ZFS spa_asize_inflation 空间膨胀预警
-    if let Some(min_gb) = fp.storage.zfs_recommended_min_gb {
-        let avail_gb = fp.storage.workdir_avail_bytes / (1024 * 1024 * 1024);
-        if avail_gb < min_gb {
-            plan.notes.push(format!(
-                "ZFS detected with free space ({avail_gb} GiB) below spa_asize_inflation threshold ({min_gb} GiB); disk scores may be inaccurate"
+    let (cpu_engine, mut disk_test_size_mb, disk_iodepth) =
+        if eff_mem_mib > 0 && eff_mem_mib < LITE_MEM_THRESHOLD_MIB {
+            degraded = true;
+            cpu_threads = cpu_threads.min(2);
+            let disk_mb = 256u64;
+            notes.push(format!(
+                "Effective available RAM/cgroup quota ({eff_mem_mib} MiB) < {LITE_MEM_THRESHOLD_MIB} MiB; degraded to lite mode (threads={cpu_threads}, disk={disk_mb} MiB)"
             ));
+            ("native_lite".to_string(), disk_mb, 16usize)
+        } else {
+            // 内存充裕（>= 1.5 GiB 或非 Linux 开发环境返回 0）：统一按 2048 MiB / QD=64 规划，不受 aarch64 歧视
+            let target_mb = if eff_mem_mib == 0 || eff_mem_mib >= 2048 {
+                2048u64
+            } else {
+                1024u64
+            };
+            ("native_full".to_string(), target_mb, 64usize)
+        };
+
+    // 根据工作目录实际可用空间自动收缩或跳过磁盘压测，防止打满根分区
+    let mut skip_disk = false;
+    if avail_disk_mib > 0 {
+        let required_with_headroom = disk_test_size_mb + 256;
+        if avail_disk_mib < MIN_DISK_AVAIL_MIB {
+            skip_disk = true;
+            degraded = true;
+            notes.push(format!(
+                "Available disk space ({avail_disk_mib} MiB) < {MIN_DISK_AVAIL_MIB} MiB; skipping disk benchmark"
+            ));
+        } else if avail_disk_mib < required_with_headroom {
+            let shrunk = (avail_disk_mib - 256).clamp(128, disk_test_size_mb);
+            notes.push(format!(
+                "Available disk space ({avail_disk_mib} MiB) limited; shrinking disk test file from {disk_test_size_mb} MiB to {shrunk} MiB"
+            ));
+            disk_test_size_mb = shrunk;
         }
     }
 
-    plan
+    if fp.storage.zfs_detected {
+        if let Some(min_gb) = fp.storage.zfs_recommended_min_gb {
+            let avail_gb = fp.storage.workdir_avail_bytes / (1024 * 1024 * 1024);
+            if avail_gb < min_gb {
+                notes.push(format!(
+                    "ZFS detected with free space ({avail_gb} GiB) below spa_asize_inflation threshold ({min_gb} GiB); disk scores may be inaccurate"
+                ));
+            }
+        }
+    }
+
+    PreflightPlan {
+        cpu_engine,
+        cpu_threads,
+        disk_test_size_mb,
+        disk_iodepth,
+        skip_disk,
+        degraded,
+        notes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yabs_core::model::{CpuInfo, HostIdentity, MemoryInfo, StorageInfo, VirtInfo};
+
+    fn mock_fp(arch: &str, cores: usize, eff_mem_gib: u64, free_disk_gib: u64) -> SystemFingerprint {
+        SystemFingerprint {
+            host: HostIdentity::default(),
+            distro: "Ubuntu 24.04 LTS".to_string(),
+            kernel_release: "6.8.0".to_string(),
+            arch: arch.to_string(),
+            uptime_secs: 3600,
+            cpu: CpuInfo {
+                model_name: "Test CPU".to_string(),
+                logical_cores: cores,
+                available_cpus: (0..cores).collect(),
+                max_freq_mhz: Some(3000),
+                scaling_governor: "performance".to_string(),
+                aes_supported: true,
+                virt_extensions: false,
+                avx2_supported: arch == "x86_64",
+                avx512_supported: false,
+                numa_nodes: vec![0],
+                mitigations_summary: "0 vuln".to_string(),
+                mitigations_hash: "sha256:0000".to_string(),
+            },
+            memory: MemoryInfo {
+                total_bytes: eff_mem_gib * 1024 * 1024 * 1024,
+                available_bytes: eff_mem_gib * 1024 * 1024 * 1024,
+                swap_total_bytes: 0,
+                cgroup_limit_bytes: None,
+                cgroup_current_bytes: None,
+                effective_available_bytes: eff_mem_gib * 1024 * 1024 * 1024,
+            },
+            storage: StorageInfo {
+                total_local_disk_bytes: 50 * 1024 * 1024 * 1024,
+                workdir_avail_bytes: free_disk_gib * 1024 * 1024 * 1024,
+                zfs_detected: false,
+                zfs_recommended_min_gb: None,
+            },
+            virt: VirtInfo {
+                hypervisor: "KVM".to_string(),
+                is_container: false,
+                virtio_balloon_present: false,
+                ksm_enabled: false,
+                oversell_signals: Vec::new(),
+            },
+            cgroup_cpu_quota: None,
+            cgroup_v2_path: None,
+        }
+    }
+
+    #[test]
+    fn high_ram_arm64_server_gets_full_disk_size_and_qd64() {
+        let fp = mock_fp("aarch64", 8, 16, 40);
+        let plan = build_preflight_plan(&fp);
+        assert_eq!(plan.cpu_engine, "native_full");
+        assert_eq!(plan.disk_test_size_mb, 2048);
+        assert_eq!(plan.disk_iodepth, 64);
+        assert!(!plan.degraded);
+    }
+
+    #[test]
+    fn low_ram_vps_degrades_gracefully_regardless_of_arch() {
+        let fp = mock_fp("x86_64", 4, 1, 20);
+        let plan = build_preflight_plan(&fp);
+        assert_eq!(plan.cpu_engine, "native_lite");
+        assert_eq!(plan.disk_test_size_mb, 256);
+        assert_eq!(plan.disk_iodepth, 16);
+        assert_eq!(plan.cpu_threads, 2);
+        assert!(plan.degraded);
+    }
 }

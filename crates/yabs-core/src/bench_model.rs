@@ -76,6 +76,10 @@ pub struct NetworkNodeProbe {
     pub send_mbps: Option<f64>,
     pub recv_mbps: Option<f64>,
     pub retransmits: Option<u64>,
+    #[serde(default)]
+    pub send_retransmits: Option<u64>,
+    #[serde(default)]
+    pub recv_retransmits: Option<u64>,
     pub failover_used: bool,
     pub status: String,
 }
