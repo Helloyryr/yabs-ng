@@ -5,10 +5,7 @@ version: "${VERSION}"
 section: "utils"
 priority: "optional"
 maintainer: "Helloyryr <helloyryr@users.noreply.github.com>"
-description: |
-  Deterministic Linux Performance Instrument (Offline-First & Privacy-by-Design)
-  Single static binary with 1Hz isolated telemetry, incompressible direct disk I/O,
-  dual-stack failover network probes, and optional Geekbench 6/7 auditing.
+description: "Deterministic Linux Performance Instrument (Offline-First, Privacy-by-Design, Single Static Binary)"
 homepage: "https://github.com/Helloyryr/yabs-ng"
 license: "MIT"
 recommends:

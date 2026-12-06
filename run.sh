@@ -1,5 +1,5 @@
 #!/bin/sh
-# yabs-ng zero-trust bootstrapper (POSIX sh, no bash required)
+# yabs-ng zero-trust bootstrapper (POSIX sh, BusyBox/Alpine compatible)
 # Verifies SHA256 against release SHA256SUMS and probes around noexec/SELinux before executing.
 set -eu
 
@@ -39,7 +39,7 @@ fetch() {
   if command -v curl >/dev/null 2>&1; then
     curl -fsSL --connect-timeout 10 "$url" -o "$dest"
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$dest" --timeout=10 "$url"
+    wget -qO "$dest" -T 10 "$url"
   else
     echo "" >&2
     echo "Error: neither curl nor wget is available." >&2
@@ -58,9 +58,12 @@ pick_exec_tmpdir() {
   do
     [ -n "$base" ] || continue
     mkdir -p "$base" 2>/dev/null || continue
-    cand="$(mktemp -d "${base%/}/yabs-ng.XXXXXX" 2>/dev/null || true)"
+    cand=""
+    if command -v mktemp >/dev/null 2>&1; then
+      cand="$(mktemp -d "${base%/}/yabs-ng.XXXXXX" 2>/dev/null)" || cand=""
+    fi
     if [ -z "$cand" ]; then
-      cand="${base\%/}/yabs-ng.$$"
+      cand="${base%/}/yabs-ng.$$"
       mkdir -p "$cand" 2>/dev/null || continue
     fi
     probe="${cand}/.exec-probe"
@@ -77,6 +80,44 @@ pick_exec_tmpdir() {
   return 1
 }
 
+verify_sha256() {
+  expected=""
+  while read -r hash fname; do
+    fname="${fname#\*}"
+    if [ "$fname" = "$BIN" ]; then
+      expected="$hash"
+      break
+    fi
+  done < "${TMPDIR}/SHA256SUMS"
+
+  if [ -z "$expected" ]; then
+    echo "" >&2
+    echo "Error: checksum entry for ${BIN} not found in SHA256SUMS." >&2
+    exit 1
+  fi
+
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "${TMPDIR}/${BIN}")"
+    actual="${actual%% *}"
+  elif command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 "${TMPDIR}/${BIN}")"
+    actual="${actual%% *}"
+  elif command -v openssl >/dev/null 2>&1; then
+    actual="$(openssl dgst -sha256 "${TMPDIR}/${BIN}")"
+    actual="${actual##* }"
+  else
+    echo "" >&2
+    echo "Error: sha256sum/shasum/openssl not found; refusing to execute unverified binary." >&2
+    exit 1
+  fi
+
+  if [ "$actual" != "$expected" ]; then
+    echo "" >&2
+    echo "Error: SHA256 mismatch for ${BIN} (expected ${expected}, got ${actual})." >&2
+    exit 1
+  fi
+}
+
 TMPDIR="$(pick_exec_tmpdir)"
 trap 'rm -rf "$TMPDIR"' EXIT INT TERM
 
@@ -85,16 +126,7 @@ fetch "${BASE_URL}/${BIN}" "${TMPDIR}/${BIN}"
 status "Verifying SHA256 checksum..."
 fetch "${BASE_URL}/SHA256SUMS" "${TMPDIR}/SHA256SUMS"
 
-if command -v sha256sum >/dev/null 2>&1; then
-  (cd "$TMPDIR" && grep "  ${BIN}\$" SHA256SUMS | sha256sum -c - >/dev/null)
-elif command -v shasum >/dev/null 2>&1; then
-  (cd "$TMPDIR" && grep "  ${BIN}\$" SHA256SUMS | shasum -a 256 -c - >/dev/null)
-else
-  echo "" >&2
-  echo "Error: sha256sum/shasum not found; refusing to execute unverified binary." >&2
-  exit 1
-fi
-
+verify_sha256
 chmod 755 "${TMPDIR}/${BIN}"
 
 if [ "${1:-}" = "--install" ]; then

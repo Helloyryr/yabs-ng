@@ -76,7 +76,7 @@ const _: () = assert!(std::mem::size_of::<IoUringParams>() == 120);
 const _: () = assert!(std::mem::size_of::<IoUringSqe>() == 64);
 const _: () = assert!(std::mem::size_of::<IoUringCqe>() == 16);
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")))]
 mod linux_impl {
     use super::*;
     use crate::disk::AlignedBuf;
@@ -489,8 +489,33 @@ mod linux_impl {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")))]
 pub use linux_impl::{probe_supported, run_uring_mixed_random_rw};
+
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64"))
+))]
+pub fn probe_supported() -> bool {
+    false
+}
+
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64"))
+))]
+pub fn run_uring_mixed_random_rw(
+    _file: &std::fs::File,
+    _file_bytes: u64,
+    _bs: usize,
+    _label: &str,
+    _seed: u64,
+    _pool: &[u8],
+    _qd: usize,
+    _duration: std::time::Duration,
+) -> Option<yabs_core::bench_model::DiskBlockResult> {
+    None
+}
 
 #[cfg(test)]
 mod tests {

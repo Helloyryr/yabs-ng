@@ -15,7 +15,7 @@
 - **内存带宽 + L1/L2/L3/DRAM 延迟**：内置 64B Sattolo 单环 Pointer-Chasing 与预分页多线程顺序读写/拷贝基准，约 1 秒区分老旧 DDR3 与现代 DDR5/高带宽架构。
 - **三级不可压缩直写磁盘引擎**：`O_DIRECT` + ChaCha8 不可压缩数据对抗宿主机 ZFS 压缩与 Page Cache 作弊；自动按 `fio (io_uring → libaio → psync)` → **内置零依赖 Linux `io_uring` (QD=64)** → **多线程并发 `O_DIRECT` (QD=8)** 无缝降级。
 - **双栈熔断网络测速**：先并发 800ms 双栈（IPv4/IPv6）TCP 健康探测并秒级绕过死节点，再串行跑 `iperf3 -P 8` 双向带宽与双向重传统计。
-- **全发行版生产加固兼容**：原生兼容 Ubuntu 22.04–26.04、Debian 11–13、Rocky Linux 8/9/10（支持 `cgroup v1/v2` 回退、`/tmp noexec` & SELinux 自动探测避让、内嵌纯 Rust `tar.gz` 解压，每次发版提供 `.deb` / `.rpm` 与三端静态 ELF）。
+- **全发行版生产加固兼容**：覆盖 19+ 主流发行版（Ubuntu 22.04–26.04、Debian 11–13、Rocky/Alma 8–10、CentOS Stream、Oracle/Amazon Linux、Fedora、openSUSE、Alpine、Arch；支持 `cgroup v1/v2`、IPv6-only 路由、OpenVZ 与非 root 虚拟化识别、`/tmp noexec` & SELinux 避让，并自适应 `< 78` 列手机 SSH/窄终端紧凑卡片布局；每次发版提供 `.deb` / `.rpm` / `.apk` / `.pkg.tar.zst` 与三端静态 ELF）。
 - **零信任供应链与默认隐私脱敏**：默认不上传任何主机数据，主机名/IP/UUID/容器 ID 自动脱敏；`run.sh` 强制校验 `SHA256SUMS`，发布产物附带 Sigstore Cosign 无密钥签名并经过 CI 字节级可复现构建门禁。
 
 ---
@@ -41,20 +41,28 @@ curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh 
   --gb 6 --upload --net --fetch-tools --allow-unverified-download
 ```
 
-### 2. 原生包安装（Ubuntu / Debian / Rocky Linux）
+### 2. 原生包安装（Ubuntu / Debian / RHEL 系 / Alpine / Arch）
 
 前往 [GitHub Releases](https://github.com/Helloyryr/yabs-ng/releases/latest) 获取对应架构（`amd64` / `arm64` / `riscv64`）的安装包：
 
 ```bash
 # Ubuntu 22.04–26.04 / Debian 11–13
-curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.6.0/yabs-ng_0.6.0_amd64.deb
-sudo dpkg -i yabs-ng_0.6.0_amd64.deb
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.6.1/yabs-ng_0.6.1_amd64.deb
+sudo dpkg -i yabs-ng_0.6.1_amd64.deb
 yabs-ng run --net
 
 # Rocky Linux 8/9/10 (RHEL 系)
-curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.6.0/yabs-ng-0.6.0-1.x86_64.rpm
-sudo rpm -ivh yabs-ng-0.6.0-1.x86_64.rpm
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.6.1/yabs-ng-0.6.1-1.x86_64.rpm
+sudo rpm -ivh yabs-ng-0.6.1-1.x86_64.rpm
 yabs-ng run --net
+
+# Alpine Linux (musl / BusyBox)
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.6.1/yabs-ng_0.6.1_x86_64.apk
+sudo apk add --allow-untrusted ./yabs-ng_0.6.1_x86_64.apk
+
+# Arch Linux
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.6.1/yabs-ng-0.6.1-1-x86_64.pkg.tar.zst
+sudo pacman -U --noconfirm ./yabs-ng-0.6.1-1-x86_64.pkg.tar.zst
 ```
 
 或使用引导脚本直接安装二进制至 `/usr/local/bin/yabs-ng`：
@@ -67,7 +75,7 @@ curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh 
 
 ## 与原版 YABS 的能力对比
 
-| 维度 | 经典 YABS | `yabs-ng` (v0.6.0) |
+| 维度 | 经典 YABS | `yabs-ng` (v0.6.1) |
 | :--- | :--- | :--- |
 | **实现形态** | Bash 脚本 + 外部依赖 | 单静态 Rust `musl` 二进制（`1.4–1.8 MB`，提供 `.deb`/`.rpm`） |
 | **CPU 与超售审计** | Geekbench 单次短跑 | 内置确定性压测 / 可选官方 Geekbench 6/7 + 全程 1Hz 隔离遥测（`%Steal` / PSI / cgroup / 降频 / Burst 衰减） |

@@ -35,7 +35,7 @@ jobs:
       - name: Run full test suite
         run: cargo test --workspace --locked
 
-      - name: Build 3-arch static binaries, native deb/rpm packages & verify reproducibility
+      - name: Build 3-arch static binaries, native deb/rpm/apk/archlinux packages & verify reproducibility
         shell: bash
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
@@ -54,7 +54,7 @@ jobs:
             =  "$(sha256sum "$D2/x86_64-unknown-linux-musl/release/yabs-ng" | awk '{print $1}')"
 
           mkdir -p dist
-          export VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${GITHUB_REF_NAME#v}"
 
           declare -A ARCH_MAP=(
             ["x86_64-unknown-linux-musl"]="amd64"
@@ -73,13 +73,14 @@ jobs:
               -e "s|\${NFPM_ARCH}|${NFPM_ARCH}|g" \
               -e "s|\${BIN_PATH}|${BIN_PATH}|g" \
               ops/nfpm.yaml > /tmp/nfpm-rendered.yaml
-            nfpm pkg --config /tmp/nfpm-rendered.yaml --packager deb --target dist/
-            nfpm pkg --config /tmp/nfpm-rendered.yaml --packager rpm --target dist/
+            for pkg in deb rpm apk archlinux; do
+              nfpm pkg --config /tmp/nfpm-rendered.yaml --packager "$pkg" --target dist/
+            done
           done
 
           file dist/yabs-ng-*-unknown-linux-musl
           ls -lh dist/
-          (cd dist && sha256sum yabs-ng-*-unknown-linux-musl *.deb *.rpm > SHA256SUMS)
+          (cd dist && sha256sum yabs-ng-*-unknown-linux-musl *.deb *.rpm *.apk *.pkg.tar.zst > SHA256SUMS)
           cat dist/SHA256SUMS
 
           # Keyless Sigstore OIDC signature for SHA256SUMS
@@ -93,6 +94,8 @@ jobs:
             dist/yabs-ng-*-unknown-linux-musl \
             dist/*.deb \
             dist/*.rpm \
+            dist/*.apk \
+            dist/*.pkg.tar.zst \
             dist/SHA256SUMS \
             dist/SHA256SUMS.sigstore.json \
             --title "yabs-ng ${GITHUB_REF_NAME}" \

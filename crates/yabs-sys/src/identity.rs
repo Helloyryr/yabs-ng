@@ -135,11 +135,23 @@ fn read_hostname() -> String {
     "unknown-host".to_string()
 }
 
-/// 仅通过内核路由表查询默认出站网卡 IP（UDP connect 不发送任何网络数据包，100% 离线安全）
+/// 仅通过内核路由表查询默认出站网卡 IP（UDP connect 不发送任何网络数据包，离线安全；支持纯 IPv6-only 回退）
 fn detect_local_route_ip() -> Option<String> {
-    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    sock.connect("192.0.2.1:80").ok()?;
-    Some(sock.local_addr().ok()?.ip().to_string())
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("192.0.2.1:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                return Some(addr.ip().to_string());
+            }
+        }
+    }
+    if let Ok(sock) = std::net::UdpSocket::bind("[::]:0") {
+        if sock.connect("[2001:db8::1]:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                return Some(addr.ip().to_string());
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]

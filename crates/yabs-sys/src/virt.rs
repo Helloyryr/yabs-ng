@@ -4,7 +4,7 @@ use yabs_core::model::VirtInfo;
 
 pub fn classify_dmi_strings(product: &str, vendor: &str) -> String {
     let combined = format!("{product} {vendor}").to_ascii_lowercase();
-    if combined.contains("kvm") || combined.contains("qemu") {
+    if combined.contains("kvm") || combined.contains("qemu") || combined.contains("bochs") {
         "KVM".to_string()
     } else if combined.contains("vmware") {
         "VMware".to_string()
@@ -18,6 +18,10 @@ pub fn classify_dmi_strings(product: &str, vendor: &str) -> String {
         "GCP-KVM".to_string()
     } else if combined.contains("virtualbox") {
         "VirtualBox".to_string()
+    } else if combined.contains("bhyve") {
+        "bhyve".to_string()
+    } else if combined.contains("parallels") {
+        "Parallels".to_string()
     } else if combined.trim().is_empty() {
         "Unknown".to_string()
     } else {
@@ -25,30 +29,114 @@ pub fn classify_dmi_strings(product: &str, vendor: &str) -> String {
     }
 }
 
-pub fn collect_virt_info() -> VirtInfo {
-    let is_container = Path::new("/.dockerenv").exists()
-        || Path::new("/run/.containerenv").exists()
-        || fs::read_to_string("/proc/1/environ")
-            .map(|e| e.contains("container=lxc") || e.contains("container=podman"))
-            .unwrap_or(false);
+pub fn cpuinfo_has_hypervisor_flag(cpuinfo: &str) -> bool {
+    for line in cpuinfo.lines() {
+        if let Some((key, val)) = line.split_once(':') {
+            let k = key.trim();
+            if k == "flags" || k == "Features" {
+                if val.split_whitespace().any(|f| f == "hypervisor") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
 
-    let product = fs::read_to_string("/sys/class/dmi/id/product_name").unwrap_or_default();
-    let vendor = fs::read_to_string("/sys/class/dmi/id/sys_vendor").unwrap_or_default();
+pub fn detect_virt_from_signals(
+    is_openvz: bool,
+    is_container: bool,
+    dmi_product: &str,
+    dmi_vendor: &str,
+    device_tree_compat: Option<&str>,
+    sys_hypervisor_type: Option<&str>,
+    cpuinfo: &str,
+) -> (String, bool) {
+    if is_openvz {
+        return ("OpenVZ".to_string(), true);
+    }
+    if is_container {
+        return ("Container".to_string(), true);
+    }
 
-    let mut hypervisor = if is_container {
-        "Container".to_string()
-    } else {
-        classify_dmi_strings(&product, &vendor)
-    };
+    let mut hypervisor = classify_dmi_strings(dmi_product, dmi_vendor);
 
     // 若 DMI 不可读（如 ARM 云主机无 SMBIOS），检查 /proc/device-tree/compatible
     if hypervisor == "Unknown" {
-        if let Ok(dt) = fs::read_to_string("/proc/device-tree/compatible") {
-            if dt.to_ascii_lowercase().contains("qemu") || dt.to_ascii_lowercase().contains("virt") {
+        if let Some(dt) = device_tree_compat {
+            let low = dt.to_ascii_lowercase();
+            if low.contains("xen") {
+                hypervisor = "Xen/ARM".to_string();
+            } else if low.contains("qemu") || low.contains("virt") {
                 hypervisor = "KVM/ARM-Virt".to_string();
             }
         }
     }
+
+    // 检查 /sys/hypervisor/type（如 Xen PV/HVM）
+    if hypervisor == "Unknown" {
+        if let Some(ht) = sys_hypervisor_type {
+            let trimmed = ht.trim();
+            if trimmed.eq_ignore_ascii_case("xen") {
+                hypervisor = "Xen".to_string();
+            } else if !trimmed.is_empty() {
+                hypervisor = trimmed.to_string();
+            }
+        }
+    }
+
+    // 非 root 权限下 /sys/class/dmi/id/* 往往不可读，结合 /proc/cpuinfo hypervisor 标志位兜底
+    if hypervisor == "Unknown" && cpuinfo_has_hypervisor_flag(cpuinfo) {
+        hypervisor = "VM (unprivileged DMI)".to_string();
+    }
+
+    (hypervisor, false)
+}
+
+pub fn collect_virt_info() -> VirtInfo {
+    let is_openvz = (Path::new("/proc/user_beancounters").exists() || Path::new("/proc/vz").exists())
+        && !Path::new("/proc/bc").exists();
+
+    let cgroup_container = fs::read_to_string("/proc/1/cgroup")
+        .map(|c| {
+            c.contains("docker")
+                || c.contains("kubepods")
+                || c.contains("containerd")
+                || c.contains("/lxc/")
+        })
+        .unwrap_or(false);
+
+    let is_container = is_openvz
+        || Path::new("/.dockerenv").exists()
+        || Path::new("/run/.containerenv").exists()
+        || cgroup_container
+        || fs::read_to_string("/proc/1/environ")
+            .map(|e| {
+                e.contains("container=lxc")
+                    || e.contains("container=podman")
+                    || e.contains("container=docker")
+            })
+            .unwrap_or(false);
+
+    let product = fs::read_to_string("/sys/class/dmi/id/product_name").unwrap_or_default();
+    let vendor = fs::read_to_string("/sys/class/dmi/id/sys_vendor")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| fs::read_to_string("/sys/class/dmi/id/bios_vendor").ok())
+        .unwrap_or_default();
+    let dt_compat = fs::read_to_string("/proc/device-tree/compatible").ok();
+    let sys_hv = fs::read_to_string("/sys/hypervisor/type").ok();
+    let cpuinfo = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+
+    let (hypervisor, detected_container) = detect_virt_from_signals(
+        is_openvz,
+        is_container,
+        &product,
+        &vendor,
+        dt_compat.as_deref(),
+        sys_hv.as_deref(),
+        &cpuinfo,
+    );
 
     let virtio_balloon_present = Path::new("/sys/bus/virtio/drivers/virtio_balloon").exists();
     let ksm_enabled = fs::read_to_string("/sys/kernel/mm/ksm/run")
@@ -65,7 +153,7 @@ pub fn collect_virt_info() -> VirtInfo {
 
     VirtInfo {
         hypervisor,
-        is_container,
+        is_container: detected_container,
         virtio_balloon_present,
         ksm_enabled,
         oversell_signals,
@@ -81,5 +169,22 @@ mod tests {
         assert_eq!(classify_dmi_strings("Standard PC (Q35)", "QEMU"), "KVM");
         assert_eq!(classify_dmi_strings("Google Compute Engine", "Google"), "GCP-KVM");
         assert_eq!(classify_dmi_strings("PowerEdge R750", "Dell Inc."), "BareMetal");
+    }
+
+    #[test]
+    fn detects_openvz_and_unprivileged_cpuinfo_hypervisor_fallback() {
+        let (hv_vz, is_c) = detect_virt_from_signals(true, true, "", "", None, None, "");
+        assert_eq!(hv_vz, "OpenVZ");
+        assert!(is_c);
+
+        let sample_cpuinfo = "processor\t: 0\nflags\t\t: fpu vme aes avx2 hypervisor\n";
+        let (hv_nr, is_c2) =
+            detect_virt_from_signals(false, false, "", "", None, None, sample_cpuinfo);
+        assert_eq!(hv_nr, "VM (unprivileged DMI)");
+        assert!(!is_c2);
+
+        let (hv_xen, _) =
+            detect_virt_from_signals(false, false, "", "", None, Some("xen\n"), "");
+        assert_eq!(hv_xen, "Xen");
     }
 }

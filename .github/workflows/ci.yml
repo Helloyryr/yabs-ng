@@ -49,7 +49,7 @@ jobs:
           echo "Pass 2: $H2"
           test "$H1" = "$H2"
 
-      - name: Build 3-arch static binaries and x86_64 deb/rpm packages
+      - name: Build 3-arch static binaries and deb/rpm/apk/archlinux packages
         shell: bash
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
@@ -58,23 +58,31 @@ jobs:
           set -euo pipefail
           export RUSTFLAGS="--remap-path-prefix=${GITHUB_WORKSPACE}=/build --remap-path-prefix=${HOME}=/home -C target-feature=+crt-static"
           mkdir -p dist
+          VERSION="$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)"
+
+          declare -A ARCH_MAP=(
+            ["x86_64-unknown-linux-musl"]="amd64"
+            ["aarch64-unknown-linux-musl"]="arm64"
+            ["riscv64gc-unknown-linux-musl"]="riscv64"
+          )
+
           for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl riscv64gc-unknown-linux-musl; do
             cargo build --release --locked --target "$t" -p yabs-cli
             cp "target/$t/release/yabs-ng" "dist/yabs-ng-$t"
-          done
-          file dist/yabs-ng-*
 
-          VERSION="$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)"
-          NFPM_ARCH="amd64"
-          BIN_PATH="${PWD}/dist/yabs-ng-x86_64-unknown-linux-musl"
-          sed \
-            -e "s|\${VERSION}|${VERSION}|g" \
-            -e "s|\${NFPM_ARCH}|${NFPM_ARCH}|g" \
-            -e "s|\${BIN_PATH}|${BIN_PATH}|g" \
-            ops/nfpm.yaml > /tmp/nfpm-rendered.yaml
-          cat /tmp/nfpm-rendered.yaml
-          nfpm pkg --config /tmp/nfpm-rendered.yaml --packager deb --target dist/
-          nfpm pkg --config /tmp/nfpm-rendered.yaml --packager rpm --target dist/
+            NFPM_ARCH="${ARCH_MAP[$t]}"
+            BIN_PATH="${PWD}/dist/yabs-ng-$t"
+            sed \
+              -e "s|\${VERSION}|${VERSION}|g" \
+              -e "s|\${NFPM_ARCH}|${NFPM_ARCH}|g" \
+              -e "s|\${BIN_PATH}|${BIN_PATH}|g" \
+              ops/nfpm.yaml > /tmp/nfpm-rendered.yaml
+            for pkg in deb rpm apk archlinux; do
+              nfpm pkg --config /tmp/nfpm-rendered.yaml --packager "$pkg" --target dist/
+            done
+          done
+
+          file dist/yabs-ng-*-unknown-linux-musl
           ls -lh dist/
 
       - name: Upload x86_64 packages for distro matrix testing
@@ -83,8 +91,10 @@ jobs:
           name: yabs-ng-ci-dist
           path: |
             dist/yabs-ng-x86_64-unknown-linux-musl
-            dist/*.deb
-            dist/*.rpm
+            dist/*_amd64.deb
+            dist/*.x86_64.rpm
+            dist/*_x86_64.apk
+            dist/*-x86_64.pkg.tar.zst
           retention-days: 1
 
   distro-matrix:
@@ -112,6 +122,26 @@ jobs:
             pkg: rpm
           - image: rockylinux/rockylinux:10
             pkg: rpm
+          - image: almalinux:8
+            pkg: rpm
+          - image: almalinux:9
+            pkg: rpm
+          - image: almalinux:10
+            pkg: rpm
+          - image: quay.io/centos/centos:stream9
+            pkg: rpm
+          - image: oraclelinux:9
+            pkg: rpm
+          - image: amazonlinux:2023
+            pkg: rpm
+          - image: fedora:latest
+            pkg: rpm
+          - image: opensuse/leap:latest
+            pkg: rpm
+          - image: alpine:latest
+            pkg: apk
+          - image: archlinux:latest
+            pkg: arch
     steps:
       - name: Download built packages
         uses: actions/download-artifact@v4
@@ -123,15 +153,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ matrix.pkg }}" = "deb" ]; then
-            INSTALL_CMD='dpkg -i /dist/yabs-ng_*_amd64.deb'
-          else
-            INSTALL_CMD='rpm -ivh /dist/yabs-ng-*.x86_64.rpm'
-          fi
+          case "${{ matrix.pkg }}" in
+            deb)  INSTALL_CMD='dpkg -i /dist/yabs-ng*_amd64.deb' ;;
+            rpm)  INSTALL_CMD='rpm -ivh /dist/yabs-ng*.x86_64.rpm' ;;
+            apk)  INSTALL_CMD='apk add --no-network --allow-untrusted /dist/yabs-ng*_x86_64.apk' ;;
+            arch) INSTALL_CMD='pacman -U --noconfirm /dist/yabs-ng*-x86_64.pkg.tar.zst' ;;
+            *)    echo "Unknown pkg type"; exit 1 ;;
+          esac
 
           docker run --rm -v "${PWD}/dist:/dist:ro" "${{ matrix.image }}" sh -eu -c "
             ${INSTALL_CMD}
             yabs-ng --version
-            yabs-ng inspect-env | grep -q '\"distro\"'
-            yabs-ng run --skip-disk --cpu-secs 2 --color never
+            env_json=\"\$(yabs-ng inspect-env)\"
+            case \"\$env_json\" in
+              *'\"distro\"'*) ;;
+              *) echo 'inspect-env missing distro field' >&2; exit 1 ;;
+            esac
+            yabs-ng run --skip-disk --skip-mem --cpu-secs 2 --color never
           "

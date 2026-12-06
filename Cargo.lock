@@ -567,6 +567,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
+name = "unicode-width"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
+
+[[package]]
 name = "utf8parse"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -626,7 +632,7 @@ dependencies = [
 
 [[package]]
 name = "yabs-bench"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "flate2",
  "libc",
@@ -641,7 +647,7 @@ dependencies = [
 
 [[package]]
 name = "yabs-cli"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "clap",
  "serde",
@@ -657,29 +663,30 @@ dependencies = [
 
 [[package]]
 name = "yabs-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "yabs-privacy"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "yabs-core",
 ]
 
 [[package]]
 name = "yabs-report"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "libc",
+ "unicode-width",
  "yabs-core",
 ]
 
 [[package]]
 name = "yabs-supplychain"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "ed25519-dalek",
  "serde",
@@ -690,7 +697,7 @@ dependencies = [
 
 [[package]]
 name = "yabs-sys"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "libc",
  "sha2",
@@ -700,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "yabs-telemetry"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
  "yabs-core",
