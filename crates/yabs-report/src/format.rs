@@ -44,6 +44,23 @@ pub fn format_lat_ms(ms: f64) -> String {
     }
 }
 
+pub fn format_duration_ms(ms: u64) -> String {
+    if ms < 1_000 {
+        format!("{ms}ms")
+    } else if ms < 60_000 {
+        format!("{:.1}s", ms as f64 / 1_000.0)
+    } else {
+        let total_secs = ms / 1_000;
+        let mins = total_secs / 60;
+        let secs = total_secs % 60;
+        if mins >= 60 {
+            format!("{}h {:02}m {:02}s", mins / 60, mins % 60, secs)
+        } else {
+            format!("{mins}m {secs:02}s")
+        }
+    }
+}
+
 pub fn format_net_mbps(mbps: Option<f64>) -> String {
     match mbps {
         Some(v) if v >= 1_000.0 => format!("{:.2} Gbps", v / 1_000.0),
@@ -60,13 +77,31 @@ pub fn short_hash(hash: &str) -> String {
     }
 }
 
-pub fn render_sparkline(values: &[f32]) -> String {
+/// 将 1Hz %steal 序列映射为定宽 Sparkline；超长序列采用峰值保留分桶（Max-Pooling），不抹平尖峰且绝不爆行
+pub fn render_sparkline(values: &[f32], max_width: usize) -> String {
     const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     if values.is_empty() {
         return "(no samples)".to_string();
     }
-    let peak = values.iter().copied().fold(20.0f32, f32::max).max(1.0);
-    values
+
+    let buckets: Vec<f32> = if max_width > 0 && values.len() > max_width {
+        let n = values.len();
+        (0..max_width)
+            .map(|i| {
+                let start = i * n / max_width;
+                let end = ((i + 1) * n / max_width).max(start + 1).min(n);
+                values[start..end]
+                    .iter()
+                    .copied()
+                    .fold(0.0f32, f32::max)
+            })
+            .collect()
+    } else {
+        values.to_vec()
+    };
+
+    let peak = buckets.iter().copied().fold(20.0f32, f32::max).max(1.0);
+    buckets
         .iter()
         .map(|&v| {
             let ratio = (v.max(0.0) / peak).clamp(0.0, 1.0);
@@ -104,7 +139,20 @@ mod tests {
         assert_eq!(format_net_mbps(Some(812.3)), "812 Mbps");
         assert_eq!(format_lat_ms(3.61), "3.61 ms");
         assert_eq!(format_lat_ms(10_804.53), "10.80 s");
-        assert_eq!(render_sparkline(&[0.0, 10.0, 20.0]), "▁▅█");
+        assert_eq!(format_duration_ms(240), "240ms");
+        assert_eq!(format_duration_ms(18_420), "18.4s");
+        assert_eq!(format_duration_ms(1_205_000), "20m 05s");
+        assert_eq!(format_duration_ms(3_725_000), "1h 02m 05s");
+        assert_eq!(render_sparkline(&[0.0, 10.0, 20.0], 16), "▁▅█");
         assert_eq!(escape_html("<script>&\"'"), "&lt;script&gt;&amp;&quot;&#39;");
+    }
+
+    #[test]
+    fn sparkline_downsamples_long_runs_preserving_spikes() {
+        let mut samples = vec![0.0f32; 1205];
+        samples[600] = 25.0; // 1-second spike in the middle of a 20-minute run
+        let spark = render_sparkline(&samples, 16);
+        assert_eq!(spark.chars().count(), 16);
+        assert!(spark.contains('█'), "max-pooling must preserve the steal spike");
     }
 }

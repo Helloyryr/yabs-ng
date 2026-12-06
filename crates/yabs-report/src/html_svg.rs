@@ -1,5 +1,6 @@
 use crate::format::{
-    escape_html, format_bw_mbps, format_bytes, format_iops, format_lat_ms, format_net_mbps, short_hash,
+    escape_html, format_bw_mbps, format_bytes, format_duration_ms, format_iops, format_lat_ms,
+    format_net_mbps, short_hash,
 };
 use std::fmt::Write;
 use yabs_core::bench_model::{FullRunReport, TelemetryPoint};
@@ -7,6 +8,7 @@ use yabs_core::envelope::IsolationMode;
 use yabs_core::rating::Tier;
 
 const REPORT_TEMPLATE: &str = include_str!("templates/report.html");
+const MAX_SVG_POINTS: usize = 120;
 
 pub fn render_html(report: &FullRunReport) -> String {
     let env = &report.envelope;
@@ -20,10 +22,21 @@ pub fn render_html(report: &FullRunReport) -> String {
         Tier::Flagship => "#f97316",
     };
 
+    let uploaded = cpu.engine.contains("--upload") || cpu.result_url.is_some();
     let mode_badge = if report.network.offline_skipped {
-        "Offline-First · Zero-Upload"
+        if uploaded {
+            "Local-GB · GB-Upload"
+        } else {
+            "Offline-First · Zero-Upload"
+        }
     } else if report.network.iperf3_used {
-        "Net-iperf3 · Zero-Upload"
+        if uploaded {
+            "Net-iperf3 · GB-Upload"
+        } else {
+            "Net-iperf3 · Zero-Upload"
+        }
+    } else if uploaded {
+        "Net-RTT · GB-Upload"
     } else {
         "Net-RTT · Zero-Upload"
     };
@@ -101,6 +114,33 @@ pub fn render_html(report: &FullRunReport) -> String {
         .replace("{{ENVELOPE_ROWS}}", &env_rows)
 }
 
+fn downsample_telemetry(series: &[TelemetryPoint], max_pts: usize) -> Vec<TelemetryPoint> {
+    if series.len() <= max_pts || max_pts == 0 {
+        return series.to_vec();
+    }
+    let n = series.len();
+    (0..max_pts)
+        .map(|i| {
+            let start = i * n / max_pts;
+            let end = ((i + 1) * n / max_pts).max(start + 1).min(n);
+            let slice = &series[start..end];
+            let max_steal = slice.iter().map(|p| p.steal_pct).fold(0.0f32, f32::max);
+            let avg_ops = slice.iter().map(|p| p.ops_score).sum::<f64>() / slice.len() as f64;
+            let avg_freq =
+                (slice.iter().map(|p| p.avg_freq_mhz as u64).sum::<u64>() / slice.len() as u64)
+                    as u32;
+            let sum_thr = slice.iter().map(|p| p.cgroup_throttled_ms).sum::<f64>();
+            TelemetryPoint {
+                elapsed_ms: slice.last().unwrap().elapsed_ms,
+                steal_pct: max_steal,
+                ops_score: avg_ops,
+                avg_freq_mhz: avg_freq,
+                cgroup_throttled_ms: sum_thr,
+            }
+        })
+        .collect()
+}
+
 fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
     let w = 480.0f64;
     let h = 220.0f64;
@@ -117,17 +157,19 @@ fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
         );
     }
 
-    let max_ops = series
+    let raw_count = series.len();
+    let plotted = downsample_telemetry(series, MAX_SVG_POINTS);
+    let max_ops = plotted
         .iter()
         .map(|p| p.ops_score)
         .fold(100.0f64, f64::max)
         * 1.15;
-    let max_steal = series
+    let max_steal = plotted
         .iter()
         .map(|p| p.steal_pct as f64)
         .fold(20.0f64, f64::max);
 
-    let n = series.len();
+    let n = plotted.len();
     let x_for = |i: usize| -> f64 {
         if n <= 1 {
             pad_l + plot_w / 2.0
@@ -140,9 +182,9 @@ fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
 
     let mut ops_pts = String::new();
     let mut steal_bars = String::new();
-    let bar_w = (plot_w / (n.max(1) as f64) * 0.55).clamp(4.0, 26.0);
+    let bar_w = (plot_w / (n.max(1) as f64) * 0.55).clamp(2.0, 26.0);
 
-    for (i, p) in series.iter().enumerate() {
+    for (i, p) in plotted.iter().enumerate() {
         let x = x_for(i);
         let yo = y_ops(p.ops_score);
         let _ = write!(ops_pts, "{x:.1},{yo:.1} ");
@@ -152,7 +194,7 @@ fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
         let color = if p.steal_pct > 5.0 { "#ef4444" } else { "#f59e0b" };
         let _ = write!(
             steal_bars,
-            "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"{color}\" fill-opacity=\"0.38\" rx=\"2\"/>",
+            "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"{color}\" fill-opacity=\"0.38\" rx=\"1.5\"/>",
             x - bar_w / 2.0,
             ys,
             bar_w,
@@ -171,7 +213,7 @@ fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
          <polyline fill=\"none\" stroke=\"#60a5fa\" stroke-width=\"2.4\" points=\"{ops_pts}\"/>\
          <text x=\"{pad_l}\" y=\"12\" fill=\"#60a5fa\" font-size=\"10\">Throughput (max {max_ops:.0})</text>\
          <text x=\"{r}\" y=\"12\" text-anchor=\"end\" fill=\"#f59e0b\" font-size=\"10\">%Steal (max {max_steal:.0}%)</text>\
-         <text x=\"{mid}\" y=\"{lbl_y}\" text-anchor=\"middle\" fill=\"#93a3c8\" font-size=\"10\">Elapsed Seconds (1Hz Samples: {n})</text>\
+         <text x=\"{mid}\" y=\"{lbl_y}\" text-anchor=\"middle\" fill=\"#93a3c8\" font-size=\"10\">Elapsed Seconds (1Hz Samples: {raw_count})</text>\
          </svg>",
         b = pad_t + plot_h,
         r = pad_l + plot_w,
@@ -333,6 +375,28 @@ fn render_net_html(report: &FullRunReport) -> String {
 fn render_envelope_rows(report: &FullRunReport) -> String {
     let e = &report.envelope;
     let s = &report.system;
+    let t = &report.timings;
+    let timing_summary = if t.total_ms > 0 {
+        format!(
+            "Total {} (Preflight {}, CPU {}, Disk {}, Net {})",
+            format_duration_ms(t.total_ms),
+            format_duration_ms(t.preflight_ms),
+            format_duration_ms(t.cpu_ms),
+            if report.disk.skipped_reason.is_some() {
+                "skipped".to_string()
+            } else {
+                format_duration_ms(t.disk_ms)
+            },
+            if report.network.offline_skipped {
+                "skipped".to_string()
+            } else {
+                format_duration_ms(t.network_ms)
+            }
+        )
+    } else {
+        "unavailable".to_string()
+    };
+
     let rows: Vec<(&str, String)> = vec![
         ("Binary SHA256", e.binary_sha256.clone()),
         ("PRNG Seed", format!("{:#010x}", e.prng_seed)),
@@ -347,6 +411,7 @@ fn render_envelope_rows(report: &FullRunReport) -> String {
         ("Mitigations Summary", s.cpu.mitigations_summary.clone()),
         ("Mitigations Digest", e.cpu_mitigations_hash.clone()),
         ("Observer Overhead", format!("{:.4}%", e.observer_cpu_overhead_pct)),
+        ("Stage Timings", timing_summary),
         (
             "External Tools",
             if e.external_tools.is_empty() {
@@ -377,26 +442,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn telemetry_svg_contains_threshold_and_zero_external_links() {
-        let pts = vec![
-            TelemetryPoint {
-                elapsed_ms: 1000,
-                steal_pct: 1.5,
-                ops_score: 2100.0,
-                avg_freq_mhz: 3200,
-                cgroup_throttled_ms: 0.0,
-            },
-            TelemetryPoint {
-                elapsed_ms: 2000,
-                steal_pct: 12.0,
-                ops_score: 1650.0,
+    fn telemetry_svg_contains_threshold_and_downsamples_long_runs() {
+        let mut pts = Vec::new();
+        for i in 0..1205 {
+            pts.push(TelemetryPoint {
+                elapsed_ms: (i + 1) * 1000,
+                steal_pct: if i == 500 { 14.0 } else { 0.5 },
+                ops_score: 1800.0,
                 avg_freq_mhz: 2800,
-                cgroup_throttled_ms: 40.0,
-            },
-        ];
+                cgroup_throttled_ms: 0.0,
+            });
+        }
         let svg = render_telemetry_svg(&pts);
         assert!(svg.contains("<svg"));
         assert!(svg.contains("5% Steal Threshold"));
+        assert!(svg.contains("1Hz Samples: 1205"));
+        assert_eq!(svg.matches("<rect ").count(), MAX_SVG_POINTS);
         assert!(!svg.contains("http://") && !svg.contains("https://"));
     }
 }

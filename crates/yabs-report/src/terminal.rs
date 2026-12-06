@@ -1,5 +1,6 @@
 use crate::format::{
-    format_bw_mbps, format_bytes, format_iops, format_lat_ms, format_net_mbps, render_sparkline, short_hash,
+    format_bw_mbps, format_bytes, format_duration_ms, format_iops, format_lat_ms, format_net_mbps,
+    render_sparkline, short_hash,
 };
 use std::fmt::Write;
 use yabs_core::bench_model::FullRunReport;
@@ -8,7 +9,7 @@ use yabs_core::envelope::IsolationMode;
 const MAX_LINE_WIDTH: usize = 78;
 
 fn write_banner_line(out: &mut String, content: &str) {
-    let inner_width = MAX_LINE_WIDTH - 2; // subtract left '│' and right '│'
+    let inner_width = MAX_LINE_WIDTH - 2;
     let content_chars = content.chars().count();
     let pad = inner_width.saturating_sub(content_chars);
     let _ = writeln!(out, "│{content}{}│", " ".repeat(pad));
@@ -52,10 +53,21 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
     let cpu = &report.cpu;
     let st = &report.stability;
 
+    let uploaded = cpu.engine.contains("--upload") || cpu.result_url.is_some();
     let mode_str = if report.network.offline_skipped {
-        "Offline-First (No-Upload)"
+        if uploaded {
+            "Local-GB (GB-Upload)"
+        } else {
+            "Offline-First (No-Upload)"
+        }
     } else if report.network.iperf3_used {
-        "Net-iperf3 (No-Upload)"
+        if uploaded {
+            "Net-iperf3 (GB-Upload)"
+        } else {
+            "Net-iperf3 (No-Upload)"
+        }
+    } else if uploaded {
+        "Net-RTT (GB-Upload)"
     } else {
         "Net-RTT (No-Upload)"
     };
@@ -153,12 +165,7 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
         "                  ",
         &format!("{} │ NUMA {:?}", env.scaling_governor, env.numa_nodes),
     );
-    write_wrapped(
-        &mut out,
-        "  Mitigations   : ",
-        "                  ",
-        mit_display,
-    );
+    write_wrapped(&mut out, "  Mitigations   : ", "                  ", mit_display);
     write_wrapped(
         &mut out,
         "  Host / Virt   : ",
@@ -196,13 +203,19 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
 
     // 2. CPU & STABILITY TELEMETRY
     let steals: Vec<f32> = report.telemetry_series.iter().map(|p| p.steal_pct).collect();
-    let spark = render_sparkline(&steals);
+    let spark = render_sparkline(&steals, 16);
     let flag_mark = |b: bool| if b { "✔" } else { "✖" };
 
+    let suite_desc = if cpu.score_label.starts_with("Geekbench") {
+        format!("Official {}", cpu.score_label)
+    } else {
+        "Seeded Deterministic Suite".to_string()
+    };
     let _ = writeln!(
         out,
-        "▸ CPU BENCHMARK & STABILITY TELEMETRY ({}s Seeded Deterministic Suite)",
-        cpu.duration_secs
+        "▸ CPU BENCHMARK & STABILITY TELEMETRY ({} {})",
+        format_duration_ms(cpu.duration_secs * 1000),
+        suite_desc
     );
     write_wrapped(
         &mut out,
@@ -391,6 +404,36 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
         }
     }
 
+    // 5. EXECUTION TIMING
+    if report.timings.total_ms > 0 {
+        let t = &report.timings;
+        let disk_t = if report.disk.skipped_reason.is_some() {
+            "skipped".to_string()
+        } else {
+            format_duration_ms(t.disk_ms)
+        };
+        let net_t = if report.network.offline_skipped {
+            "skipped".to_string()
+        } else {
+            format_duration_ms(t.network_ms)
+        };
+        let _ = writeln!(out);
+        let _ = writeln!(out, "▸ EXECUTION TIMING");
+        write_wrapped(
+            &mut out,
+            "  ",
+            "  ",
+            &format!(
+                "Total {} │ Preflight {} │ CPU {} │ Disk {} │ Net {}",
+                format_duration_ms(t.total_ms),
+                format_duration_ms(t.preflight_ms),
+                format_duration_ms(t.cpu_ms),
+                disk_t,
+                net_t
+            ),
+        );
+    }
+
     if !artifacts.is_empty() {
         let _ = writeln!(out);
         let _ = writeln!(out, "▸ ARTIFACTS GENERATED");
@@ -412,8 +455,8 @@ mod tests {
         let mut s = String::new();
         let border = "─".repeat(MAX_LINE_WIDTH - 2);
         let _ = writeln!(s, "╭{border}╮");
-        write_banner_line(&mut s, "  YABS-NG v0.2.0   · Deterministic Linux Performance Instrument");
-        write_banner_line(&mut s, "  Mode: Net-iperf3 (Zero-Upload)    │ Privacy: Redacted   │ Seed: 0x59414253");
+        write_banner_line(&mut s, "  YABS-NG v0.3.2   · Deterministic Linux Performance Instrument");
+        write_banner_line(&mut s, "  Mode: Net-iperf3 (GB-Upload)    │ Privacy: Redacted   │ Seed: 0x59414253");
         let _ = writeln!(s, "╰{border}╯");
         for line in s.lines() {
             assert_eq!(line.chars().count(), MAX_LINE_WIDTH, "bad width: {line}");

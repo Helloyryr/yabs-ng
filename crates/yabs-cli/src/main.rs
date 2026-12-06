@@ -6,13 +6,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use yabs_bench::cpu::{run_cpu_benchmark, CpuBenchConfig, NATIVE_OPS_PER_INDEX_PT};
 use yabs_bench::disk::{run_disk_benchmark, DiskBenchConfig};
 use yabs_bench::geekbench::{run_geekbench_with_telemetry, GeekbenchConfig};
 use yabs_bench::net::{run_network_benchmark, NetBenchConfig};
 use yabs_bench::tools::{resolve_external_tools, ToolResolveConfig};
-use yabs_core::bench_model::{DiskBenchResult, FullRunReport, TelemetryPoint};
+use yabs_core::bench_model::{DiskBenchResult, FullRunReport, StageTimings, TelemetryPoint};
 use yabs_core::envelope::{diff_envelopes, IsolationMode, MeasurementEnvelope};
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 use yabs_core::rating::{evaluate, RatingContext, ScoreScale, StabilityTelemetry};
@@ -245,6 +245,8 @@ fn main() -> ExitCode {
                 }
             };
 
+            let run_t0 = Instant::now();
+            let preflight_t0 = Instant::now();
             progress("[1/4] Probing hardware ABI, cgroup quotas & isolation plan...");
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             let fp = yabs_sys::collect_system_fingerprint(&cwd);
@@ -263,7 +265,10 @@ fn main() -> ExitCode {
             envelope.external_tools.extend(resolved_tools.provenance.clone());
             preflight.notes.extend(resolved_tools.notes.clone());
 
+            let preflight_ms = preflight_t0.elapsed().as_millis() as u64;
+
             // Phase 2: CPU Benchmark (either official Geekbench 6/7 or built-in deterministic engine)
+            let cpu_t0 = Instant::now();
             let (cpu_res, mut tel_report, score_scale) = if let Some(gb_ver) = gb {
                 progress(&format!(
                     "[2/4] Running official Geekbench {gb_ver} with 1Hz isolated telemetry..."
@@ -335,7 +340,10 @@ fn main() -> ExitCode {
                 })
                 .collect();
 
+            let cpu_ms = cpu_t0.elapsed().as_millis() as u64;
+
             // Phase 3: Disk I/O
+            let disk_t0 = Instant::now();
             let disk_res = if skip_disk || preflight.skip_disk {
                 DiskBenchResult {
                     engine: "native-direct-rw".to_string(),
@@ -387,7 +395,10 @@ fn main() -> ExitCode {
                 disk_max_p99_ms,
             });
 
+            let disk_ms = disk_t0.elapsed().as_millis() as u64;
+
             // Phase 4: Network
+            let net_t0 = Instant::now();
             if !offline_net {
                 let msg = if rtt_only {
                     "[4/4] Running concurrent regional TCP RTT failover probes..."
@@ -405,6 +416,9 @@ fn main() -> ExitCode {
                 iperf3_bin: resolved_tools.iperf3_bin.clone(),
             });
 
+            let network_ms = net_t0.elapsed().as_millis() as u64;
+            let total_ms = run_t0.elapsed().as_millis() as u64;
+
             let mut report = FullRunReport {
                 envelope,
                 system: fp,
@@ -415,6 +429,13 @@ fn main() -> ExitCode {
                 verdict,
                 disk: disk_res,
                 network: net_res,
+                timings: StageTimings {
+                    preflight_ms,
+                    cpu_ms,
+                    disk_ms,
+                    network_ms,
+                    total_ms,
+                },
             };
 
             if redact_enabled {

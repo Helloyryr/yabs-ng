@@ -3,6 +3,15 @@ use crate::model::{PreflightPlan, SystemFingerprint};
 use crate::rating::{StabilityTelemetry, Verdict};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StageTimings {
+    pub preflight_ms: u64,
+    pub cpu_ms: u64,
+    pub disk_ms: u64,
+    pub network_ms: u64,
+    pub total_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelemetryPoint {
     pub elapsed_ms: u32,
@@ -15,7 +24,7 @@ pub struct TelemetryPoint {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CpuBenchResult {
     pub engine: String,
-    /// Honest scale identifier: "Native Index" | "Geekbench 6" | "Geekbench 5"
+    /// Honest scale identifier: "Native Index" | "Geekbench 6" | "Geekbench 7"
     pub score_label: String,
     pub threads_used: usize,
     pub single_core_ops_per_sec: f64,
@@ -91,4 +100,6 @@ pub struct FullRunReport {
     pub verdict: Verdict,
     pub disk: DiskBenchResult,
     pub network: NetworkBenchResult,
+    #[serde(default)]
+    pub timings: StageTimings,
 }
