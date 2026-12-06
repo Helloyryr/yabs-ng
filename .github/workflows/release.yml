@@ -66,10 +66,15 @@ jobs:
             cargo build --release --locked --target "$t" -p yabs-cli
             cp "target/$t/release/yabs-ng" "dist/yabs-ng-$t"
 
-            export NFPM_ARCH="${ARCH_MAP[$t]}"
-            export BIN_PATH="dist/yabs-ng-$t"
-            nfpm pkg --config ops/nfpm.yaml --packager deb --target dist/
-            nfpm pkg --config ops/nfpm.yaml --packager rpm --target dist/
+            NFPM_ARCH="${ARCH_MAP[$t]}"
+            BIN_PATH="${PWD}/dist/yabs-ng-$t"
+            sed \
+              -e "s|\${VERSION}|${VERSION}|g" \
+              -e "s|\${NFPM_ARCH}|${NFPM_ARCH}|g" \
+              -e "s|\${BIN_PATH}|${BIN_PATH}|g" \
+              ops/nfpm.yaml > /tmp/nfpm-rendered.yaml
+            nfpm pkg --config /tmp/nfpm-rendered.yaml --packager deb --target dist/
+            nfpm pkg --config /tmp/nfpm-rendered.yaml --packager rpm --target dist/
           done
 
           file dist/yabs-ng-*-unknown-linux-musl

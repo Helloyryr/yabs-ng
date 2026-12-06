@@ -64,11 +64,17 @@ jobs:
           done
           file dist/yabs-ng-*
 
-          export VERSION="$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)"
-          export NFPM_ARCH="amd64"
-          export BIN_PATH="dist/yabs-ng-x86_64-unknown-linux-musl"
-          nfpm pkg --config ops/nfpm.yaml --packager deb --target dist/
-          nfpm pkg --config ops/nfpm.yaml --packager rpm --target dist/
+          VERSION="$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)"
+          NFPM_ARCH="amd64"
+          BIN_PATH="${PWD}/dist/yabs-ng-x86_64-unknown-linux-musl"
+          sed \
+            -e "s|\${VERSION}|${VERSION}|g" \
+            -e "s|\${NFPM_ARCH}|${NFPM_ARCH}|g" \
+            -e "s|\${BIN_PATH}|${BIN_PATH}|g" \
+            ops/nfpm.yaml > /tmp/nfpm-rendered.yaml
+          cat /tmp/nfpm-rendered.yaml
+          nfpm pkg --config /tmp/nfpm-rendered.yaml --packager deb --target dist/
+          nfpm pkg --config /tmp/nfpm-rendered.yaml --packager rpm --target dist/
           ls -lh dist/
 
       - name: Upload x86_64 packages for distro matrix testing
