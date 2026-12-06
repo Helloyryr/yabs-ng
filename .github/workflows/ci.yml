@@ -155,7 +155,7 @@ jobs:
           set -euo pipefail
           case "${{ matrix.pkg }}" in
             deb)  INSTALL_CMD='dpkg -i /dist/yabs-ng*_amd64.deb' ;;
-            rpm)  INSTALL_CMD='rpm -ivh /dist/yabs-ng*.x86_64.rpm' ;;
+            rpm)  INSTALL_CMD='rpm -ivh --nosignature /dist/yabs-ng*.x86_64.rpm' ;;
             apk)  INSTALL_CMD='apk add --no-network --allow-untrusted /dist/yabs-ng*_x86_64.apk' ;;
             arch) INSTALL_CMD='pacman -U --noconfirm /dist/yabs-ng*-x86_64.pkg.tar.zst' ;;
             *)    echo "Unknown pkg type"; exit 1 ;;

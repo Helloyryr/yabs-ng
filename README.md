@@ -53,7 +53,7 @@ yabs-ng run --net
 
 # Rocky Linux 8/9/10 (RHEL 系)
 curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.6.1/yabs-ng-0.6.1-1.x86_64.rpm
-sudo rpm -ivh yabs-ng-0.6.1-1.x86_64.rpm
+sudo rpm -ivh --nosignature yabs-ng-0.6.1-1.x86_64.rpm
 yabs-ng run --net
 
 # Alpine Linux (musl / BusyBox)
