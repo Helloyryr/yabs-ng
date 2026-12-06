@@ -23,10 +23,11 @@ jobs:
       - name: Install locked Rust toolchain
         run: rustup show
 
-      - name: Install Linux cross linkers
+      - name: Install Linux cross linkers and nfpm
         run: |
+          echo 'deb [trusted=yes] https://repo.goreleaser.com/apt/ /' | sudo tee /etc/apt/sources.list.d/goreleaser.list
           sudo apt-get update
-          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu
+          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu nfpm
 
       - name: Install Sigstore Cosign
         uses: sigstore/cosign-installer@v3
@@ -34,7 +35,7 @@ jobs:
       - name: Run full test suite
         run: cargo test --workspace --locked
 
-      - name: Build 3-arch static Linux musl binaries & verify reproducibility
+      - name: Build 3-arch static binaries, native deb/rpm packages & verify reproducibility
         shell: bash
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
@@ -53,13 +54,27 @@ jobs:
             =  "$(sha256sum "$D2/x86_64-unknown-linux-musl/release/yabs-ng" | awk '{print $1}')"
 
           mkdir -p dist
+          export VERSION="${GITHUB_REF_NAME#v}"
+
+          declare -A ARCH_MAP=(
+            ["x86_64-unknown-linux-musl"]="amd64"
+            ["aarch64-unknown-linux-musl"]="arm64"
+            ["riscv64gc-unknown-linux-musl"]="riscv64"
+          )
+
           for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl riscv64gc-unknown-linux-musl; do
             cargo build --release --locked --target "$t" -p yabs-cli
             cp "target/$t/release/yabs-ng" "dist/yabs-ng-$t"
+
+            export NFPM_ARCH="${ARCH_MAP[$t]}"
+            export BIN_PATH="dist/yabs-ng-$t"
+            nfpm pkg --config ops/nfpm.yaml --packager deb --target dist/
+            nfpm pkg --config ops/nfpm.yaml --packager rpm --target dist/
           done
 
-          file dist/yabs-ng-*
-          (cd dist && sha256sum yabs-ng-* > SHA256SUMS)
+          file dist/yabs-ng-*-unknown-linux-musl
+          ls -lh dist/
+          (cd dist && sha256sum yabs-ng-*-unknown-linux-musl *.deb *.rpm > SHA256SUMS)
           cat dist/SHA256SUMS
 
           # Keyless Sigstore OIDC signature for SHA256SUMS
@@ -70,9 +85,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "${GITHUB_REF_NAME}" \
-            dist/yabs-ng-x86_64-unknown-linux-musl \
-            dist/yabs-ng-aarch64-unknown-linux-musl \
-            dist/yabs-ng-riscv64gc-unknown-linux-musl \
+            dist/yabs-ng-*-unknown-linux-musl \
+            dist/*.deb \
+            dist/*.rpm \
             dist/SHA256SUMS \
             dist/SHA256SUMS.sigstore.json \
             --title "yabs-ng ${GITHUB_REF_NAME}" \

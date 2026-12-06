@@ -14,10 +14,13 @@ pub struct HotReaders {
 }
 
 impl HotReaders {
-    pub fn open(cgroup_v2_dir: Option<&Path>, cpus: &[usize]) -> Self {
-        let cg_cpu_stat = cgroup_v2_dir
+    pub fn open(cgroup_cpu_dir: Option<&Path>, cpus: &[usize]) -> Self {
+        let cg_cpu_stat = cgroup_cpu_dir
             .and_then(|d| File::open(d.join("cpu.stat")).ok())
-            .or_else(|| File::open("/sys/fs/cgroup/cpu.stat").ok());
+            .or_else(|| File::open("/sys/fs/cgroup/cpu.stat").ok())
+            .or_else(|| File::open("/sys/fs/cgroup/cpu,cpuacct/cpu.stat").ok())
+            .or_else(|| File::open("/sys/fs/cgroup/cpuacct,cpu/cpu.stat").ok())
+            .or_else(|| File::open("/sys/fs/cgroup/cpu/cpu.stat").ok());
 
         let mut cpufreq_files = Vec::with_capacity(cpus.len());
         for &cpu in cpus {
@@ -61,7 +64,7 @@ impl HotReaders {
 
     pub fn sample_cgroup_throttled_us(&mut self) -> u64 {
         let text = Self::read_file_str(&mut self.cg_cpu_stat, &mut self.buf);
-        parse_kv_u64(text, "throttled_usec")
+        parse_cgroup_throttled_us(text)
     }
 
     pub fn sample_psi_cpu_some_us(&mut self) -> u64 {
@@ -128,12 +131,25 @@ pub fn parse_proc_stat_cpu_line(line: &str) -> (u64, u64) {
 pub fn parse_kv_u64(text: &str, key: &str) -> u64 {
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix(key) {
-            if let Some(v) = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
+            if let Some(v) = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<u64>().ok())
+            {
                 return v;
             }
         }
     }
     0
+}
+
+/// 兼容 cgroup v2 (`throttled_usec` 微秒) 与 cgroup v1 (`throttled_time` 纳秒)
+pub fn parse_cgroup_throttled_us(text: &str) -> u64 {
+    let v2 = parse_kv_u64(text, "throttled_usec");
+    if v2 > 0 {
+        return v2;
+    }
+    parse_kv_u64(text, "throttled_time") / 1_000
 }
 
 pub fn parse_psi_some_total_us(text: &str) -> u64 {
@@ -157,7 +173,6 @@ mod tests {
 
     #[test]
     fn proc_stat_excludes_guest_double_count() {
-        // user=100 nice=0 sys=50 idle=800 iowait=0 irq=0 softirq=0 steal=50 guest=40 guest_nice=0
         let line = "cpu  100 0 50 800 0 0 0 50 40 0";
         let (total, steal) = parse_proc_stat_cpu_line(line);
         assert_eq!(total, 1000);
@@ -165,11 +180,14 @@ mod tests {
     }
 
     #[test]
-    fn psi_and_cgroup_parsing() {
+    fn psi_and_cgroup_v1_v2_parsing() {
         let psi = "some avg10=1.20 avg60=0.50 avg300=0.10 total=987654\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n";
         assert_eq!(parse_psi_some_total_us(psi), 987_654);
 
-        let cg = "usage_usec 123456\nnr_periods 100\nnr_throttled 12\nthrottled_usec 450000\n";
-        assert_eq!(parse_kv_u64(cg, "throttled_usec"), 450_000);
+        let cg_v2 = "usage_usec 123456\nnr_periods 100\nnr_throttled 12\nthrottled_usec 450000\n";
+        assert_eq!(parse_cgroup_throttled_us(cg_v2), 450_000);
+
+        let cg_v1 = "nr_periods 100\nnr_throttled 12\nthrottled_time 450000000\n";
+        assert_eq!(parse_cgroup_throttled_us(cg_v1), 450_000);
     }
 }

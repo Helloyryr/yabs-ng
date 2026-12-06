@@ -19,10 +19,14 @@ jobs:
       - name: Install locked Rust toolchain from rust-toolchain.toml
         run: rustup show
 
-      - name: Install Linux cross linkers
+      - name: Install Linux cross linkers and nfpm
         run: |
+          echo 'deb [trusted=yes] https://repo.goreleaser.com/apt/ /' | sudo tee /etc/apt/sources.list.d/goreleaser.list
           sudo apt-get update
-          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu
+          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu nfpm
+
+      - name: Validate POSIX bootstrapper syntax
+        run: sh -n run.sh
 
       - name: Run workspace unit tests
         run: cargo test --workspace --locked
@@ -45,12 +49,83 @@ jobs:
           echo "Pass 2: $H2"
           test "$H1" = "$H2"
 
-      - name: Cross-compile aarch64 and riscv64 static binaries
+      - name: Build 3-arch static binaries and x86_64 deb/rpm packages
+        shell: bash
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
           CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: riscv64-linux-gnu-gcc
         run: |
+          set -euo pipefail
           export RUSTFLAGS="--remap-path-prefix=${GITHUB_WORKSPACE}=/build --remap-path-prefix=${HOME}=/home -C target-feature=+crt-static"
-          cargo build --release --locked --target aarch64-unknown-linux-musl -p yabs-cli
-          cargo build --release --locked --target riscv64gc-unknown-linux-musl -p yabs-cli
-          file target/aarch64-unknown-linux-musl/release/yabs-ng target/riscv64gc-unknown-linux-musl/release/yabs-ng
+          mkdir -p dist
+          for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl riscv64gc-unknown-linux-musl; do
+            cargo build --release --locked --target "$t" -p yabs-cli
+            cp "target/$t/release/yabs-ng" "dist/yabs-ng-$t"
+          done
+          file dist/yabs-ng-*
+
+          export VERSION="$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)"
+          export NFPM_ARCH="amd64"
+          export BIN_PATH="dist/yabs-ng-x86_64-unknown-linux-musl"
+          nfpm pkg --config ops/nfpm.yaml --packager deb --target dist/
+          nfpm pkg --config ops/nfpm.yaml --packager rpm --target dist/
+          ls -lh dist/
+
+      - name: Upload x86_64 packages for distro matrix testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: yabs-ng-ci-dist
+          path: |
+            dist/yabs-ng-x86_64-unknown-linux-musl
+            dist/*.deb
+            dist/*.rpm
+          retention-days: 1
+
+  distro-matrix:
+    needs: test-and-repro
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:22.04
+            pkg: deb
+          - image: ubuntu:24.04
+            pkg: deb
+          - image: ubuntu:26.04
+            pkg: deb
+          - image: debian:11
+            pkg: deb
+          - image: debian:12
+            pkg: deb
+          - image: debian:13
+            pkg: deb
+          - image: rockylinux/rockylinux:8
+            pkg: rpm
+          - image: rockylinux/rockylinux:9
+            pkg: rpm
+          - image: rockylinux/rockylinux:10
+            pkg: rpm
+    steps:
+      - name: Download built packages
+        uses: actions/download-artifact@v4
+        with:
+          name: yabs-ng-ci-dist
+          path: dist
+
+      - name: Smoke-test native package install & execution in ${{ matrix.image }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.pkg }}" = "deb" ]; then
+            INSTALL_CMD='dpkg -i /dist/yabs-ng_*_amd64.deb'
+          else
+            INSTALL_CMD='rpm -ivh /dist/yabs-ng-*.x86_64.rpm'
+          fi
+
+          docker run --rm -v "${PWD}/dist:/dist:ro" "${{ matrix.image }}" sh -eu -c "
+            ${INSTALL_CMD}
+            yabs-ng --version
+            yabs-ng inspect-env | grep -q '\"distro\"'
+            yabs-ng run --skip-disk --cpu-secs 2 --color never
+          "

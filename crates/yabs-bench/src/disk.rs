@@ -18,6 +18,13 @@ use std::os::unix::io::AsRawFd;
 
 const ALIGNMENT: usize = 4096;
 
+/// fio 引擎自动探测顺序：(引擎名称, 是否支持高并发异步队列深度)
+pub const FIO_ENGINE_CANDIDATES: &[(&str, bool)] = &[
+    ("io_uring", true),
+    ("libaio", true),
+    ("psync", false),
+];
+
 struct AlignedBuf {
     ptr: *mut u8,
     layout: Layout,
@@ -99,10 +106,35 @@ pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
 }
 
 #[cfg(target_os = "linux")]
+fn select_fio_ioengine(fio_cmd: &str, path_str: &str) -> Option<(&'static str, bool)> {
+    let file_arg = format!("--filename={path_str}");
+    for &(engine, async_qd) in FIO_ENGINE_CANDIDATES {
+        let eng_arg = format!("--ioengine={engine}");
+        let probe_args = [
+            "--name=yabs_probe",
+            &eng_arg,
+            "--rw=randread",
+            "--bs=4k",
+            "--iodepth=4",
+            "--size=1M",
+            "--io_size=64k",
+            "--direct=1",
+            &file_arg,
+            "--output-format=json",
+        ];
+        if let Ok(out) = run_with_timeout(fio_cmd, &probe_args, Duration::from_secs(5)) {
+            if out.success && parse_fio_json("4K", &out.stdout).is_some() {
+                return Some((engine, async_qd));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
 fn run_fio_benchmark(cfg: &DiskBenchConfig, fio_cmd: &str) -> Option<DiskBenchResult> {
     let file_size_mb = cfg.file_size_mb.max(64);
-    let iodepth = cfg.iodepth.max(1);
-    let runtime_s = cfg.secs_per_block_size.max(3);
+    let runtime_s = cfg.secs_per_block_size.max(2);
     let test_path = cfg.workdir.join(format!(
         ".yabs-ng-fio-{}-{}.bin",
         std::process::id(),
@@ -110,11 +142,16 @@ fn run_fio_benchmark(cfg: &DiskBenchConfig, fio_cmd: &str) -> Option<DiskBenchRe
     ));
     let _guard = TempFileGuard(test_path.clone());
     let path_str = test_path.to_string_lossy().into_owned();
+
+    let (ioengine, async_qd) = select_fio_ioengine(fio_cmd, &path_str)?;
+    let eff_iodepth = if async_qd { cfg.iodepth.max(1) } else { 1 };
+
     let size_arg = format!("--size={file_size_mb}M");
-    let depth_arg = format!("--iodepth={iodepth}");
+    let depth_arg = format!("--iodepth={eff_iodepth}");
     let rt_arg = format!("--runtime={runtime_s}");
     let file_arg = format!("--filename={path_str}");
     let seed_arg = format!("--randseed={}", cfg.seed & 0xffff_ffff);
+    let eng_arg = format!("--ioengine={ioengine}");
 
     let specs = [("4K", "4k"), ("64K", "64k"), ("512K", "512k"), ("1M", "1m")];
     let mut blocks = Vec::new();
@@ -126,7 +163,7 @@ fn run_fio_benchmark(cfg: &DiskBenchConfig, fio_cmd: &str) -> Option<DiskBenchRe
         let bs_arg = format!("--bs={bs_val}");
         let args = [
             "--name=yabs_randrw",
-            "--ioengine=libaio",
+            &eng_arg,
             "--rw=randrw",
             "--rwmixread=50",
             &bs_arg,
@@ -162,9 +199,15 @@ fn run_fio_benchmark(cfg: &DiskBenchConfig, fio_cmd: &str) -> Option<DiskBenchRe
     let wall_us = wall_start.elapsed().as_micros().max(1) as f64;
     let psi_io_pct = round1((psi_delta_us as f64 / wall_us) * 100.0);
 
+    let qd_desc = if async_qd {
+        format!("QD={eff_iodepth} x 2 jobs ({ioengine})")
+    } else {
+        format!("QD=1 x 2 jobs ({ioengine} fallback)")
+    };
+
     Some(DiskBenchResult {
         engine: "fio (YABS-compat, incompressible)".to_string(),
-        queue_depth: format!("QD={iodepth} x 2 jobs (libaio)"),
+        queue_depth: qd_desc,
         test_file_size_mb: file_size_mb,
         direct_io_requested: true,
         direct_io_effective: true,
@@ -541,5 +584,11 @@ mod tests {
         assert!(res.skipped_reason.is_none());
         assert_eq!(res.blocks.len(), 4);
         assert!(res.blocks[0].read_iops + res.blocks[0].write_iops > 0.0);
+    }
+
+    #[test]
+    fn fio_engine_fallback_order_prefers_async_engines() {
+        let names: Vec<&str> = FIO_ENGINE_CANDIDATES.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, vec!["io_uring", "libaio", "psync"]);
     }
 }

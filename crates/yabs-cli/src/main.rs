@@ -500,7 +500,7 @@ fn main() -> ExitCode {
                 ),
                 disk_4k_iops: disk_4k.map(|b| b.read_iops + b.write_iops),
                 disk_4k_p99_ms: disk_4k.map(|b| b.latency_p99_ms),
-                disk_is_fio_qd64: disk_res.engine.starts_with("fio"),
+                disk_is_fio_qd64: disk_res.engine.starts_with("fio") && !disk_res.queue_depth.contains("QD=1"),
                 disk_psi_io_pct: disk_res.psi_io_some_pct,
                 disk_max_p99_ms,
                 net_max_retransmits,

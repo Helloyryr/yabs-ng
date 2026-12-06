@@ -342,7 +342,7 @@ pub fn render_terminal_with_options(
         st.yellow(&format!("{:<10}", privacy_str))
     };
     let meta_line = format!(
-        "  {} {}{} {} {}{} {} {}",
+        "  {} {}{}{} {}{}{} {}",
         st.dim("Mode:"),
         mode_styled,
         sep,

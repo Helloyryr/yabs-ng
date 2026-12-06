@@ -1,9 +1,14 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use yabs_core::model::MemoryInfo;
+
+/// Linux cgroup v1 中未设置内存上限时，内核通常返回接近 i64::MAX 的页对齐大数；
+/// 将 >= 1 EiB (2^60) 视为 unlimited，避免误判为有效限额。
+const V1_UNLIMITED_MEM_THRESHOLD: u64 = 1u64 << 60;
 
 #[derive(Debug, Clone, Default)]
 pub struct CgroupSnapshot {
+    /// 指向当前进程生效的 cpu 控制器目录（cgroup v2 路径或 v1 cpu/cpu,cpuacct 目录），供遥测热读取 cpu.stat
     pub v2_dir: Option<PathBuf>,
     pub cpu_quota_cores: Option<f64>,
     pub mem_limit_bytes: Option<u64>,
@@ -16,6 +21,23 @@ pub fn parse_proc_self_cgroup_v2(content: &str) -> Option<String> {
     for line in content.lines() {
         if let Some(rest) = line.strip_prefix("0::") {
             return Some(rest.trim().to_string());
+        }
+    }
+    None
+}
+
+/// 从 /proc/self/cgroup 解析指定 cgroup v1 控制器的相对路径 (格式: "<id>:<ctrl1,ctrl2>:<path>")
+pub fn parse_proc_self_cgroup_v1(content: &str, controller: &str) -> Option<String> {
+    for line in content.lines() {
+        let mut parts = line.splitn(3, ':');
+        let id = parts.next()?;
+        let ctrls = parts.next()?;
+        let path = parts.next()?;
+        if id == "0" && ctrls.is_empty() {
+            continue;
+        }
+        if ctrls.split(',').any(|c| c == controller) {
+            return Some(path.trim().to_string());
         }
     }
     None
@@ -34,6 +56,27 @@ pub fn parse_cgroup_cpu_max(content: &str) -> Option<f64> {
         Some((quota / period * 100.0).round() / 100.0)
     } else {
         None
+    }
+}
+
+/// 解析 cgroup v1 cpu.cfs_quota_us + cpu.cfs_period_us (-1 表示 unlimited)
+pub fn parse_cgroup_v1_cpu_quota(quota_raw: &str, period_raw: &str) -> Option<f64> {
+    let quota: i64 = quota_raw.trim().parse().ok()?;
+    let period: i64 = period_raw.trim().parse().ok()?;
+    if quota > 0 && period > 0 {
+        Some(((quota as f64 / period as f64) * 100.0).round() / 100.0)
+    } else {
+        None
+    }
+}
+
+/// 解析 cgroup v1 memory.limit_in_bytes（过滤掉接近 i64::MAX 的无限制哨兵值）
+pub fn parse_cgroup_v1_mem_limit(raw: &str) -> Option<u64> {
+    let val: u64 = raw.trim().parse().ok()?;
+    if val == 0 || val >= V1_UNLIMITED_MEM_THRESHOLD {
+        None
+    } else {
+        Some(val)
     }
 }
 
@@ -79,38 +122,142 @@ pub fn resolve_cgroup_v2_dir() -> Option<PathBuf> {
     Some(root)
 }
 
-pub fn collect_cgroup_snapshot() -> CgroupSnapshot {
-    let mut snap = CgroupSnapshot::default();
-    let Some(dir) = resolve_cgroup_v2_dir() else {
-        return snap;
-    };
+fn resolve_cgroup_v1_controller_dir(
+    proc_cgroup: &str,
+    controller: &str,
+    mount_candidates: &[&str],
+    probe_file: &str,
+) -> Option<PathBuf> {
+    let root = Path::new("/sys/fs/cgroup");
+    let rel = parse_proc_self_cgroup_v1(proc_cgroup, controller);
 
-    snap.cpu_quota_cores = fs::read_to_string(dir.join("cpu.max"))
-        .ok()
-        .and_then(|s| parse_cgroup_cpu_max(&s));
-
-    snap.mem_limit_bytes = fs::read_to_string(dir.join("memory.max"))
-        .ok()
-        .and_then(|s| {
-            let t = s.trim();
-            if t == "max" {
-                None
-            } else {
-                t.parse::<u64>().ok()
+    for mount_name in mount_candidates {
+        let base = root.join(mount_name);
+        if !base.is_dir() {
+            continue;
+        }
+        if let Some(ref r) = rel {
+            let trimmed = r.trim_start_matches('/');
+            if !trimmed.is_empty() {
+                let nested = base.join(trimmed);
+                if nested.join(probe_file).exists() {
+                    return Some(nested);
+                }
             }
-        });
+        }
+        // 容器内常将宿主子 cgroup 直接 bind-mount 到控制器根目录，此时直接读根目录即可
+        if base.join(probe_file).exists() {
+            return Some(base);
+        }
+    }
+    None
+}
 
-    snap.mem_current_bytes = fs::read_to_string(dir.join("memory.current"))
+fn collect_cgroup_v2_snapshot(dir: PathBuf) -> CgroupSnapshot {
+    let root = Path::new("/sys/fs/cgroup");
+    let mut cpu_quota_cores: Option<f64> = None;
+    let mut mem_limit_bytes: Option<u64> = None;
+
+    // 沿 cgroup v2 祖先链向上取最严格配额（适配 systemd slice 限额）
+    let mut cursor = Some(dir.as_path());
+    while let Some(curr) = cursor {
+        if let Ok(s) = fs::read_to_string(curr.join("cpu.max")) {
+            if let Some(q) = parse_cgroup_cpu_max(&s) {
+                cpu_quota_cores = Some(match cpu_quota_cores {
+                    Some(prev) => prev.min(q),
+                    None => q,
+                });
+            }
+        }
+        if let Ok(s) = fs::read_to_string(curr.join("memory.max")) {
+            let t = s.trim();
+            if t != "max" {
+                if let Ok(lim) = t.parse::<u64>() {
+                    mem_limit_bytes = Some(match mem_limit_bytes {
+                        Some(prev) => prev.min(lim),
+                        None => lim,
+                    });
+                }
+            }
+        }
+        if curr == root {
+            break;
+        }
+        cursor = curr.parent();
+    }
+
+    let mem_current_bytes = fs::read_to_string(dir.join("memory.current"))
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok());
 
-    snap.cpuset_effective = fs::read_to_string(dir.join("cpuset.cpus.effective"))
+    let cpuset_effective = fs::read_to_string(dir.join("cpuset.cpus.effective"))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    snap.v2_dir = Some(dir);
+    CgroupSnapshot {
+        v2_dir: Some(dir),
+        cpu_quota_cores,
+        mem_limit_bytes,
+        mem_current_bytes,
+        cpuset_effective,
+    }
+}
+
+fn collect_cgroup_v1_snapshot() -> CgroupSnapshot {
+    let mut snap = CgroupSnapshot::default();
+    let proc_cg = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+
+    if let Some(cpu_dir) = resolve_cgroup_v1_controller_dir(
+        &proc_cg,
+        "cpu",
+        &["cpu,cpuacct", "cpuacct,cpu", "cpu"],
+        "cpu.cfs_quota_us",
+    ) {
+        if let (Ok(q_raw), Ok(p_raw)) = (
+            fs::read_to_string(cpu_dir.join("cpu.cfs_quota_us")),
+            fs::read_to_string(cpu_dir.join("cpu.cfs_period_us")),
+        ) {
+            snap.cpu_quota_cores = parse_cgroup_v1_cpu_quota(&q_raw, &p_raw);
+        }
+        if cpu_dir.join("cpu.stat").exists() {
+            snap.v2_dir = Some(cpu_dir);
+        }
+    }
+
+    if let Some(mem_dir) = resolve_cgroup_v1_controller_dir(
+        &proc_cg,
+        "memory",
+        &["memory"],
+        "memory.limit_in_bytes",
+    ) {
+        snap.mem_limit_bytes = fs::read_to_string(mem_dir.join("memory.limit_in_bytes"))
+            .ok()
+            .and_then(|s| parse_cgroup_v1_mem_limit(&s));
+        snap.mem_current_bytes = fs::read_to_string(mem_dir.join("memory.usage_in_bytes"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+    }
+
+    if let Some(cpuset_dir) =
+        resolve_cgroup_v1_controller_dir(&proc_cg, "cpuset", &["cpuset"], "cpuset.cpus")
+    {
+        snap.cpuset_effective = fs::read_to_string(cpuset_dir.join("cpuset.effective_cpus"))
+            .or_else(|_| fs::read_to_string(cpuset_dir.join("cpuset.cpus")))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+    }
+
     snap
+}
+
+pub fn collect_cgroup_snapshot() -> CgroupSnapshot {
+    if let Some(dir) = resolve_cgroup_v2_dir() {
+        collect_cgroup_v2_snapshot(dir)
+    } else {
+        collect_cgroup_v1_snapshot()
+    }
 }
 
 pub fn collect_memory_info(cg: &CgroupSnapshot) -> MemoryInfo {
@@ -152,6 +299,32 @@ mod tests {
             parse_proc_self_cgroup_v2("0::/system.slice/docker.service\n"),
             Some("/system.slice/docker.service".to_string())
         );
+    }
+
+    #[test]
+    fn parse_cgroup_v1_fields_for_rocky8_and_debian11() {
+        let proc_cg = "\
+11:memory:/docker/abcdef123456
+6:cpuset:/
+4:cpuacct,cpu:/system.slice/docker.service
+1:name=systemd:/system.slice/docker.service
+";
+        assert_eq!(
+            parse_proc_self_cgroup_v1(proc_cg, "cpu"),
+            Some("/system.slice/docker.service".to_string())
+        );
+        assert_eq!(
+            parse_proc_self_cgroup_v1(proc_cg, "memory"),
+            Some("/docker/abcdef123456".to_string())
+        );
+        assert_eq!(parse_proc_self_cgroup_v1(proc_cg, "pids"), None);
+
+        assert_eq!(parse_cgroup_v1_cpu_quota("150000\n", "100000\n"), Some(1.5));
+        assert_eq!(parse_cgroup_v1_cpu_quota("-1\n", "100000\n"), None);
+
+        assert_eq!(parse_cgroup_v1_mem_limit("536870912\n"), Some(536_870_912));
+        // 9223372036854771712 (PAGE_ALIGNED i64::MAX) is cgroup v1 unlimited
+        assert_eq!(parse_cgroup_v1_mem_limit("9223372036854771712\n"), None);
     }
 
     #[test]

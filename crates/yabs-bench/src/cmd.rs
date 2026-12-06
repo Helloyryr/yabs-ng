@@ -1,11 +1,14 @@
-use std::fs;
-use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
+use flate2::read::GzDecoder;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use tar::{Archive, EntryType};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -17,16 +20,37 @@ pub struct CmdOutput {
     pub last_line: String,
 }
 
+/// RAII 临时沙箱目录守卫：自动避开 noexec / SELinux 限制目录，退出时自动销毁所有拉取的外部二进制
 pub struct TempDirGuard {
     path: PathBuf,
 }
 
 impl TempDirGuard {
-    pub fn new(prefix: &str) -> std::io::Result<Self> {
+    pub fn new(prefix: &str) -> io::Result<Self> {
         let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{seq}", std::process::id()));
-        fs::create_dir_all(&dir)?;
-        Ok(Self { path: dir })
+        let dir_name = format!("{prefix}-{}-{seq}", std::process::id());
+
+        for base in candidate_exec_bases() {
+            if fs::create_dir_all(&base).is_err() {
+                continue;
+            }
+            if is_mounted_noexec(&base) {
+                continue;
+            }
+            let cand = base.join(&dir_name);
+            if fs::create_dir_all(&cand).is_err() {
+                continue;
+            }
+            if verify_dir_executable(&cand) {
+                return Ok(Self { path: cand });
+            }
+            let _ = fs::remove_dir_all(&cand);
+        }
+
+        // 兜底回退至系统默认临时目录
+        let fallback = std::env::temp_dir().join(dir_name);
+        fs::create_dir_all(&fallback)?;
+        Ok(Self { path: fallback })
     }
 
     pub fn path(&self) -> &Path {
@@ -38,6 +62,74 @@ impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+pub fn candidate_exec_bases() -> Vec<PathBuf> {
+    let mut bases = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if !p.as_os_str().is_empty() && !bases.contains(&p) {
+            bases.push(p);
+        }
+    };
+
+    if let Some(custom) = std::env::var_os("YABS_TMPDIR") {
+        push_unique(PathBuf::from(custom));
+    }
+    if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR") {
+        push_unique(PathBuf::from(xdg));
+    }
+    push_unique(std::env::temp_dir());
+    #[cfg(target_os = "linux")]
+    push_unique(PathBuf::from("/dev/shm"));
+    if let Some(home) = std::env::var_os("HOME") {
+        push_unique(PathBuf::from(home).join(".cache").join("yabs-ng"));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        push_unique(cwd.join(".yabs-ng-tmp"));
+    }
+    bases
+}
+
+#[cfg(target_os = "linux")]
+fn is_mounted_noexec(path: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    const ST_NOEXEC_FLAG: u64 = 8; // Linux MS_NOEXEC / ST_NOEXEC
+
+    let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: zeroed libc::statvfs passed to POSIX statvfs with NUL-terminated path
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::statvfs(cpath.as_ptr(), &mut st) };
+    rc == 0 && ((st.f_flag as u64) & ST_NOEXEC_FLAG) != 0
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_mounted_noexec(_path: &Path) -> bool {
+    false
+}
+
+/// 实测目标目录是否允许创建并执行脚本，同时识别 noexec 挂载与 SELinux 拒绝执行策略
+fn verify_dir_executable(dir: &Path) -> bool {
+    let probe = dir.join(".yabs-exec-probe");
+    if fs::write(&probe, b"#!/bin/sh\nexit 0\n").is_err() {
+        return false;
+    }
+    let ok = if fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).is_err() {
+        false
+    } else if Path::new("/bin/sh").exists() {
+        Command::new(&probe)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    } else {
+        true
+    };
+    let _ = fs::remove_file(&probe);
+    ok
 }
 
 pub fn command_exists(program: &str) -> bool {
@@ -65,17 +157,17 @@ pub fn run_with_timeout(
     program: &str,
     args: &[&str],
     timeout: Duration,
-) -> std::io::Result<CmdOutput> {
+) -> io::Result<CmdOutput> {
     run_with_timeout_streaming(program, args, timeout, |_, _| {})
 }
 
-/// 带超时与逐行流式回调的子进程执行器：每秒触发一次心跳回调（即使子进程缓冲 stdout 也能实时跳秒）
+/// 带超时与逐行流式回调的子进程执行器：每秒触发一次心跳回调
 pub fn run_with_timeout_streaming<F>(
     program: &str,
     args: &[&str],
     timeout: Duration,
     mut on_tick: F,
-) -> std::io::Result<CmdOutput>
+) -> io::Result<CmdOutput>
 where
     F: FnMut(&str, u64),
 {
@@ -130,10 +222,7 @@ where
             break Some(st);
         }
         let elapsed_s = start.elapsed().as_secs();
-        let current_line = last_line
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
+        let current_line = last_line.lock().map(|g| g.clone()).unwrap_or_default();
         if elapsed_s != last_tick_sec || current_line != last_reported {
             on_tick(&current_line, elapsed_s);
             last_tick_sec = elapsed_s;
@@ -200,21 +289,145 @@ pub fn download_file(url: &str, dest: &Path, timeout_secs: u64) -> Result<(), St
     Err("neither curl nor wget is available for external download".to_string())
 }
 
-pub fn extract_tar_gz(archive: &Path, dest_dir: &Path) -> Result<(), String> {
-    if !command_exists("tar") {
-        return Err("tar not found (required to extract Geekbench archive)".to_string());
+fn strip_first_component_safe(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    let mut dropped_first = false;
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => continue,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+            Component::Normal(part) => {
+                if !dropped_first {
+                    dropped_first = true;
+                } else {
+                    out.push(part);
+                }
+            }
+        }
     }
-    let arch_s = archive.to_string_lossy().into_owned();
-    let dest_s = dest_dir.to_string_lossy().into_owned();
-    let out = run_with_timeout(
-        "tar",
-        &["-xzf", &arch_s, "--strip-components=1", "-C", &dest_s],
-        Duration::from_secs(60),
-    )
-    .map_err(|e| format!("failed to spawn tar: {e}"))?;
-    if out.success {
-        Ok(())
+    if out.as_os_str().is_empty() {
+        None
     } else {
-        Err(format!("tar extraction failed: {}", out.stderr.trim()))
+        Some(out)
+    }
+}
+
+/// 纯 Rust 内嵌 tar.gz 解压（等效 `--strip-components=1`），无需依赖宿主机 `tar` 命令，并防御路径穿越
+pub fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    let file = File::open(archive_path)
+        .map_err(|e| format!("failed to open archive {:?}: {e}", archive_path))?;
+    let gz = GzDecoder::new(file);
+    let mut archive = Archive::new(gz);
+
+    let entries = archive
+        .entries()
+        .map_err(|e| format!("invalid tar.gz archive: {e}"))?;
+
+    for entry_res in entries {
+        let mut entry = entry_res.map_err(|e| format!("corrupt tar entry: {e}"))?;
+        let raw_path = entry
+            .path()
+            .map_err(|e| format!("invalid entry path: {e}"))?
+            .into_owned();
+        let Some(rel_path) = strip_first_component_safe(&raw_path) else {
+            continue;
+        };
+        let out_path = dest_dir.join(&rel_path);
+        let entry_type = entry.header().entry_type();
+        let mode = entry.header().mode().unwrap_or(0o644) & 0o777;
+
+        match entry_type {
+            EntryType::Directory => {
+                fs::create_dir_all(&out_path)
+                    .map_err(|e| format!("failed to create dir {:?}: {e}", out_path))?;
+            }
+            EntryType::Regular => {
+                if let Some(parent) = out_path.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("failed to create parent dir {:?}: {e}", parent))?;
+                }
+                let mut out_file = File::create(&out_path)
+                    .map_err(|e| format!("failed to create file {:?}: {e}", out_path))?;
+                io::copy(&mut entry, &mut out_file)
+                    .map_err(|e| format!("failed to extract {:?}: {e}", out_path))?;
+                drop(out_file);
+                let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(mode));
+            }
+            EntryType::Symlink => {
+                if let Ok(Some(link_target)) = entry.link_name() {
+                    let safe_target = !link_target.is_absolute()
+                        && link_target
+                            .components()
+                            .all(|c| !matches!(c, Component::ParentDir | Component::RootDir));
+                    if safe_target {
+                        if let Some(parent) = out_path.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        let _ = std::os::unix::fs::symlink(link_target.as_ref(), &out_path);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+
+    #[test]
+    fn temp_dir_guard_finds_executable_dir_and_cleans_up() {
+        let path_copy = {
+            let guard = TempDirGuard::new("yabs-ng-exec-test").unwrap();
+            assert!(guard.path().is_dir());
+            assert!(verify_dir_executable(guard.path()));
+            guard.path().to_path_buf()
+        };
+        assert!(!path_copy.exists(), "TempDirGuard must clean up on drop");
+    }
+
+    #[test]
+    fn embedded_tar_gz_extracts_executable_and_blocks_traversal() {
+        let guard = TempDirGuard::new("yabs-ng-tar-test").unwrap();
+        let archive_path = guard.path().join("sample.tar.gz");
+        let extract_dir = guard.path().join("out");
+        fs::create_dir_all(&extract_dir).unwrap();
+
+        {
+            let f = File::create(&archive_path).unwrap();
+            let gz = GzEncoder::new(f, Compression::fast());
+            let mut builder = tar::Builder::new(gz);
+
+            let payload = b"#!/bin/sh\necho ok\n";
+            let mut hdr = tar::Header::new_gnu();
+            hdr.set_size(payload.len() as u64);
+            hdr.set_mode(0o755);
+            hdr.set_cksum();
+            builder
+                .append_data(&mut hdr, "Geekbench-6.7.2-Linux/geekbench6", &payload[..])
+                .unwrap();
+
+            let gz_inner = builder.into_inner().unwrap();
+            gz_inner.finish().unwrap();
+        }
+
+        extract_tar_gz(&archive_path, &extract_dir).unwrap();
+        let extracted = extract_dir.join("geekbench6");
+        assert!(extracted.is_file());
+        let mode = fs::metadata(&extracted).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+
+        // Verify path traversal rejection helper directly
+        assert!(strip_first_component_safe(Path::new("top/../escape")).is_none());
+        assert!(strip_first_component_safe(Path::new("/etc/passwd")).is_none());
+        assert_eq!(
+            strip_first_component_safe(Path::new("top/sub/bin")),
+            Some(PathBuf::from("sub/bin"))
+        );
     }
 }

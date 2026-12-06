@@ -1,6 +1,6 @@
 #!/bin/sh
 # yabs-ng zero-trust bootstrapper (POSIX sh, no bash required)
-# Verifies SHA256 against release SHA256SUMS before executing the static binary.
+# Verifies SHA256 against release SHA256SUMS and probes around noexec/SELinux before executing.
 set -eu
 
 REPO="Helloyryr/yabs-ng"
@@ -47,7 +47,37 @@ fetch() {
   fi
 }
 
-TMPDIR="$(mktemp -d)"
+pick_exec_tmpdir() {
+  for base in \
+    "${YABS_TMPDIR:-}" \
+    "${XDG_RUNTIME_DIR:-}" \
+    "/tmp" \
+    "/dev/shm" \
+    "${HOME:+${HOME}/.cache/yabs-ng}" \
+    "${PWD}/.yabs-ng-tmp"
+  do
+    [ -n "$base" ] || continue
+    mkdir -p "$base" 2>/dev/null || continue
+    cand="$(mktemp -d "${base%/}/yabs-ng.XXXXXX" 2>/dev/null || true)"
+    if [ -z "$cand" ]; then
+      cand="${base\%/}/yabs-ng.$$"
+      mkdir -p "$cand" 2>/dev/null || continue
+    fi
+    probe="${cand}/.exec-probe"
+    if printf '#!/bin/sh\nexit 0\n' > "$probe" 2>/dev/null \
+      && chmod 700 "$probe" 2>/dev/null \
+      && "$probe" >/dev/null 2>&1; then
+      rm -f "$probe"
+      printf '%s\n' "$cand"
+      return 0
+    fi
+    rm -rf "$cand" 2>/dev/null || true
+  done
+  echo "Error: no writable and executable temporary directory found (check noexec/SELinux or set YABS_TMPDIR)." >&2
+  return 1
+}
+
+TMPDIR="$(pick_exec_tmpdir)"
 trap 'rm -rf "$TMPDIR"' EXIT INT TERM
 
 status "Downloading ${BIN}..."
@@ -81,11 +111,13 @@ fi
 
 printf '\r\033[2K' >&2
 
+rc=0
 case "${1:-}" in
   run|inspect-env|diff|verify|demo-verdict|--help|-h|--version|-V)
-    exec "${TMPDIR}/${BIN}" "$@"
+    "${TMPDIR}/${BIN}" "$@" \vert{}\vert{} rc=$?
     ;;
   *)
-    exec "${TMPDIR}/${BIN}" run "$@"
+    "${TMPDIR}/${BIN}" run "$@" \vert{}\vert{} rc=$?
     ;;
 esac
+exit "$rc"
