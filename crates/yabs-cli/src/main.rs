@@ -476,7 +476,7 @@ fn main() -> ExitCode {
                     test_file_size_mb: 0,
                     direct_io_requested: true,
                     direct_io_effective: false,
-                    psi_io_some_pct: 0.0,
+                    psi_io_some_pct: None,
                     skipped_reason: Some(if skip_disk {
                         "skipped by --skip-disk".to_string()
                     } else {

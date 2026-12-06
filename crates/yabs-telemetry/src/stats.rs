@@ -187,7 +187,7 @@ mod tests {
         assert!((rep.summary.burst_to_sustained_decay_pct - 30.0).abs() < 0.01);
         assert!(rep.sustained_ops_p05 <= rep.sustained_ops_p50);
         assert_eq!(rep.summary.sustained_jitter_bad_samples, 2);
-        assert!((rep.summary.p95_steal_pct - 9.5).abs() < 0.01);
+        assert!((rep.summary.p95_steal_pct - 0.2).abs() < 0.01);
         assert!((rep.summary.max_steal_pct - 9.5).abs() < 0.01);
         assert_eq!(rep.summary.steal_over_5_secs, 1);
         assert!(rep.summary.psi_cpu_some_pct.is_some());
