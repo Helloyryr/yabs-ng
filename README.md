@@ -47,13 +47,13 @@ curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](htt
 
 ```bash
 # Ubuntu 22.04–26.04 / Debian 11–13
-curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng_0.5.1_amd64.deb](https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng_0.5.1_amd64.deb)
-sudo dpkg -i yabs-ng_0.5.1_amd64.deb
+curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng_0.5.2_amd64.deb](https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng_0.5.2_amd64.deb)
+sudo dpkg -i yabs-ng_0.5.2_amd64.deb
 yabs-ng run --net
 
 # Rocky Linux 8/9/10 (RHEL 系)
-curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng-0.5.1-1.x86_64.rpm](https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng-0.5.1-1.x86_64.rpm)
-sudo rpm -ivh yabs-ng-0.5.1-1.x86_64.rpm
+curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng-0.5.2-1.x86_64.rpm](https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng-0.5.2-1.x86_64.rpm)
+sudo rpm -ivh yabs-ng-0.5.2-1.x86_64.rpm
 yabs-ng run --net
 ```
 
@@ -67,7 +67,7 @@ curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](htt
 
 ## 与原版 YABS 的能力对比
 
-| 维度 | 经典 YABS | `yabs-ng` (v0.5.1) |
+| 维度 | 经典 YABS | `yabs-ng` (v0.5.2) |
 | :--- | :--- | :--- |
 | **实现形态** | Bash 脚本 + 外部依赖 | 单静态 Rust `musl` 二进制（`1.4–1.8 MB`，提供 `.deb`/`.rpm`） |
 | **CPU 与超售审计** | Geekbench 单次短跑 | 内置确定性压测 / 可选官方 Geekbench 6/7 + 全程 1Hz 隔离遥测（`%Steal` / PSI / cgroup / 降频 / Burst 衰减） |

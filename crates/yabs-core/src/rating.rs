@@ -636,17 +636,17 @@ fn build_advice(
         if archetype == "Storage / Archival" {
             return "Best kept for cold backups, object archiving, or non-urgent bulk storage; avoid latency-sensitive apps or databases due to active host/I/O contention".to_string();
         }
-        return "Fault-tolerant / non-critical batch or proxy tasks only; avoid latency-sensitive databases or real-time gateways due to active host/storage contention".to_string();
+        return "Fault-tolerant / non-critical batch or background tasks only; avoid latency-sensitive databases or real-time services due to active host/storage contention".to_string();
     }
 
     let base = match archetype {
         "Storage / Archival" => "Cold backups, media/object storage, archival sync, and sequential bulk workloads (avoid random-I/O databases)",
         "Compute-Heavy" => "CPU-bound builds, encoding, batch compute, and API workers (watch storage/network bottlenecks)",
         "Memory-Optimized" => "In-memory caches (Redis/Valkey), JVM services, search indexes, and memory-heavy analytics",
-        "Network / Transit" => "Reverse proxies, edge gateways, VPN/tunnel relays, and high-throughput content delivery",
+        "Network / Transit" => "Edge load balancers, CDN origin/cache nodes, API ingress, and high-throughput content delivery",
         "All-Round Flagship" => "Large Rust/C++ builds, heavy databases, low-latency quant/compute, and demanding production workloads",
         _ => match tier {
-            Tier::LowEnd => "Lightweight proxy, uptime probes, static sites, cold backup, low-concurrency scripts",
+            Tier::LowEnd => "Static sites, uptime probes, cron jobs, cold backup, and low-concurrency scripts",
             Tier::MidRange => "Web apps (WordPress/Node/Go), small-to-medium databases, Docker microservices, staging",
             Tier::HighEnd => "High-concurrency API gateways, heavy databases, game servers, light transcoding, CI/CD",
             Tier::Flagship => "Large Rust/C++ builds, low-latency quant/compute, AI inference preprocessing, heavy dev",
