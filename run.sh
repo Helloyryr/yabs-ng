@@ -79,7 +79,7 @@ if [ "${1:-}" = "--install" ]; then
   exit 0
 fi
 
-status "SHA256 verified. Starting benchmark..."
+printf '\r\033[2K' >&2
 
 case "${1:-}" in
   run|inspect-env|diff|verify|demo-verdict|--help|-h|--version|-V)
