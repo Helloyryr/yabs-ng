@@ -24,8 +24,7 @@ pub struct TelemetryReport {
     pub observer_cpu_overhead_pct: f64,
 }
 
-/// 标准最近秩百分位：高分位（p >= 0.5，如 P95 延迟/steal）向上取整防止小样本尖峰被抹平；
-/// 低分位（p < 0.5，如 P05 吞吐下限）向下定位保证 floor <= median。
+/// 标准最近秩百分位：高分位（p >= 0.5）向上取整防止小样本尖峰被抹平；低分位向下定位保证 floor <= median
 pub fn percentile(values: &[f64], p: f64) -> f64 {
     if values.is_empty() {
         return 0.0;
@@ -48,6 +47,7 @@ pub fn summarize(
     samples: Vec<TelemetrySample>,
     balloon_or_ksm_detected: bool,
     observer_cpu_overhead_pct: f64,
+    psi_avail: (bool, bool, bool),
 ) -> TelemetryReport {
     if samples.is_empty() {
         return TelemetryReport {
@@ -99,9 +99,12 @@ pub fn summarize(
         .map(|s| s.ops_delta as f64)
         .filter(|&v| v > 0.0)
         .collect();
+
+    // 仅在长跑稳态窗口（>= 18s，如 --full 30s）计算 Burst -> Sustained 衰减；
+    // 短跑（--quick 8s / 10s 探针）仅计算 Sustained P50 / P95-Floor，杜绝短窗口数据倒挂
     let (burst_ops_avg, sustained_ops_p50, sustained_ops_p05, decay_pct, jitter_bad_samples) =
-        if ops.len() >= 8 {
-            let burst_len = (ops.len() / 3).clamp(3, 5);
+        if ops.len() >= 18 {
+            let burst_len = (ops.len() / 5).clamp(4, 6);
             let burst = &ops[..burst_len];
             let sustained = &ops[burst_len..];
             let b_avg = burst.iter().sum::<f64>() / burst.len() as f64;
@@ -118,18 +121,13 @@ pub fn summarize(
                 .count();
             (b_avg, s_p50, s_p05, decay, bad_cnt)
         } else {
-            let avg = if ops.is_empty() {
-                0.0
-            } else {
-                ops.iter().sum::<f64>() / ops.len() as f64
-            };
             let p50 = percentile(&ops, 0.50);
             let p05 = percentile(&ops, 0.05);
             let bad_cnt = ops
                 .iter()
                 .filter(|&&v| p50 > 0.0 && v < p50 * 0.70)
                 .count();
-            (avg, p50, p05, 0.0, bad_cnt)
+            (0.0, p50, p05, 0.0, bad_cnt)
         };
 
     let floor_drop_pct = if sustained_ops_p50 > 0.0 && sustained_ops_p05 < sustained_ops_p50 {
@@ -147,9 +145,9 @@ pub fn summarize(
             steal_over_5_time_pct,
             steal_over_5_secs,
             cgroup_throttled_pct: total_thr_us as f64 / wall_us * 100.0,
-            psi_cpu_some_pct: total_psi_cpu_us as f64 / wall_us * 100.0,
-            psi_mem_some_pct: total_psi_mem_us as f64 / wall_us * 100.0,
-            psi_io_some_pct: total_psi_io_us as f64 / wall_us * 100.0,
+            psi_cpu_some_pct: psi_avail.0.then(|| total_psi_cpu_us as f64 / wall_us * 100.0),
+            psi_mem_some_pct: psi_avail.1.then(|| total_psi_mem_us as f64 / wall_us * 100.0),
+            psi_io_some_pct: psi_avail.2.then(|| total_psi_io_us as f64 / wall_us * 100.0),
             freq_drop_pct,
             burst_to_sustained_decay_pct: decay_pct,
             sustained_p95_floor_drop_pct: floor_drop_pct,
@@ -168,29 +166,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_burst_to_sustained_decay_and_floor_never_exceeds_median() {
+    fn detects_burst_to_sustained_decay_on_long_run() {
         let mut samples = Vec::new();
-        for i in 0..12 {
+        for i in 0..20 {
             let ops = if i < 4 {
                 1000
-            } else if i >= 10 {
+            } else if i >= 18 {
                 450
             } else {
                 700
             };
             samples.push(TelemetrySample {
                 elapsed_ms: (i + 1) * 1000,
-                steal_pct: if i == 11 { 9.5 } else { 0.2 },
+                steal_pct: if i == 19 { 9.5 } else { 0.2 },
                 ops_delta: ops,
                 ..Default::default()
             });
         }
-        let rep = summarize(samples, false, 0.03);
+        let rep = summarize(samples, false, 0.03, (true, true, true));
         assert!((rep.summary.burst_to_sustained_decay_pct - 30.0).abs() < 0.01);
         assert!(rep.sustained_ops_p05 <= rep.sustained_ops_p50);
         assert_eq!(rep.summary.sustained_jitter_bad_samples, 2);
         assert!((rep.summary.p95_steal_pct - 9.5).abs() < 0.01);
         assert!((rep.summary.max_steal_pct - 9.5).abs() < 0.01);
         assert_eq!(rep.summary.steal_over_5_secs, 1);
+        assert!(rep.summary.psi_cpu_some_pct.is_some());
+    }
+
+    #[test]
+    fn short_run_omits_burst_decay_and_marks_missing_psi_none() {
+        let samples: Vec<TelemetrySample> = (0..8)
+            .map(|i| TelemetrySample {
+                elapsed_ms: (i + 1) * 1000,
+                ops_delta: 1000,
+                ..Default::default()
+            })
+            .collect();
+        let rep = summarize(samples, false, 0.02, (false, false, false));
+        assert_eq!(rep.burst_ops_avg, 0.0);
+        assert_eq!(rep.summary.burst_to_sustained_decay_pct, 0.0);
+        assert_eq!(rep.sustained_ops_p50, 1000.0);
+        assert!(rep.summary.psi_cpu_some_pct.is_none());
+        assert!(rep.summary.psi_mem_some_pct.is_none());
+        assert!(rep.summary.psi_io_some_pct.is_none());
     }
 }

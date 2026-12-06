@@ -275,9 +275,9 @@ pub fn run_geekbench_with_telemetry(
     if out.timed_out {
         let stage = truncate_stage(&out.last_line, 48);
         return Err(format!(
-            "{bin_name} timed out after {timeout_secs}s (last stage: \"{stage}\"; Avg %st={:.1}%, CPU PSI={:.1}%) — increase limit with --gb-timeout <secs>",
+            "{bin_name} timed out after {timeout_secs}s (last stage: \"{stage}\"; Avg %st={:.1}%, CPU PSI={}) — increase limit with --gb-timeout <secs>",
             tel_report.summary.avg_steal_pct,
-            tel_report.summary.psi_cpu_some_pct
+            tel_report.summary.psi_cpu_some_pct.map(|v| format!("{v:.1}%")).unwrap_or_else(|| "N/A".to_string())
         ));
     }
     if !out.success {

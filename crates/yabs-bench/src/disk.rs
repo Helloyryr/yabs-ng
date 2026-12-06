@@ -1,3 +1,4 @@
+use crate::hist::LatencyHistogram;
 use crate::prng::ChaCha8Rng;
 use serde_json::Value;
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
@@ -150,10 +151,11 @@ fn run_fio_benchmark(cfg: &DiskBenchConfig, fio_cmd: &str) -> Option<DiskBenchRe
     let path_str = test_path.to_string_lossy().into_owned();
 
     let (ioengine, async_qd) = select_fio_ioengine(fio_cmd, &path_str)?;
-    let eff_iodepth = if async_qd { cfg.iodepth.max(1) } else { 1 };
+    let per_job_qd = if async_qd { (cfg.iodepth / 2).max(1) } else { 1 };
+    let total_qd = per_job_qd * 2;
 
     let size_arg = format!("--size={file_size_mb}M");
-    let depth_arg = format!("--iodepth={eff_iodepth}");
+    let depth_arg = format!("--iodepth={per_job_qd}");
     let rt_arg = format!("--runtime={runtime_s}");
     let file_arg = format!("--filename={path_str}");
     let seed_arg = format!("--randseed={}", cfg.seed & 0xffff_ffff);
@@ -201,12 +203,11 @@ fn run_fio_benchmark(cfg: &DiskBenchConfig, fio_cmd: &str) -> Option<DiskBenchRe
         return None;
     }
 
-    let psi_delta_us = read_psi_io_some_total_us().saturating_sub(psi_start);
     let wall_us = wall_start.elapsed().as_micros().max(1) as f64;
-    let psi_io_pct = round1((psi_delta_us as f64 / wall_us) * 100.0);
+    let psi_io_pct = compute_psi_io_pct(psi_start, read_psi_io_some_total_us(), wall_us);
 
     let qd_desc = if async_qd {
-        format!("QD={eff_iodepth} x 2 jobs ({ioengine})")
+        format!("QD={per_job_qd} x 2 jobs (total {total_qd}, {ioengine})")
     } else {
         format!("QD=1 x 2 jobs ({ioengine} fallback)")
     };
@@ -282,22 +283,26 @@ fn extract_fio_lat_ms(section: &Value, pct_key: &str) -> Option<f64> {
         .map(|us| us / 1_000.0)
 }
 
-fn read_psi_io_some_total_us() -> u64 {
-    let Ok(text) = fs::read_to_string("/proc/pressure/io") else {
-        return 0;
-    };
+fn read_psi_io_some_total_us() -> Option<u64> {
+    let text = fs::read_to_string("/proc/pressure/io").ok()?;
     for line in text.lines() {
         if line.starts_with("some ") {
             if let Some(pos) = line.find("total=") {
                 return line[pos + 6..]
                     .split_whitespace()
                     .next()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .unwrap_or(0);
+                    .and_then(|s| s.parse::<u64>().ok());
             }
         }
     }
-    0
+    None
+}
+
+fn compute_psi_io_pct(start: Option<u64>, end: Option<u64>, wall_us: f64) -> Option<f64> {
+    match (start, end) {
+        (Some(s), Some(e)) => Some(round1((e.saturating_sub(s) as f64 / wall_us) * 100.0)),
+        _ => None,
+    }
 }
 
 fn run_native_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
@@ -322,7 +327,7 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
             test_file_size_mb: file_size_mb,
             direct_io_requested: true,
             direct_io_effective: false,
-            psi_io_some_pct: 0.0,
+            psi_io_some_pct: None,
             skipped_reason: Some(format!("failed to create disk test file: {e}")),
             blocks: Vec::new(),
         };
@@ -337,7 +342,7 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
                 test_file_size_mb: file_size_mb,
                 direct_io_requested: true,
                 direct_io_effective: false,
-                psi_io_some_pct: 0.0,
+                psi_io_some_pct: None,
                 skipped_reason: Some(format!("failed to open disk test file: {e}")),
                 blocks: Vec::new(),
             };
@@ -401,9 +406,8 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
         }
     }
 
-    let psi_delta_us = read_psi_io_some_total_us().saturating_sub(psi_start);
     let wall_us = wall_start.elapsed().as_micros().max(1) as f64;
-    let psi_io_pct = round1((psi_delta_us as f64 / wall_us) * 100.0);
+    let psi_io_pct = compute_psi_io_pct(psi_start, read_psi_io_some_total_us(), wall_us);
 
     let (engine, queue_depth) = if use_uring {
         (
@@ -497,9 +501,8 @@ fn run_mt_mixed_random_rw(
 
     let n_threads = threads.clamp(1, 8);
     let barrier = Arc::new(Barrier::new(n_threads));
-    let cap_per_thread = (100_000 / n_threads).max(4096);
 
-    let per_thread: Vec<(u64, u64, Vec<u64>)> = thread::scope(|s| {
+    let per_thread: Vec<(u64, u64, LatencyHistogram)> = thread::scope(|s| {
         let mut handles = Vec::with_capacity(n_threads);
         for tid in 0..n_threads {
             let bar = Arc::clone(&barrier);
@@ -513,7 +516,7 @@ fn run_mt_mixed_random_rw(
                 }
 
                 let mut rng = ChaCha8Rng::new(seed, 0xD15C_2000 ^ (bs as u64) ^ ((tid as u64) << 24));
-                let mut lats: Vec<u64> = Vec::with_capacity(4096);
+                let mut hist = LatencyHistogram::new();
                 let mut reads = 0u64;
                 let mut writes = 0u64;
 
@@ -535,33 +538,30 @@ fn run_mt_mixed_random_rw(
                     if !ok {
                         break;
                     }
-                    let lat_us = op_t0.elapsed().as_micros() as u64;
-                    if lats.len() < cap_per_thread {
-                        lats.push(lat_us);
-                    }
+                    hist.record(op_t0.elapsed().as_micros() as u64);
                     if is_read {
                         reads += 1;
                     } else {
                         writes += 1;
                     }
                 }
-                (reads, writes, lats)
+                (reads, writes, hist)
             }));
         }
         handles
             .into_iter()
-            .map(|h| h.join().unwrap_or((0, 0, Vec::new())))
+            .map(|h| h.join().unwrap_or((0, 0, LatencyHistogram::new())))
             .collect()
     });
 
     let _ = file.sync_data();
     let mut total_reads = 0u64;
     let mut total_writes = 0u64;
-    let mut latencies_us = Vec::new();
-    for (r, w, mut l) in per_thread {
+    let mut merged_hist = LatencyHistogram::new();
+    for (r, w, h) in per_thread {
         total_reads += r;
         total_writes += w;
-        latencies_us.append(&mut l);
+        merged_hist.merge(&h);
     }
 
     if total_reads + total_writes == 0 {
@@ -570,7 +570,6 @@ fn run_mt_mixed_random_rw(
 
     let elapsed_s = duration.as_secs_f64().max(0.001);
     let mb_per_op = bs as f64 / 1_000_000.0;
-    latencies_us.sort_unstable();
 
     Some(DiskBlockResult {
         block_size: label.to_string(),
@@ -578,8 +577,8 @@ fn run_mt_mixed_random_rw(
         write_bw_mbps: round2(total_writes as f64 * mb_per_op / elapsed_s),
         read_iops: round1(total_reads as f64 / elapsed_s),
         write_iops: round1(total_writes as f64 / elapsed_s),
-        latency_p50_ms: pick_pct_ms(&latencies_us, 0.50),
-        latency_p99_ms: pick_pct_ms(&latencies_us, 0.99),
+        latency_p50_ms: merged_hist.percentile_ms(0.50),
+        latency_p99_ms: merged_hist.percentile_ms(0.99),
     })
 }
 
@@ -611,14 +610,6 @@ fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result
         offset += n as u64;
     }
     Ok(())
-}
-
-pub(crate) fn pick_pct_ms(sorted_us: &[u64], p: f64) -> f64 {
-    if sorted_us.is_empty() {
-        return 0.0;
-    }
-    let idx = ((sorted_us.len() - 1) as f64 * p).round() as usize;
-    round2(sorted_us[idx] as f64 / 1000.0)
 }
 
 fn round1(v: f64) -> f64 {

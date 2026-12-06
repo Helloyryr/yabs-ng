@@ -391,9 +391,9 @@ fn main() -> ExitCode {
                         tel.summary.cgroup_throttled_pct =
                             tel.summary.cgroup_throttled_pct.max(js.cgroup_throttled_pct);
                         tel.summary.psi_cpu_some_pct =
-                            tel.summary.psi_cpu_some_pct.max(js.psi_cpu_some_pct);
+                            opt_max_f64(tel.summary.psi_cpu_some_pct, js.psi_cpu_some_pct);
                         tel.summary.psi_mem_some_pct =
-                            tel.summary.psi_mem_some_pct.max(js.psi_mem_some_pct);
+                            opt_max_f64(tel.summary.psi_mem_some_pct, js.psi_mem_some_pct);
                         tel.summary.freq_drop_pct = tel.summary.freq_drop_pct.max(js.freq_drop_pct);
                         tel.summary.burst_to_sustained_decay_pct = js.burst_to_sustained_decay_pct;
                         tel.summary.sustained_p95_floor_drop_pct = js.sustained_p95_floor_drop_pct;
@@ -462,6 +462,7 @@ fn main() -> ExitCode {
                     seed,
                     threads: preflight.cpu_threads,
                     lite_mode: preflight.cpu_engine == "native_lite",
+                    avail_mem_bytes: fp.memory.effective_available_bytes,
                 }))
             };
             let memory_ms = mem_t0.elapsed().as_millis() as u64;
@@ -532,7 +533,7 @@ fn main() -> ExitCode {
             let network_ms = net_t0.elapsed().as_millis() as u64;
 
             tel_report.summary.psi_io_some_pct =
-                tel_report.summary.psi_io_some_pct.max(disk_res.psi_io_some_pct);
+                opt_max_f64(tel_report.summary.psi_io_some_pct, disk_res.psi_io_some_pct);
             let disk_4k = disk_res.blocks.first();
             let disk_1m_bw_mbps = disk_res
                 .blocks
@@ -868,7 +869,7 @@ fn main() -> ExitCode {
                 disk_4k_p99_ms: Some(1.2),
                 disk_1m_bw_mbps: Some(900.0),
                 disk_is_high_qd: true,
-                disk_psi_io_pct: 0.4,
+                disk_psi_io_pct: Some(0.4),
                 disk_max_p99_ms: Some(8.5),
                 disk_skipped: false,
                 net_offline: true,
@@ -881,6 +882,14 @@ fn main() -> ExitCode {
             println!("{}", serde_json::to_string_pretty(&verdict).unwrap());
             ExitCode::SUCCESS
         }
+    }
+}
+
+fn opt_max_f64(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
     }
 }
 

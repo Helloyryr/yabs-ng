@@ -42,6 +42,7 @@ pub fn start_isolated_sampler(
             }
 
             let mut readers = HotReaders::open(cfg.cgroup_v2_dir.as_deref(), &cfg.monitor_cpus);
+            let psi_avail = readers.psi_availability();
             let mut samples = Vec::with_capacity(cfg.expected_secs + 16);
 
             let wall_start = Instant::now();
@@ -105,7 +106,7 @@ pub fn start_isolated_sampler(
             let wall_ns = wall_start.elapsed().as_nanos().max(1) as f64;
             let overhead_pct = (cpu_ns_used as f64 / wall_ns) * 100.0;
 
-            summarize(samples, cfg.balloon_or_ksm_detected, overhead_pct)
+            summarize(samples, cfg.balloon_or_ksm_detected, overhead_pct, psi_avail)
         })
         .expect("failed to spawn yabs-telemetry thread");
 

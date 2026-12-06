@@ -97,9 +97,14 @@ pub fn render_html(report: &FullRunReport) -> String {
     let disk_section = render_disk_html(report);
     let net_section = render_net_html(report);
     let env_rows = render_envelope_rows(report);
+    let psi_io_str = report
+        .disk
+        .psi_io_some_pct
+        .map(|v| format!("{v:.1}%"))
+        .unwrap_or_else(|| "N/A".to_string());
     let disk_title = format!(
-        "{} · {} · PSI I/O {:.1}%",
-        report.disk.engine, report.disk.queue_depth, report.disk.psi_io_some_pct
+        "{} · {} · PSI I/O {}",
+        report.disk.engine, report.disk.queue_depth, psi_io_str
     );
 
     REPORT_TEMPLATE
@@ -268,7 +273,7 @@ fn render_radar_svg(report: &FullRunReport) -> String {
     };
     let stability_penalty = (report.stability.avg_steal_pct * 4.0
         + report.stability.cgroup_throttled_pct * 3.0
-        + report.stability.psi_cpu_some_pct * 2.0
+        + report.stability.psi_cpu_some_pct.unwrap_or(0.0) * 2.0
         + report.cpu.burst_to_sustained_decay_pct * 2.0)
         / 100.0;
     let stab_norm = (1.0 - stability_penalty).clamp(0.08, 1.0);

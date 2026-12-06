@@ -131,12 +131,14 @@ fn run_multicore_window(
     let stop_flag = Arc::new(AtomicBool::new(false));
     let ops_counter = Arc::new(AtomicU64::new(0));
     let ready_barrier = Arc::new(Barrier::new(multi_threads + 1));
+    let start_barrier = Arc::new(Barrier::new(multi_threads + 1));
 
     let mut workers = Vec::with_capacity(multi_threads);
     for tid in 0..multi_threads {
         let stop_c = Arc::clone(&stop_flag);
         let ops_c = Arc::clone(&ops_counter);
-        let bar_c = Arc::clone(&ready_barrier);
+        let ready_c = Arc::clone(&ready_barrier);
+        let start_c = Arc::clone(&start_barrier);
         let pin_cpu = if matches!(isolation, IsolationMode::StrictPinned { .. }) {
             workload_cpus.get(tid % workload_cpus.len()).copied()
         } else {
@@ -153,12 +155,18 @@ fn run_multicore_window(
                 let mut state = seed.wrapping_add(tid as u64);
                 let mut local_batch = 0u64;
 
-                bar_c.wait();
+                // 所有工作线程就绪后统一热身 400ms，消除冷启动调度抖动导致的 Burst 倒挂
+                ready_c.wait();
+                let warmup_end = Instant::now() + Duration::from_millis(400);
+                while Instant::now() < warmup_end {
+                    pad.run_one_op(&mut state);
+                }
+                start_c.wait();
 
                 while !stop_c.load(Ordering::Relaxed) {
                     pad.run_one_op(&mut state);
                     local_batch += 1;
-                    if local_batch >= 32 {
+                    if local_batch >= 8 {
                         ops_c.fetch_add(local_batch, Ordering::Relaxed);
                         local_batch = 0;
                     }
@@ -172,6 +180,7 @@ fn run_multicore_window(
     }
 
     ready_barrier.wait();
+    start_barrier.wait();
     let ops_start = ops_counter.load(Ordering::Relaxed);
     let start = Instant::now();
     let sampler = start_isolated_sampler(

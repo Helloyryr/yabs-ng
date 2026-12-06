@@ -41,6 +41,11 @@ impl HotReaders {
         }
     }
 
+    /// 返回内核是否暴露了 /proc/pressure/{cpu,memory,io}（Rocky 8 / 4.18 内核返回 false）
+    pub fn psi_availability(&self) -> (bool, bool, bool) {
+        (self.psi_cpu.is_some(), self.psi_mem.is_some(), self.psi_io.is_some())
+    }
+
     fn read_file_str<'a>(file: &mut Option<File>, buf: &'a mut [u8]) -> &'a str {
         let Some(f) = file.as_mut() else {
             return "";

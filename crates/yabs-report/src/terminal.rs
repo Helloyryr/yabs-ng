@@ -615,6 +615,16 @@ pub fn render_terminal_with_options(
         ],
         &sep,
     );
+    let probe_tag = if is_gb {
+        format!(" {}", st.dim("[10s probe]"))
+    } else {
+        String::new()
+    };
+    let floor_styled = if tel.sustained_p95_floor_drop_pct > 30.0 {
+        st.yellow(&format!("{:.1}", cpu.sustained_p95_floor_score))
+    } else {
+        st.cyan(&format!("{:.1}", cpu.sustained_p95_floor_score))
+    };
     if cpu.burst_score > 0.0 {
         let decay_str = if cpu.burst_to_sustained_decay_pct < 0.05 {
             st.green("0.0% decay")
@@ -622,16 +632,6 @@ pub fn render_terminal_with_options(
             st.bold_red(&format!("-{:.1}% decay", cpu.burst_to_sustained_decay_pct))
         } else {
             st.yellow(&format!("-{:.1}% decay", cpu.burst_to_sustained_decay_pct))
-        };
-        let floor_styled = if tel.sustained_p95_floor_drop_pct > 30.0 {
-            st.yellow(&format!("{:.1}", cpu.sustained_p95_floor_score))
-        } else {
-            st.cyan(&format!("{:.1}", cpu.sustained_p95_floor_score))
-        };
-        let probe_tag = if is_gb {
-            format!(" {}", st.dim("[10s probe]"))
-        } else {
-            String::new()
         };
         write_kv_segments(
             &mut out,
@@ -645,6 +645,18 @@ pub fn render_terminal_with_options(
                     st.cyan(&format!("{:.1}", cpu.sustained_p50_score))
                 ),
                 format!("P95-Floor {floor_styled} ({decay_str}){probe_tag}"),
+            ],
+            &sep,
+        );
+    } else if cpu.sustained_p50_score > 0.0 {
+        write_kv_segments(
+            &mut out,
+            width,
+            st,
+            "Sustained    ",
+            &[
+                format!("P50 {}", st.cyan(&format!("{:.1}", cpu.sustained_p50_score))),
+                format!("P95-Floor {floor_styled}{probe_tag}"),
             ],
             &sep,
         );
@@ -682,11 +694,11 @@ pub fn render_terminal_with_options(
             ),
             format!(
                 "CPU PSI {}",
-                color_metric(st, tel.psi_cpu_some_pct, 5.0, 10.0, "%")
+                color_opt_metric(st, tel.psi_cpu_some_pct, 5.0, 10.0, "%")
             ),
             format!(
                 "Mem PSI {}",
-                color_metric(st, tel.psi_mem_some_pct, 2.0, 5.0, "%")
+                color_opt_metric(st, tel.psi_mem_some_pct, 2.0, 5.0, "%")
             ),
             format!(
                 "Freq drop {}",
@@ -757,7 +769,7 @@ pub fn render_terminal_with_options(
     } else {
         st.yellow("Buffered fallback")
     };
-    let psi_io_styled = color_metric(st, report.disk.psi_io_some_pct, 10.0, 20.0, "%");
+    let psi_io_styled = color_opt_metric(st, report.disk.psi_io_some_pct, 10.0, 20.0, "%");
     let _ = writeln!(
         out,
         "{}",
@@ -1049,6 +1061,19 @@ pub fn render_terminal_with_options(
     }
 
     out
+}
+
+fn color_opt_metric(
+    st: Styler,
+    val: Option<f64>,
+    warn_at: f64,
+    crit_at: f64,
+    suffix: &str,
+) -> String {
+    match val {
+        Some(v) => color_metric(st, v, warn_at, crit_at, suffix),
+        None => st.dim("N/A"),
+    }
 }
 
 fn color_metric(st: Styler, val: f64, warn_at: f64, crit_at: f64, suffix: &str) -> String {

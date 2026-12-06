@@ -78,7 +78,8 @@ pub struct DiskBenchResult {
     pub test_file_size_mb: u64,
     pub direct_io_requested: bool,
     pub direct_io_effective: bool,
-    pub psi_io_some_pct: f64,
+    #[serde(default)]
+    pub psi_io_some_pct: Option<f64>,
     pub skipped_reason: Option<String>,
     pub blocks: Vec<DiskBlockResult>,
 }

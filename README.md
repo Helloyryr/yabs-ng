@@ -26,48 +26,48 @@
 
 ```bash
 # 快速体检（离线、零落盘、约 20–30s，自适应终端真彩色）
-curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh
+curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh
 
 # 快速体检 + 3 区域双栈网络实测（EU-West / US-East / AP-East）
-curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- --net
+curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --net
 
 # 深度审计（30s CPU 稳态 + 全 5 区域测速 + 自动生成 HTML/SVG 与 JSON）
-curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- --full
+curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --full
 
 # 兼容原版 YABS 标尺：官方 Geekbench 6 + 10s 混合抖动探针 + 1Hz 隔离遥测护航
 # 注：日常自用排雷直接跑默认模式（离线约 20–30s，加 --net 约 1 分钟内）即可；
 # 仅需横向对齐全网 Geekbench 6 榜单时再加 --gb 6（现代 EPYC/Ryzen 约 2–4 分钟，老旧无 AVX2 低配 CPU 通常需 10–20 分钟）。
-curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- \
+curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- \
   --gb 6 --upload --net --fetch-tools --allow-unverified-download
 ```
 
 ### 2. 原生包安装（Ubuntu / Debian / Rocky Linux）
 
-前往 GitHub Releases 获取对应架构（`amd64` / `arm64` / `riscv64`）的安装包：
+前往 [GitHub Releases](https://github.com/Helloyryr/yabs-ng/releases/latest) 获取对应架构（`amd64` / `arm64` / `riscv64`）的安装包：
 
 ```bash
 # Ubuntu 22.04–26.04 / Debian 11–13
-curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng_0.5.2_amd64.deb](https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng_0.5.2_amd64.deb)
-sudo dpkg -i yabs-ng_0.5.2_amd64.deb
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.6.0/yabs-ng_0.6.0_amd64.deb
+sudo dpkg -i yabs-ng_0.6.0_amd64.deb
 yabs-ng run --net
 
 # Rocky Linux 8/9/10 (RHEL 系)
-curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng-0.5.2-1.x86_64.rpm](https://github.com/Helloyryr/yabs-ng/releases/latest/download/yabs-ng-0.5.2-1.x86_64.rpm)
-sudo rpm -ivh yabs-ng-0.5.2-1.x86_64.rpm
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.6.0/yabs-ng-0.6.0-1.x86_64.rpm
+sudo rpm -ivh yabs-ng-0.6.0-1.x86_64.rpm
 yabs-ng run --net
 ```
 
 或使用引导脚本直接安装二进制至 `/usr/local/bin/yabs-ng`：
 
 ```bash
-curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- --install
+curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --install
 ```
 
 ---
 
 ## 与原版 YABS 的能力对比
 
-| 维度 | 经典 YABS | `yabs-ng` (v0.5.2) |
+| 维度 | 经典 YABS | `yabs-ng` (v0.6.0) |
 | :--- | :--- | :--- |
 | **实现形态** | Bash 脚本 + 外部依赖 | 单静态 Rust `musl` 二进制（`1.4–1.8 MB`，提供 `.deb`/`.rpm`） |
 | **CPU 与超售审计** | Geekbench 单次短跑 | 内置确定性压测 / 可选官方 Geekbench 6/7 + 全程 1Hz 隔离遥测（`%Steal` / PSI / cgroup / 降频 / Burst 衰减） |
@@ -103,8 +103,8 @@ yabs-ng verify --file <path> --sha256 <hex>
 ```bash
 cosign verify-blob \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity-regexp "^[https://github.com/Helloyryr/yabs-ng/.github/workflows/release.yml](https://github.com/Helloyryr/yabs-ng/.github/workflows/release.yml)@" \
-  --certificate-oidc-issuer "[https://token.actions.githubusercontent.com](https://token.actions.githubusercontent.com)" \
+  --certificate-identity-regexp "^https://github.com/Helloyryr/yabs-ng/.github/workflows/release.yml@" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 ```

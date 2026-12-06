@@ -79,7 +79,8 @@ const _: () = assert!(std::mem::size_of::<IoUringCqe>() == 16);
 #[cfg(target_os = "linux")]
 mod linux_impl {
     use super::*;
-    use crate::disk::{pick_pct_ms, AlignedBuf};
+    use crate::disk::AlignedBuf;
+    use crate::hist::LatencyHistogram;
     use crate::prng::ChaCha8Rng;
     use std::fs::File;
     use std::io;
@@ -304,8 +305,9 @@ mod linux_impl {
             return None;
         }
 
-        // 将每块尺寸的并发对齐缓冲内存控制在 <= 32 MiB，防止低内存 VPS 触发 OOM
-        let max_qd_by_mem = ((32 * 1024 * 1024) / bs).clamp(4, 64);
+        // 大文件（>= 1 GiB）放宽对齐缓冲上限至 64 MiB 使 1M 块也能跑满 QD=64；小内存保守控制在 32 MiB
+        let max_buf_bytes = if file_bytes >= 1024 * 1024 * 1024 { 64 * 1024 * 1024 } else { 32 * 1024 * 1024 };
+        let max_qd_by_mem = (max_buf_bytes / bs).clamp(4, 64);
         let eff_qd = qd.clamp(4, max_qd_by_mem);
         let ring_entries = (eff_qd.next_power_of_two() as u32).clamp(16, 128);
         let ring = NativeIoUring::new(ring_entries).ok()?;
@@ -337,7 +339,7 @@ mod linux_impl {
 
         let raw_fd = file.as_raw_fd();
         let mut rng = ChaCha8Rng::new(seed, 0xD15C_3000 ^ bs as u64);
-        let mut latencies_us: Vec<u64> = Vec::with_capacity(32_768);
+        let mut hist = LatencyHistogram::new();
         let mut reads = 0u64;
         let mut writes = 0u64;
         let mut in_flight = 0usize;
@@ -356,7 +358,7 @@ mod linux_impl {
                           reads: &mut u64,
                           writes: &mut u64,
                           io_errors: &mut u64,
-                          latencies_us: &mut Vec<u64>,
+                          hist: &mut LatencyHistogram,
                           slots: &[SlotState]| {
             let cq_tail = unsafe { (*ring.cq_tail).load(Ordering::Acquire) };
             while *cq_head != cq_tail {
@@ -365,9 +367,7 @@ mod linux_impl {
                 if slot_id < slots.len() {
                     if cqe.res == bs as i32 {
                         let lat = slots[slot_id].start.elapsed().as_micros() as u64;
-                        if latencies_us.len() < 200_000 {
-                            latencies_us.push(lat);
-                        }
+                        hist.record(lat);
                         if slots[slot_id].is_read {
                             *reads += 1;
                         } else {
@@ -440,7 +440,7 @@ mod linux_impl {
                 &mut reads,
                 &mut writes,
                 &mut io_errors,
-                &mut latencies_us,
+                &mut hist,
                 &slots,
             );
 
@@ -462,7 +462,7 @@ mod linux_impl {
                 &mut reads,
                 &mut writes,
                 &mut io_errors,
-                &mut latencies_us,
+                &mut hist,
                 &slots,
             );
         }
@@ -477,16 +477,14 @@ mod linux_impl {
 
         let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
         let mb_per_op = bs as f64 / 1_000_000.0;
-        latencies_us.sort_unstable();
-
         Some(DiskBlockResult {
             block_size: label.to_string(),
             read_bw_mbps: ((reads as f64 * mb_per_op / elapsed_s) * 100.0).round() / 100.0,
             write_bw_mbps: ((writes as f64 * mb_per_op / elapsed_s) * 100.0).round() / 100.0,
             read_iops: ((reads as f64 / elapsed_s) * 10.0).round() / 10.0,
             write_iops: ((writes as f64 / elapsed_s) * 10.0).round() / 10.0,
-            latency_p50_ms: pick_pct_ms(&latencies_us, 0.50),
-            latency_p99_ms: pick_pct_ms(&latencies_us, 0.99),
+            latency_p50_ms: hist.percentile_ms(0.50),
+            latency_p99_ms: hist.percentile_ms(0.99),
         })
     }
 }

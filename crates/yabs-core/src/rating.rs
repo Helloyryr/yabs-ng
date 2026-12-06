@@ -97,10 +97,12 @@ pub struct StabilityTelemetry {
     #[serde(default)]
     pub steal_over_5_secs: usize,
     pub cgroup_throttled_pct: f64,
-    pub psi_cpu_some_pct: f64,
-    pub psi_mem_some_pct: f64,
     #[serde(default)]
-    pub psi_io_some_pct: f64,
+    pub psi_cpu_some_pct: Option<f64>,
+    #[serde(default)]
+    pub psi_mem_some_pct: Option<f64>,
+    #[serde(default)]
+    pub psi_io_some_pct: Option<f64>,
     pub freq_drop_pct: f64,
     pub burst_to_sustained_decay_pct: f64,
     #[serde(default)]
@@ -125,7 +127,7 @@ pub struct RatingContext<'a> {
     pub disk_4k_p99_ms: Option<f64>,
     pub disk_1m_bw_mbps: Option<f64>,
     pub disk_is_high_qd: bool,
-    pub disk_psi_io_pct: f64,
+    pub disk_psi_io_pct: Option<f64>,
     pub disk_max_p99_ms: Option<f64>,
     pub disk_skipped: bool,
     pub net_offline: bool,
@@ -153,8 +155,19 @@ pub struct Verdict {
     pub recommended_uses: String,
 }
 
+fn fmt_opt_pct(v: Option<f64>) -> String {
+    match v {
+        Some(x) => format!("{x:.1}%"),
+        None => "N/A".to_string(),
+    }
+}
+
 pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
     let tel = ctx.telemetry;
+    let cpu_psi = tel.psi_cpu_some_pct.unwrap_or(0.0);
+    let mem_psi = tel.psi_mem_some_pct.unwrap_or(0.0);
+    let disk_psi = ctx.disk_psi_io_pct.unwrap_or(0.0);
+
     let mut flags: Vec<&str> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut watches: Vec<String> = Vec::new();
@@ -206,28 +219,42 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         ));
     }
 
+    // 1–2 核满载压测叠加遥测线程必然产生内核调度排队：避免仅凭单项 CPU PSI 触发红牌误报
+    let cpu_psi_severe = if ctx.is_shared_low_core {
+        cpu_psi > 15.0
+            && (tel.avg_steal_pct > 2.0
+                || tel.cgroup_throttled_pct > 2.0
+                || (tel.sustained_p95_floor_drop_pct > 30.0
+                    && tel.sustained_jitter_bad_samples >= 2))
+    } else {
+        cpu_psi > 10.0
+    };
+
     if tel.cgroup_throttled_pct > 5.0
-        || tel.psi_cpu_some_pct > 10.0
+        || cpu_psi_severe
         || tel.freq_drop_pct > 15.0
         || tel.burst_to_sustained_decay_pct > 20.0
     {
         flags.push("Contention");
         cpu_warn = true;
         warnings.push(format!(
-            "Compute throttling or contention detected (cgroup {:.1}%, CPU PSI {:.1}%, freq drop {:.1}%, decay {:.1}%)",
+            "Compute throttling or contention detected (cgroup {:.1}%, CPU PSI {}, freq drop {:.1}%, decay {:.1}%)",
             tel.cgroup_throttled_pct,
-            tel.psi_cpu_some_pct,
+            fmt_opt_pct(tel.psi_cpu_some_pct),
             tel.freq_drop_pct,
             tel.burst_to_sustained_decay_pct
         ));
-    } else if tel.psi_cpu_some_pct > 5.0
+    } else if (!ctx.is_shared_low_core && cpu_psi > 5.0)
+        || (ctx.is_shared_low_core && cpu_psi > 45.0)
         || tel.cgroup_throttled_pct > 2.0
         || tel.burst_to_sustained_decay_pct > 12.0
     {
         cpu_watch = true;
         watches.push(format!(
-            "Moderate CPU scheduling pressure (CPU PSI {:.1}%, cgroup {:.1}%, decay {:.1}%)",
-            tel.psi_cpu_some_pct, tel.cgroup_throttled_pct, tel.burst_to_sustained_decay_pct
+            "Moderate CPU scheduling pressure (CPU PSI {}, cgroup {:.1}%, decay {:.1}%)",
+            fmt_opt_pct(tel.psi_cpu_some_pct),
+            tel.cgroup_throttled_pct,
+            tel.burst_to_sustained_decay_pct
         ));
     }
 
@@ -235,7 +262,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         tel.sustained_p95_floor_drop_pct > 35.0
             && (tel.sustained_jitter_bad_samples >= 2
                 || tel.avg_steal_pct > 2.0
-                || tel.psi_cpu_some_pct > 8.0)
+                || tel.cgroup_throttled_pct > 2.0)
     } else {
         tel.sustained_p95_floor_drop_pct > 30.0
             && (tel.sustained_jitter_bad_samples >= 2 || tel.sustained_p95_floor_drop_pct > 45.0)
@@ -291,20 +318,22 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         let grade = rank_to_grade(pts as u8);
 
         let mut mem_watch = false;
-        if (tel.balloon_or_ksm_detected && (tel.psi_mem_some_pct > 5.0 || tel.avg_steal_pct > 3.0))
-            || tel.psi_mem_some_pct > 10.0
+        if (tel.balloon_or_ksm_detected && (mem_psi > 5.0 || tel.avg_steal_pct > 3.0))
+            || mem_psi > 10.0
         {
             flags.push("Mem Oversell");
             mem_warn = true;
             warnings.push(format!(
-                "Memory oversell or active pressure detected (Mem PSI {:.1}%, balloon/KSM={})",
-                tel.psi_mem_some_pct, tel.balloon_or_ksm_detected
+                "Memory oversell or active pressure detected (Mem PSI {}, balloon/KSM={})",
+                fmt_opt_pct(tel.psi_mem_some_pct),
+                tel.balloon_or_ksm_detected
             ));
-        } else if tel.psi_mem_some_pct > 2.0 || dram_ns > 130.0 {
+        } else if mem_psi > 2.0 || dram_ns > 130.0 {
             mem_watch = true;
             watches.push(format!(
-                "Elevated memory latency or pressure (DRAM {:.1} ns, Mem PSI {:.1}%)",
-                dram_ns, tel.psi_mem_some_pct
+                "Elevated memory latency or pressure (DRAM {:.1} ns, Mem PSI {})",
+                dram_ns,
+                fmt_opt_pct(tel.psi_mem_some_pct)
             ));
         }
 
@@ -320,7 +349,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
             detail: format!("{copy_gbps:.1} GB/s · {dram_ns:.0}ns"),
         }
     } else {
-        if tel.balloon_or_ksm_detected && (tel.psi_mem_some_pct > 5.0 || tel.avg_steal_pct > 3.0) {
+        if tel.balloon_or_ksm_detected && (mem_psi > 5.0 || tel.avg_steal_pct > 3.0) {
             flags.push("Mem Oversell");
             mem_warn = true;
             warnings.push(
@@ -374,18 +403,20 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
 
         let max_p99 = ctx.disk_max_p99_ms.unwrap_or(0.0);
         let mut disk_watch = false;
-        if ctx.disk_psi_io_pct > 20.0 || max_p99 > 500.0 {
+        if disk_psi > 20.0 || max_p99 > 500.0 {
             flags.push("I/O Stalled");
             disk_warn = true;
             warnings.push(format!(
-                "Severe storage stall detected during disk I/O (PSI I/O {:.1}%, max P99 {:.1} ms)",
-                ctx.disk_psi_io_pct, max_p99
+                "Severe storage stall detected during disk I/O (PSI I/O {}, max P99 {:.1} ms)",
+                fmt_opt_pct(ctx.disk_psi_io_pct),
+                max_p99
             ));
-        } else if ctx.disk_psi_io_pct > 10.0 || max_p99 > 150.0 {
+        } else if disk_psi > 10.0 || max_p99 > 150.0 {
             disk_watch = true;
             watches.push(format!(
-                "Elevated storage tail latency or I/O pressure (PSI I/O {:.1}%, max P99 {:.1} ms)",
-                ctx.disk_psi_io_pct, max_p99
+                "Elevated storage tail latency or I/O pressure (PSI I/O {}, max P99 {:.1} ms)",
+                fmt_opt_pct(ctx.disk_psi_io_pct),
+                max_p99
             ));
         }
 
@@ -612,7 +643,7 @@ fn classify_archetype(ctx: &RatingContext<'_>, sc: &Scorecard, downgraded: bool)
         return "Network / Transit".to_string();
     }
     if cpu_r >= 4 && (disk_r == 0 || disk_r >= 4) && (mem_r == 0 || mem_r >= 4) {
-        return "All-Round Flagship".to_string();
+        return "All-Round".to_string();
     }
     if downgraded && cpu_r <= 2 {
         return "Budget / Contended".to_string();
@@ -644,7 +675,7 @@ fn build_advice(
         "Compute-Heavy" => "CPU-bound builds, encoding, batch compute, and API workers (watch storage/network bottlenecks)",
         "Memory-Optimized" => "In-memory caches (Redis/Valkey), JVM services, search indexes, and memory-heavy analytics",
         "Network / Transit" => "Edge load balancers, CDN origin/cache nodes, API ingress, and high-throughput content delivery",
-        "All-Round Flagship" => "Large Rust/C++ builds, heavy databases, low-latency quant/compute, and demanding production workloads",
+        "All-Round" => "Large Rust/C++ builds, heavy databases, low-latency quant/compute, and demanding production workloads",
         _ => match tier {
             Tier::LowEnd => "Static sites, uptime probes, cron jobs, cold backup, and low-concurrency scripts",
             Tier::MidRange => "Web apps (WordPress/Node/Go), small-to-medium databases, Docker microservices, staging",
@@ -686,7 +717,7 @@ mod tests {
             disk_4k_p99_ms: Some(1.2),
             disk_1m_bw_mbps: Some(900.0),
             disk_is_high_qd: true,
-            disk_psi_io_pct: 1.0,
+            disk_psi_io_pct: Some(1.0),
             disk_max_p99_ms: Some(15.0),
             disk_skipped: false,
             net_offline: true,
@@ -707,6 +738,7 @@ mod tests {
             steal_over_5_time_pct: 26.7,
             steal_over_5_secs: 4,
             cgroup_throttled_pct: 6.2,
+            psi_cpu_some_pct: Some(12.0),
             ..Default::default()
         };
         let v = evaluate(&base_ctx(&tel));
@@ -716,6 +748,27 @@ mod tests {
         assert!(v.downgraded);
         assert!(v.final_title.contains("Severe Oversell"));
         assert!(v.recommended_uses.contains("avoid latency-sensitive databases"));
+    }
+
+    #[test]
+    fn two_core_self_induced_cpu_psi_does_not_false_trigger_contention() {
+        let tel = StabilityTelemetry {
+            avg_steal_pct: 0.1,
+            p95_steal_pct: 0.5,
+            max_steal_pct: 0.5,
+            cgroup_throttled_pct: 0.0,
+            psi_cpu_some_pct: Some(26.6),
+            psi_mem_some_pct: Some(0.0),
+            sustained_p95_floor_drop_pct: 15.0,
+            sustained_jitter_bad_samples: 0,
+            ..Default::default()
+        };
+        let mut ctx = base_ctx(&tel);
+        ctx.is_shared_low_core = true;
+        ctx.cpu_cores = 2;
+        let v = evaluate(&ctx);
+        assert!(!v.downgraded, "clean 2-core self-induced CPU PSI must not trigger red Contention");
+        assert_eq!(v.scorecard.cpu.health, HealthStatus::Pass);
     }
 
     #[test]
@@ -743,7 +796,7 @@ mod tests {
         ctx.total_disk_gib = 2000.0;
         ctx.disk_4k_iops = Some(4_500.0);
         ctx.disk_1m_bw_mbps = Some(220.0);
-        ctx.disk_psi_io_pct = 12.0;
+        ctx.disk_psi_io_pct = Some(12.0);
         ctx.disk_max_p99_ms = Some(320.0);
         let v = evaluate(&ctx);
         assert_eq!(v.archetype, "Storage / Archival");
@@ -752,10 +805,10 @@ mod tests {
     }
 
     #[test]
-    fn two_core_single_blip_does_not_false_trigger_high_jitter() {
+    fn two_core_single_blip_with_high_psi_does_not_false_trigger_high_jitter() {
         let tel = StabilityTelemetry {
             avg_steal_pct: 0.4,
-            psi_cpu_some_pct: 3.0,
+            psi_cpu_some_pct: Some(18.0),
             sustained_p95_floor_drop_pct: 42.0,
             sustained_jitter_bad_samples: 1,
             ..Default::default()
@@ -790,7 +843,7 @@ mod tests {
         let mut ctx = base_ctx(&tel);
         ctx.scale = ScoreScale::NativeIndex;
         ctx.single_score = 645.0;
-        ctx.disk_psi_io_pct = 35.7;
+        ctx.disk_psi_io_pct = Some(35.7);
         ctx.disk_max_p99_ms = Some(10_804.5);
         let v = evaluate(&ctx);
         assert!(v.downgraded);
@@ -815,11 +868,11 @@ mod tests {
         ctx.disk_1m_bw_mbps = Some(2_200.0);
         let v = evaluate(&ctx);
         assert_eq!(v.tier, Tier::Flagship);
-        assert_eq!(v.archetype, "All-Round Flagship");
+        assert_eq!(v.archetype, "All-Round");
         assert_eq!(v.scorecard.cpu.grade, Grade::S);
         assert_eq!(v.scorecard.memory.grade, Grade::S);
         assert_eq!(v.scorecard.disk.grade, Grade::S);
         assert!(!v.downgraded);
-        assert!(v.final_title.contains("Stable Performance"));
+        assert!(v.final_title.contains("Flagship (All-Round)"));
     }
 }
