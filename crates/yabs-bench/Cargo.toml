@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 libc.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 yabs-core = { path = "../yabs-core" }
 yabs-sys = { path = "../yabs-sys" }

@@ -15,14 +15,17 @@ pub struct TelemetryPoint {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CpuBenchResult {
     pub engine: String,
+    /// Honest scale identifier: "Native Index" | "Geekbench 6" | "Geekbench 5"
+    pub score_label: String,
     pub threads_used: usize,
     pub single_core_ops_per_sec: f64,
     pub multi_core_ops_per_sec: f64,
-    pub calibrated_single_score: f64,
-    pub calibrated_multi_score: f64,
+    pub single_core_score: f64,
+    pub multi_core_score: f64,
     pub burst_score: f64,
     pub sustained_p50_score: f64,
-    pub sustained_p95_score: f64,
+    /// 95% stability floor (5th percentile of throughput: 95% of seconds stayed >= this value)
+    pub sustained_p95_floor_score: f64,
     pub burst_to_sustained_decay_pct: f64,
     pub duration_secs: u64,
     pub telemetry_samples: usize,
@@ -42,9 +45,11 @@ pub struct DiskBlockResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiskBenchResult {
     pub engine: String,
+    pub queue_depth: String,
     pub test_file_size_mb: u64,
     pub direct_io_requested: bool,
     pub direct_io_effective: bool,
+    pub psi_io_some_pct: f64,
     pub skipped_reason: Option<String>,
     pub blocks: Vec<DiskBlockResult>,
 }
@@ -57,6 +62,9 @@ pub struct NetworkNodeProbe {
     pub port: u16,
     pub reachable: bool,
     pub rtt_ms: Option<f64>,
+    pub send_mbps: Option<f64>,
+    pub recv_mbps: Option<f64>,
+    pub retransmits: Option<u64>,
     pub failover_used: bool,
     pub status: String,
 }
@@ -64,6 +72,8 @@ pub struct NetworkNodeProbe {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkBenchResult {
     pub offline_skipped: bool,
+    pub iperf3_used: bool,
+    pub note: Option<String>,
     pub nodes: Vec<NetworkNodeProbe>,
 }
 

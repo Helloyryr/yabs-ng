@@ -187,7 +187,7 @@ pub fn collect_cpu_info(cpuset_override: Option<&str>) -> CpuInfo {
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| vec![0]);
 
-    let mitigations_hash = compute_mitigations_hash(Path::new("/sys/devices/system/cpu/vulnerabilities"));
+    let (mitigations_summary, mitigations_hash) = compute_mitigations_info(Path::new("/sys/devices/system/cpu/vulnerabilities"));
 
     CpuInfo {
         model_name: parsed.model_name,
@@ -200,13 +200,44 @@ pub fn collect_cpu_info(cpuset_override: Option<&str>) -> CpuInfo {
         avx2_supported: parsed.avx2,
         avx512_supported: parsed.avx512,
         numa_nodes,
+        mitigations_summary,
         mitigations_hash,
     }
 }
 
-fn compute_mitigations_hash(dir: &Path) -> String {
-    let Ok(entries) = fs::read_dir(dir) else {
+pub fn summarize_mitigations(records: &[(String, String)]) -> String {
+    if records.is_empty() {
         return "unavailable".to_string();
+    }
+    let mut mitigated = 0usize;
+    let mut not_affected = 0usize;
+    let mut vulnerable: Vec<&str> = Vec::new();
+    for (name, val) in records {
+        let lower = val.to_ascii_lowercase();
+        if lower.starts_with("not affected") {
+            not_affected += 1;
+        } else if lower.starts_with("vulnerable") {
+            vulnerable.push(name.as_str());
+        } else {
+            mitigated += 1;
+        }
+    }
+    if vulnerable.is_empty() {
+        format!("{mitigated} mitigated, 0 vuln ({not_affected} n/a)")
+    } else {
+        let preview: Vec<&str> = vulnerable.iter().copied().take(3).collect();
+        let suffix = if vulnerable.len() > 3 { ", ..." } else { "" };
+        format!(
+            "{mitigated} mitigated, {} vuln [{}{suffix}]",
+            vulnerable.len(),
+            preview.join(", ")
+        )
+    }
+}
+
+fn compute_mitigations_info(dir: &Path) -> (String, String) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return ("unavailable".to_string(), "unavailable".to_string());
     };
     let mut records: Vec<(String, String)> = Vec::new();
     for entry in entries.flatten() {
@@ -216,9 +247,10 @@ fn compute_mitigations_hash(dir: &Path) -> String {
         }
     }
     if records.is_empty() {
-        return "unavailable".to_string();
+        return ("unavailable".to_string(), "unavailable".to_string());
     }
     records.sort_by(|a, b| a.0.cmp(&b.0));
+    let summary = summarize_mitigations(&records);
     let mut joined = String::new();
     for (k, v) in records {
         joined.push_str(&k);
@@ -227,7 +259,7 @@ fn compute_mitigations_hash(dir: &Path) -> String {
         joined.push('\n');
     }
     let full = sha256_bytes(joined.as_bytes());
-    format!("sha256:{}", &full[..12])
+    (summary, format!("sha256:{}", &full[..12]))
 }
 
 #[cfg(test)]

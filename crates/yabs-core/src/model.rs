@@ -20,6 +20,8 @@ pub struct CpuInfo {
     pub avx2_supported: bool,
     pub avx512_supported: bool,
     pub numa_nodes: Vec<u32>,
+    #[serde(default)]
+    pub mitigations_summary: String,
     pub mitigations_hash: String,
 }
 

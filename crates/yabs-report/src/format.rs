@@ -36,6 +36,14 @@ pub fn format_bw_mbps(mbps: f64) -> String {
     }
 }
 
+pub fn format_net_mbps(mbps: Option<f64>) -> String {
+    match mbps {
+        Some(v) if v >= 1_000.0 => format!("{:.2} Gbps", v / 1_000.0),
+        Some(v) => format!("{:.0} Mbps", v),
+        None => "--".to_string(),
+    }
+}
+
 pub fn short_hash(hash: &str) -> String {
     if hash.len() > 16 {
         format!("{}...{}", &hash[..8], &hash[hash.len() - 4..])
@@ -44,17 +52,12 @@ pub fn short_hash(hash: &str) -> String {
     }
 }
 
-/// 将 1Hz %steal 序列映射为终端 Unicode Sparkline 波形（上限按 max(20%, 峰值) 缩放）
 pub fn render_sparkline(values: &[f32]) -> String {
     const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     if values.is_empty() {
         return "(no samples)".to_string();
     }
-    let peak = values
-        .iter()
-        .copied()
-        .fold(20.0f32, f32::max)
-        .max(1.0);
+    let peak = values.iter().copied().fold(20.0f32, f32::max).max(1.0);
     values
         .iter()
         .map(|&v| {
@@ -89,6 +92,8 @@ mod tests {
         assert_eq!(format_bytes(4 * 1024 * 1024 * 1024), "4.00 GiB");
         assert_eq!(format_iops(36_400.0), "36.4k");
         assert_eq!(format_bw_mbps(1940.0), "1.94 GB/s");
+        assert_eq!(format_net_mbps(Some(1450.0)), "1.45 Gbps");
+        assert_eq!(format_net_mbps(Some(812.3)), "812 Mbps");
         assert_eq!(render_sparkline(&[0.0, 10.0, 20.0]), "▁▅█");
         assert_eq!(escape_html("<script>&\"'"), "&lt;script&gt;&amp;&quot;&#39;");
     }

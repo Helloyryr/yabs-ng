@@ -1,11 +1,19 @@
-use crate::format::{format_bw_mbps, format_bytes, format_iops, render_sparkline, short_hash};
+use crate::format::{
+    format_bw_mbps, format_bytes, format_iops, format_net_mbps, render_sparkline, short_hash,
+};
 use std::fmt::Write;
 use yabs_core::bench_model::FullRunReport;
 use yabs_core::envelope::IsolationMode;
 
 const MAX_LINE_WIDTH: usize = 78;
 
-/// 将超长文本按词边界折行，首行带 prefix，续行自动按 indent 缩进对齐，严格不超 78 列
+fn write_banner_line(out: &mut String, content: &str) {
+    let inner_width = MAX_LINE_WIDTH - 2; // subtract left '│' and right '│'
+    let content_chars = content.chars().count();
+    let pad = inner_width.saturating_sub(content_chars);
+    let _ = writeln!(out, "│{content}{}│", " ".repeat(pad));
+}
+
 fn write_wrapped(out: &mut String, prefix: &str, indent: &str, text: &str) {
     let first_avail = MAX_LINE_WIDTH.saturating_sub(prefix.chars().count()).max(20);
     let cont_avail = MAX_LINE_WIDTH.saturating_sub(indent.chars().count()).max(20);
@@ -37,7 +45,6 @@ fn write_wrapped(out: &mut String, prefix: &str, indent: &str, text: &str) {
     let _ = writeln!(out, "{pfx}{current}");
 }
 
-/// Swiss-Watch 工业级终端渲染器（纯英文 + 78 列硬宽度约束，适配所有 SSH 终端）
 pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> String {
     let mut out = String::with_capacity(4096);
     let env = &report.envelope;
@@ -47,23 +54,30 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
 
     let mode_str = if report.network.offline_skipped {
         "Offline-First (Zero-Upload)"
+    } else if report.network.iperf3_used {
+        "Net-iperf3 (Zero-Upload)"
     } else {
-        "Regional-Probe (Zero-Upload)"
+        "Net-RTT (Zero-Upload)"
     };
     let privacy_str = if env.redacted { "Redacted" } else { "Unredacted" };
 
-    let _ = writeln!(out, "╭────────────────────────────────────────────────────────────────────────────╮");
-    let _ = writeln!(
-        out,
-        "│  YABS-NG v{:<8} · Deterministic Linux Performance Instrument            │",
-        env.tool_version
+    let border = "─".repeat(MAX_LINE_WIDTH - 2);
+    let _ = writeln!(out, "╭{border}╮");
+    write_banner_line(
+        &mut out,
+        &format!(
+            "  YABS-NG v{:<7} · Deterministic Linux Performance Instrument",
+            env.tool_version
+        ),
     );
-    let _ = writeln!(
-        out,
-        "│  Mode: {:<28} │ Privacy: {:<10} │ Seed: {:#010x} │",
-        mode_str, privacy_str, env.prng_seed
+    write_banner_line(
+        &mut out,
+        &format!(
+            "  Mode: {:<27} │ Privacy: {:<10} │ Seed: {:#010x}",
+            mode_str, privacy_str, env.prng_seed
+        ),
     );
-    let _ = writeln!(out, "╰────────────────────────────────────────────────────────────────────────────╯");
+    let _ = writeln!(out, "╰{border}╯");
     let _ = writeln!(out);
 
     // 1. MEASUREMENT ENVELOPE
@@ -96,6 +110,11 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
         format!(" [{}]", sys.virt.oversell_signals.join(", "))
     };
     let ip_display = sys.host.primary_ip.as_deref().unwrap_or("offline/none");
+    let mit_display = if sys.cpu.mitigations_summary.is_empty() {
+        env.cpu_mitigations_hash.as_str()
+    } else {
+        sys.cpu.mitigations_summary.as_str()
+    };
 
     let _ = writeln!(out, "▸ MEASUREMENT ENVELOPE (Reproducibility Proof)");
     write_wrapped(
@@ -132,10 +151,13 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
         &mut out,
         "  Governor/NUMA : ",
         "                  ",
-        &format!(
-            "{} │ NUMA {:?} │ Mitigations: {}",
-            env.scaling_governor, env.numa_nodes, env.cpu_mitigations_hash
-        ),
+        &format!("{} │ NUMA {:?}", env.scaling_governor, env.numa_nodes),
+    );
+    write_wrapped(
+        &mut out,
+        "  Mitigations   : ",
+        "                  ",
+        mit_display,
     );
     write_wrapped(
         &mut out,
@@ -181,11 +203,11 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
     );
     write_wrapped(
         &mut out,
-        "  Calibrated    : ",
+        "  Score         : ",
         "                  ",
         &format!(
-            "Single-Core {:.1} pts (GB6-eq) │ Multi-Core {:.1} pts ({}T)",
-            cpu.calibrated_single_score, cpu.calibrated_multi_score, cpu.threads_used
+            "Single-Core {:.1} │ Multi-Core {:.1} ({}T) [{}]",
+            cpu.single_core_score, cpu.multi_core_score, cpu.threads_used, cpu.score_label
         ),
     );
     let decay_label = if cpu.burst_to_sustained_decay_pct < 0.05 {
@@ -198,8 +220,8 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
         "  Burst vs Sust : ",
         "                  ",
         &format!(
-            "{:.1} pts -> P50 {:.1} / P95 {:.1} ({})",
-            cpu.burst_score, cpu.sustained_p50_score, cpu.sustained_p95_score, decay_label
+            "{:.1} -> P50 {:.1} │ P95-Floor {:.1} ({})",
+            cpu.burst_score, cpu.sustained_p50_score, cpu.sustained_p95_floor_score, decay_label
         ),
     );
     write_wrapped(
@@ -222,7 +244,7 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
     );
     let _ = writeln!(out);
 
-    // VERDICT PANEL (76 cols wide, wrapped cleanly inside)
+    // VERDICT PANEL
     let _ = writeln!(out, "  ┌──────────────────────────────────────────────────────────────────────────");
     write_wrapped(&mut out, "  │ VERDICT : ", "  │           ", &report.verdict.final_title);
     write_wrapped(&mut out, "  │ Tier    : ", "  │           ", &report.verdict.tier_name);
@@ -230,7 +252,7 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
         let pfx = format!("  │ Alert {}: ", i + 1);
         write_wrapped(&mut out, &pfx, "  │           ", w);
     }
-    write_wrapped(&mut out, "  │ Fit For : ", "  │           ", &report.verdict.recommended_uses);
+    write_wrapped(&mut out, "  │ Advice  : ", "  │           ", &report.verdict.recommended_uses);
     let _ = writeln!(out, "  └──────────────────────────────────────────────────────────────────────────");
     let _ = writeln!(out);
 
@@ -240,10 +262,18 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
     } else {
         "Buffered fallback"
     };
-    let _ = writeln!(
-        out,
-        "▸ DISK I/O ({}, {} MiB, {})",
-        report.disk.engine, report.disk.test_file_size_mb, direct_label
+    write_wrapped(
+        &mut out,
+        "▸ DISK I/O: ",
+        "            ",
+        &format!(
+            "{} │ {} │ {} MiB │ {} │ PSI I/O {:.1}%",
+            report.disk.engine,
+            report.disk.queue_depth,
+            report.disk.test_file_size_mb,
+            direct_label,
+            report.disk.psi_io_some_pct
+        ),
     );
     if let Some(reason) = &report.disk.skipped_reason {
         let _ = writeln!(out, "  Skipped: {}", reason);
@@ -275,10 +305,39 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
     if report.network.offline_skipped {
         let _ = writeln!(
             out,
-            "▸ NETWORK FAILOVER PROBE (Skipped in offline mode; pass --net to enable)"
+            "▸ NETWORK (Skipped in offline mode; pass --net to enable failover + iperf3)"
         );
+    } else if report.network.iperf3_used {
+        let _ = writeln!(out, "▸ NETWORK THROUGHPUT (Failover Probe + iperf3 -P 8 IPv4)");
+        let _ = writeln!(
+            out,
+            "  {:<7} │ {:<9} │ {:>10} │ {:>10} │ {:>5} │ {:>8} │ {}",
+            "Region", "Provider", "Send", "Recv", "Retr", "RTT", "Status"
+        );
+        let _ = writeln!(
+            out,
+            "  ────────┼───────────┼────────────┼────────────┼───────┼──────────┼─────────"
+        );
+        for n in &report.network.nodes {
+            let rtt = n.rtt_ms.map(|v| format!("{v:.1} ms")).unwrap_or_else(|| "--".to_string());
+            let retr = n.retransmits.map(|v| v.to_string()).unwrap_or_else(|| "--".to_string());
+            let _ = writeln!(
+                out,
+                "  {:<7} │ {:<9} │ {:>10} │ {:>10} │ {:>5} │ {:>8} │ {}",
+                n.region,
+                n.provider,
+                format_net_mbps(n.send_mbps),
+                format_net_mbps(n.recv_mbps),
+                retr,
+                rtt,
+                n.status
+            );
+        }
     } else {
         let _ = writeln!(out, "▸ NETWORK FAILOVER PROBE (Concurrent TCP Health + Regional Failover)");
+        if let Some(note) = &report.network.note {
+            write_wrapped(&mut out, "  Note: ", "        ", note);
+        }
         let _ = writeln!(
             out,
             "  {:<8} │ {:<10} │ {:<30} │ {:>8} │ {}",
@@ -289,10 +348,7 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
             "  ─────────┼────────────┼────────────────────────────────┼──────────┼──────────"
         );
         for n in &report.network.nodes {
-            let rtt = n
-                .rtt_ms
-                .map(|v| format!("{v:.1} ms"))
-                .unwrap_or_else(|| "--".to_string());
+            let rtt = n.rtt_ms.map(|v| format!("{v:.1} ms")).unwrap_or_else(|| "--".to_string());
             let _ = writeln!(
                 out,
                 "  {:<8} │ {:<10} │ {:<30} │ {:>8} │ {}",
@@ -316,6 +372,19 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn banner_lines_are_exact_78_columns() {
+        let mut s = String::new();
+        let border = "─".repeat(MAX_LINE_WIDTH - 2);
+        let _ = writeln!(s, "╭{border}╮");
+        write_banner_line(&mut s, "  YABS-NG v0.2.0   · Deterministic Linux Performance Instrument");
+        write_banner_line(&mut s, "  Mode: Net-iperf3 (Zero-Upload)    │ Privacy: Redacted   │ Seed: 0x59414253");
+        let _ = writeln!(s, "╰{border}╯");
+        for line in s.lines() {
+            assert_eq!(line.chars().count(), MAX_LINE_WIDTH, "bad width: {line}");
+        }
+    }
 
     #[test]
     fn wrapped_lines_stay_within_78_cols() {

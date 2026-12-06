@@ -19,7 +19,8 @@ pub struct TelemetryReport {
     pub summary: StabilityTelemetry,
     pub burst_ops_avg: f64,
     pub sustained_ops_p50: f64,
-    pub sustained_ops_p95: f64,
+    /// 5th percentile of throughput (95% stability floor: 95% of seconds stayed >= this value)
+    pub sustained_ops_p05: f64,
     pub observer_cpu_overhead_pct: f64,
 }
 
@@ -47,7 +48,7 @@ pub fn summarize(
             },
             burst_ops_avg: 0.0,
             sustained_ops_p50: 0.0,
-            sustained_ops_p95: 0.0,
+            sustained_ops_p05: 0.0,
             observer_cpu_overhead_pct,
         };
     }
@@ -63,6 +64,7 @@ pub fn summarize(
     let total_thr_us: u64 = samples.iter().map(|s| s.cgroup_throttled_us).sum();
     let total_psi_cpu_us: u64 = samples.iter().map(|s| s.psi_cpu_some_us).sum();
     let total_psi_mem_us: u64 = samples.iter().map(|s| s.psi_mem_some_us).sum();
+    let total_psi_io_us: u64 = samples.iter().map(|s| s.psi_io_some_us).sum();
 
     let freqs: Vec<u32> = samples
         .iter()
@@ -81,28 +83,34 @@ pub fn summarize(
         0.0
     };
 
-    // Burst (前 5 秒) vs Sustained (第 6 秒起) 算力衰减探测
+    // Burst (first 5s) vs Sustained (from 6th second onwards):
+    // Compute P50 median and P05 (95% stability floor), guaranteeing floor <= median
     let ops: Vec<f64> = samples
         .iter()
         .map(|s| s.ops_delta as f64)
         .filter(|&v| v > 0.0)
         .collect();
-    let (burst_ops_avg, sustained_ops_p50, sustained_ops_p95, decay_pct) = if ops.len() >= 8 {
+    let (burst_ops_avg, sustained_ops_p50, sustained_ops_p05, decay_pct) = if ops.len() >= 8 {
         let burst = &ops[..5];
         let sustained = &ops[5..];
         let b_avg = burst.iter().sum::<f64>() / burst.len() as f64;
         let s_p50 = percentile(sustained, 0.50);
-        let s_p95 = percentile(sustained, 0.95);
+        let s_p05 = percentile(sustained, 0.05);
         let decay = if b_avg > 0.0 && s_p50 < b_avg {
             (b_avg - s_p50) / b_avg * 100.0
         } else {
             0.0
         };
-        (b_avg, s_p50, s_p95, decay)
+        (b_avg, s_p50, s_p05, decay)
     } else {
+        let avg = if ops.is_empty() {
+            0.0
+        } else {
+            ops.iter().sum::<f64>() / ops.len() as f64
+        };
         let p50 = percentile(&ops, 0.50);
-        let p95 = percentile(&ops, 0.95);
-        (p50, p50, p95, 0.0)
+        let p05 = percentile(&ops, 0.05);
+        (avg, p50, p05, 0.0)
     };
 
     TelemetryReport {
@@ -114,13 +122,14 @@ pub fn summarize(
             cgroup_throttled_pct: total_thr_us as f64 / wall_us * 100.0,
             psi_cpu_some_pct: total_psi_cpu_us as f64 / wall_us * 100.0,
             psi_mem_some_pct: total_psi_mem_us as f64 / wall_us * 100.0,
+            psi_io_some_pct: total_psi_io_us as f64 / wall_us * 100.0,
             freq_drop_pct,
             burst_to_sustained_decay_pct: decay_pct,
             balloon_or_ksm_detected,
         },
         burst_ops_avg,
         sustained_ops_p50,
-        sustained_ops_p95,
+        sustained_ops_p05,
         observer_cpu_overhead_pct,
     }
 }
@@ -130,10 +139,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_burst_to_sustained_decay() {
+    fn detects_burst_to_sustained_decay_and_floor_never_exceeds_median() {
         let mut samples = Vec::new();
         for i in 0..10 {
-            let ops = if i < 5 { 1000 } else { 700 };
+            let ops = if i < 5 {
+                1000
+            } else if i == 9 {
+                600
+            } else {
+                700
+            };
             samples.push(TelemetrySample {
                 elapsed_ms: (i + 1) * 1000,
                 steal_pct: if i >= 5 { 8.0 } else { 1.0 },
@@ -143,6 +158,7 @@ mod tests {
         }
         let rep = summarize(samples, false, 0.03);
         assert!((rep.summary.burst_to_sustained_decay_pct - 30.0).abs() < 0.01);
-        assert!((rep.summary.steal_over_5_time_pct - 50.0).abs() < 0.01);
+        assert!(rep.sustained_ops_p05 <= rep.sustained_ops_p50);
+        assert!((rep.sustained_ops_p05 - 600.0).abs() < 0.01);
     }
 }

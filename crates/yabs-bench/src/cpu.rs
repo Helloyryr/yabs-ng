@@ -12,8 +12,8 @@ use yabs_core::model::{PreflightPlan, SystemFingerprint};
 use yabs_telemetry::sampler::{start_isolated_sampler, SamplerConfig};
 use yabs_telemetry::stats::TelemetryReport;
 
-/// v0.1 离线混合算力基准参考标定系数（10.0 ops/s ~= 1.0 GB6-eq，后续将用主流宿主实测回归精调）
-pub const OPS_PER_GB6_POINT: f64 = 21.0;
+/// Native Index v2 scale divisor (honestly reported as "Native Index", never "GB6-eq")
+pub const NATIVE_OPS_PER_INDEX_PT: f64 = 16.0;
 
 pub struct CpuBenchConfig {
     pub seed: u64,
@@ -23,40 +23,40 @@ pub struct CpuBenchConfig {
 
 struct Scratchpad {
     crypto_block: [u8; 4096],
-    l2_table: Vec<u64>,
-    fp_a: [f64; 256],
-    fp_b: [f64; 256],
+    /// 1 MiB table in full mode overflows legacy 256 KiB L2 caches into L3; 128 KiB in lite mode
+    cache_table: Vec<u64>,
+    fp_a: [f64; 512],
+    fp_b: [f64; 512],
 }
 
 impl Scratchpad {
     fn new(seed: u64, thread_id: u64, lite_mode: bool) -> Self {
-        let mut rng = ChaCha8Rng::new(seed, 0xC0DE_0000 ^ thread_id);
+        let mut rng = ChaCha8Rng::new(seed, 0xC0DE_0002 ^ thread_id);
         let mut crypto_block = [0u8; 4096];
         rng.fill_bytes(&mut crypto_block);
 
-        // 标准模式 256 KiB (32768 x u64) 覆盖 L2 缓存；低内存轻量模式缩至 64 KiB
-        let table_len = if lite_mode { 8_192 } else { 32_768 };
-        let mut l2_table = Vec::with_capacity(table_len);
+        let table_len = if lite_mode { 16_384 } else { 131_072 };
+        let mut cache_table = Vec::with_capacity(table_len);
         for _ in 0..table_len {
-            l2_table.push(rng.next_u64());
+            cache_table.push(rng.next_u64());
         }
 
-        let mut fp_a = [0.0f64; 256];
-        let mut fp_b = [0.0f64; 256];
-        for i in 0..256 {
+        let mut fp_a = [0.0f64; 512];
+        let mut fp_b = [0.0f64; 512];
+        for i in 0..512 {
             fp_a[i] = ((rng.next_u64() & 0xffff) as f64) * 1e-4 + 0.5;
             fp_b[i] = ((rng.next_u64() & 0xffff) as f64) * 1e-4 + 0.25;
         }
 
         Self {
             crypto_block,
-            l2_table,
+            cache_table,
             fp_a,
             fp_b,
         }
     }
 
-    /// 执行一次确定性混合算力单元：SHA-256 加密 + L2 指针追逐整数运算 + FP64 累加
+    /// 混合算力单元 v2：SHA-256 + 1 MiB 跨 L2/L3 随机游走 + 8 路独立可向量化 FP64（真实反映现代 SIMD/缓存差距）
     #[inline(never)]
     fn run_one_op(&mut self, state: &mut u64) {
         // 1) Crypto: SHA-256 over 4 KiB
@@ -64,27 +64,31 @@ impl Scratchpad {
         let digest = Sha256::digest(&self.crypto_block);
         let h = u64::from_le_bytes(digest[0..8].try_into().unwrap());
 
-        // 2) Integer + L2 cache latency walk
-        let mask = self.l2_table.len() - 1;
+        // 2) Integer + L2/L3 cache pointer walk
+        let mask = self.cache_table.len() - 1;
         let mut idx = (h as usize) & mask;
         let mut acc = h;
         for _ in 0..1024 {
-            let v = self.l2_table[idx];
+            let v = self.cache_table[idx];
             acc = acc.rotate_left(7) ^ v.wrapping_mul(0x9e37_79b9_7f4a_7c15);
             idx = (acc as usize) & mask;
         }
 
-        // 3) FP64 FMA-friendly dot-product
-        let mut fp_acc = (acc & 0xff) as f64 * 1e-3;
-        for i in 0..256 {
-            fp_acc = self.fp_a[i].mul_add(self.fp_b[i], fp_acc);
+        // 3) 8-lane independent FP64 multiply-add (auto-vectorizes to AVX2/AVX-512/NEON)
+        let seed_f = (acc & 0xff) as f64 * 1e-4;
+        let mut lanes = [seed_f; 8];
+        for chunk in 0..64 {
+            let base = chunk * 8;
+            for k in 0..8 {
+                lanes[k] = self.fp_a[base + k].mul_add(self.fp_b[base + k], lanes[k]);
+            }
         }
+        let fp_sum = (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]) + (lanes[4] + lanes[5]) + (lanes[6] + lanes[7]);
 
-        *state = black_box(acc ^ fp_acc.to_bits());
+        *state = black_box(acc ^ fp_sum.to_bits());
     }
 }
 
-/// 运行离线确定性 CPU 基准测试（单核 + 隔离遥测护航的多核持续压测）
 pub fn run_cpu_benchmark(
     cfg: &CpuBenchConfig,
     fp: &SystemFingerprint,
@@ -93,7 +97,6 @@ pub fn run_cpu_benchmark(
 ) -> (CpuBenchResult, TelemetryReport) {
     let lite_mode = plan.cpu_engine == "native_lite";
 
-    // 根据隔离级别分配控制面核与工作负载核：StrictPinned 下绝不让工作线程侵占 harness_cpu
     let (harness_cpu, workload_cpus, multi_threads) = match isolation {
         IsolationMode::StrictPinned {
             harness_cpu,
@@ -120,7 +123,7 @@ pub fn run_cpu_benchmark(
         }
     };
 
-    // Phase 1: 单核基准测试（绑定至 workload_cpus[0]，与控制核错开）
+    // Phase 1: Single-core window
     let single_pin = workload_cpus.first().copied();
     let single_ops_per_sec = run_single_core_window(
         cfg.seed,
@@ -129,7 +132,7 @@ pub fn run_cpu_benchmark(
         Duration::from_secs(cfg.single_core_secs.max(1)),
     );
 
-    // Phase 2: 多核持续压测 + 1Hz 物理隔离遥测
+    // Phase 2: Multi-core sustained window + isolated 1Hz telemetry
     let multi_secs = cfg.multi_core_secs.max(2);
     let stop_flag = Arc::new(AtomicBool::new(false));
     let ops_counter = Arc::new(AtomicU64::new(0));
@@ -145,7 +148,6 @@ pub fn run_cpu_benchmark(
         Arc::clone(&ops_counter),
     );
 
-    // 启动多核工作线程并等待到达测试窗口
     let start = Instant::now();
     let mut workers = Vec::with_capacity(multi_threads);
     for tid in 0..multi_threads {
@@ -196,22 +198,17 @@ pub fn run_cpu_benchmark(
     let total_multi_ops = ops_counter.load(Ordering::Relaxed);
     let multi_ops_per_sec = total_multi_ops as f64 / elapsed_s;
 
-    let calibrated_single = round1(single_ops_per_sec / OPS_PER_GB6_POINT);
-    let calibrated_multi = round1(multi_ops_per_sec / OPS_PER_GB6_POINT);
-    let burst_score = round1(tel_report.burst_ops_avg / OPS_PER_GB6_POINT);
-    let sustained_p50 = round1(tel_report.sustained_ops_p50 / OPS_PER_GB6_POINT);
-    let sustained_p95 = round1(tel_report.sustained_ops_p95 / OPS_PER_GB6_POINT);
-
     let result = CpuBenchResult {
-        engine: format!("{} (seeded-chacha8-sha256-l2-fp64)", plan.cpu_engine),
+        engine: format!("{} (chacha8-sha256-l3-simd8)", plan.cpu_engine),
+        score_label: "Native Index".to_string(),
         threads_used: multi_threads,
         single_core_ops_per_sec: round1(single_ops_per_sec),
         multi_core_ops_per_sec: round1(multi_ops_per_sec),
-        calibrated_single_score: calibrated_single,
-        calibrated_multi_score: calibrated_multi,
-        burst_score,
-        sustained_p50_score: sustained_p50,
-        sustained_p95_score: sustained_p95,
+        single_core_score: round1(single_ops_per_sec / NATIVE_OPS_PER_INDEX_PT),
+        multi_core_score: round1(multi_ops_per_sec / NATIVE_OPS_PER_INDEX_PT),
+        burst_score: round1(tel_report.burst_ops_avg / NATIVE_OPS_PER_INDEX_PT),
+        sustained_p50_score: round1(tel_report.sustained_ops_p50 / NATIVE_OPS_PER_INDEX_PT),
+        sustained_p95_floor_score: round1(tel_report.sustained_ops_p05 / NATIVE_OPS_PER_INDEX_PT),
         burst_to_sustained_decay_pct: round1(tel_report.summary.burst_to_sustained_decay_pct),
         duration_secs: cfg.single_core_secs.max(1) + multi_secs,
         telemetry_samples: tel_report.samples.len(),
@@ -235,7 +232,6 @@ fn run_single_core_window(
             let mut pad = Scratchpad::new(seed, 0, lite_mode);
             let mut state = seed;
 
-            // 短暂预热（300ms）消除冷指令缓存与分支预测冷启动偏差
             let warmup_end = Instant::now() + Duration::from_millis(300);
             while Instant::now() < warmup_end {
                 pad.run_one_op(&mut state);

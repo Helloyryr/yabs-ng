@@ -74,11 +74,11 @@
   <section class="grid-4">
     <div class="card">
       <div class="kpi-val">{{SC_SCORE}}</div>
-      <div class="kpi-label">Calibrated Single-Core (GB6-eq)</div>
+      <div class="kpi-label">Single-Core ({{SCORE_LABEL}})</div>
     </div>
     <div class="card">
       <div class="kpi-val">{{MC_SCORE}}</div>
-      <div class="kpi-label">Calibrated Multi-Core ({{CPU_THREADS}}T)</div>
+      <div class="kpi-label">Multi-Core ({{CPU_THREADS}}T · {{SCORE_LABEL}})</div>
     </div>
     <div class="card">
       <div class="kpi-val">{{STEAL_SUMMARY}}</div>

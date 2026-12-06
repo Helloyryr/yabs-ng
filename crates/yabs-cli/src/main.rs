@@ -7,13 +7,13 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::Duration;
-use yabs_bench::cpu::{run_cpu_benchmark, CpuBenchConfig, OPS_PER_GB6_POINT};
+use yabs_bench::cpu::{run_cpu_benchmark, CpuBenchConfig, NATIVE_OPS_PER_INDEX_PT};
 use yabs_bench::disk::{run_disk_benchmark, DiskBenchConfig};
-use yabs_bench::net::run_network_probes;
+use yabs_bench::net::{run_network_benchmark, NetBenchConfig};
 use yabs_core::bench_model::{DiskBenchResult, FullRunReport, TelemetryPoint};
 use yabs_core::envelope::{diff_envelopes, IsolationMode, MeasurementEnvelope};
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
-use yabs_core::rating::{evaluate, ScoreScale, StabilityTelemetry};
+use yabs_core::rating::{evaluate, RatingContext, ScoreScale, StabilityTelemetry};
 use yabs_privacy::redact::{redact_full_report, redact_system_fingerprint};
 use yabs_report::html_svg::render_html;
 use yabs_report::terminal::render_terminal;
@@ -34,9 +34,15 @@ struct Cli {
 enum Commands {
     /// Run deterministic offline-first benchmark suite (CPU + Telemetry + Disk + optional Net)
     Run {
-        /// Enable regional TCP failover probes (default is strict offline mode)
+        /// Enable network tests (failover probe + iperf3 throughput if installed)
         #[arg(long, default_value_t = false)]
         net: bool,
+        /// Reduce network locations to 3 primary regions (EU-West, US-East, AP-SG)
+        #[arg(short = 'r', long, default_value_t = false)]
+        reduce_net: bool,
+        /// Only run TCP RTT failover probes (skip iperf3 bandwidth transfers)
+        #[arg(long, default_value_t = false)]
+        rtt_only: bool,
         /// Disable privacy redaction (redaction is ON by default)
         #[arg(long, default_value_t = false)]
         no_redact: bool,
@@ -49,6 +55,9 @@ enum Commands {
         /// Override disk test file size in MiB (default determined by preflight guard)
         #[arg(long)]
         disk_mb: Option<u64>,
+        /// Force built-in O_DIRECT QD=1 disk engine even if fio is installed
+        #[arg(long, default_value_t = false)]
+        force_native_disk: bool,
         /// Skip disk benchmark
         #[arg(long, default_value_t = false)]
         skip_disk: bool,
@@ -125,10 +134,13 @@ fn main() -> ExitCode {
     match cli.command {
         Commands::Run {
             net,
+            reduce_net,
+            rtt_only,
             no_redact,
             seed,
             cpu_secs,
             disk_mb,
+            force_native_disk,
             skip_disk,
             json_out,
             html_out,
@@ -181,25 +193,22 @@ fn main() -> ExitCode {
                 .map(|s| TelemetryPoint {
                     elapsed_ms: s.elapsed_ms,
                     steal_pct: (s.steal_pct * 10.0).round() / 10.0,
-                    ops_score: ((s.ops_delta as f64 / OPS_PER_GB6_POINT) * 10.0).round() / 10.0,
+                    ops_score: ((s.ops_delta as f64 / NATIVE_OPS_PER_INDEX_PT) * 10.0).round()
+                        / 10.0,
                     avg_freq_mhz: s.avg_freq_mhz,
                     cgroup_throttled_ms: (s.cgroup_throttled_us as f64 / 1000.0 * 100.0).round()
                         / 100.0,
                 })
                 .collect();
 
-            let verdict = evaluate(
-                ScoreScale::Geekbench6Eq,
-                cpu_res.calibrated_single_score,
-                &tel_report.summary,
-            );
-
             let disk_res = if skip_disk || preflight.skip_disk {
                 DiskBenchResult {
                     engine: "native-direct-rw".to_string(),
+                    queue_depth: "skipped".to_string(),
                     test_file_size_mb: 0,
                     direct_io_requested: true,
                     direct_io_effective: false,
+                    psi_io_some_pct: 0.0,
                     skipped_reason: Some(if skip_disk {
                         "skipped by --skip-disk".to_string()
                     } else {
@@ -210,20 +219,44 @@ fn main() -> ExitCode {
             } else {
                 let size_mb = disk_mb.unwrap_or(preflight.disk_test_size_mb);
                 progress(&format!(
-                    "[3/4] Running O_DIRECT incompressible disk I/O ({size_mb} MiB: 4K / 64K / 1M)..."
+                    "[3/4] Running incompressible direct disk I/O ({size_mb} MiB: 4K / 64K / 512K / 1M)..."
                 ));
                 run_disk_benchmark(&DiskBenchConfig {
                     workdir: cwd.clone(),
                     seed,
                     file_size_mb: size_mb,
-                    secs_per_block_size: 2,
+                    iodepth: preflight.disk_iodepth,
+                    secs_per_block_size: 4,
+                    force_native: force_native_disk,
                 })
             };
 
+            let disk_4k = disk_res.blocks.first();
+            let verdict = evaluate(&RatingContext {
+                scale: ScoreScale::NativeIndex,
+                single_score: cpu_res.single_core_score,
+                telemetry: &tel_report.summary,
+                has_avx2: fp.cpu.avx2_supported,
+                disk_4k_iops: disk_4k.map(|b| b.read_iops + b.write_iops),
+                disk_4k_p99_ms: disk_4k.map(|b| b.latency_p99_ms),
+                disk_is_fio_qd64: disk_res.engine.starts_with("fio"),
+            });
+
             if !offline {
-                progress("[4/4] Running concurrent regional TCP failover probes...");
+                let msg = if rtt_only {
+                    "[4/4] Running concurrent regional TCP RTT failover probes..."
+                } else {
+                    "[4/4] Running regional failover probes + iperf3 throughput tests..."
+                };
+                progress(msg);
             }
-            let net_res = run_network_probes(offline, 800);
+            let net_res = run_network_benchmark(&NetBenchConfig {
+                offline,
+                reduced: reduce_net,
+                rtt_only,
+                probe_timeout_ms: 800,
+                iperf_secs: 5,
+            });
 
             let mut report = FullRunReport {
                 envelope,
@@ -247,7 +280,7 @@ fn main() -> ExitCode {
             if let Some(path) = &json_out {
                 if path.as_os_str() != "-" {
                     if let Err(e) = fs::write(path, &json_payload) {
-                        eprintln!("failed to write JSON report to {:?}: {e}", path);
+                        eprintln!("\nfailed to write JSON report to {:?}: {e}", path);
                         return ExitCode::FAILURE;
                     }
                     artifacts.push(("JSON Provenance", path.display().to_string()));
@@ -257,10 +290,7 @@ fn main() -> ExitCode {
             let effective_html_path = if let Some(explicit) = html_out {
                 Some(explicit)
             } else if !no_html && !pure_json_stdout {
-                let stamp = report
-                    .envelope
-                    .timestamp_utc
-                    .replace([':', '-'], "");
+                let stamp = report.envelope.timestamp_utc.replace([':', '-'], "");
                 Some(cwd.join(format!("yabs-ng-{stamp}.html")))
             } else {
                 None
@@ -269,7 +299,7 @@ fn main() -> ExitCode {
             if let Some(hpath) = effective_html_path {
                 let html = render_html(&report);
                 if let Err(e) = fs::write(&hpath, &html) {
-                    eprintln!("failed to write HTML report to {:?}: {e}", hpath);
+                    eprintln!("\nfailed to write HTML report to {:?}: {e}", hpath);
                     return ExitCode::FAILURE;
                 }
                 artifacts.push((
@@ -282,6 +312,7 @@ fn main() -> ExitCode {
                 eprint!("\r\x1b[2K");
                 let _ = io::stderr().flush();
             }
+
             if pure_json_stdout {
                 println!("{json_payload}");
             } else {
@@ -383,14 +414,8 @@ fn main() -> ExitCode {
                 serde_json::from_str::<FullRunReport>(&curr_raw),
             ) {
                 (Ok(b), Ok(c)) => {
-                    let sc_pct = pct_change(
-                        b.cpu.calibrated_single_score,
-                        c.cpu.calibrated_single_score,
-                    );
-                    let mc_pct = pct_change(
-                        b.cpu.calibrated_multi_score,
-                        c.cpu.calibrated_multi_score,
-                    );
+                    let sc_pct = pct_change(b.cpu.single_core_score, c.cpu.single_core_score);
+                    let mc_pct = pct_change(b.cpu.multi_core_score, c.cpu.multi_core_score);
                     let reg = sc_pct <= -regression_threshold_pct
                         || mc_pct <= -regression_threshold_pct
                         || (!b.verdict.downgraded && c.verdict.downgraded);
@@ -444,7 +469,15 @@ fn main() -> ExitCode {
                 cgroup_throttled_pct: 6.2,
                 ..Default::default()
             };
-            let verdict = evaluate(ScoreScale::Geekbench6Eq, 1920.0, &sample);
+            let verdict = evaluate(&RatingContext {
+                scale: ScoreScale::Geekbench6,
+                single_score: 1920.0,
+                telemetry: &sample,
+                has_avx2: true,
+                disk_4k_iops: Some(25_000.0),
+                disk_4k_p99_ms: Some(1.2),
+                disk_is_fio_qd64: true,
+            });
             println!("{}", serde_json::to_string_pretty(&verdict).unwrap());
             ExitCode::SUCCESS
         }

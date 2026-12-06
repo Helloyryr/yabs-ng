@@ -1,4 +1,6 @@
-use crate::format::{escape_html, format_bw_mbps, format_bytes, format_iops, short_hash};
+use crate::format::{
+    escape_html, format_bw_mbps, format_bytes, format_iops, format_net_mbps, short_hash,
+};
 use std::fmt::Write;
 use yabs_core::bench_model::{FullRunReport, TelemetryPoint};
 use yabs_core::envelope::IsolationMode;
@@ -8,7 +10,6 @@ const REPORT_TEMPLATE: &str = include_str!("templates/report.html");
 
 pub fn render_html(report: &FullRunReport) -> String {
     let env = &report.envelope;
-    let sys = &report.system;
     let cpu = &report.cpu;
     let st = &report.stability;
 
@@ -21,8 +22,10 @@ pub fn render_html(report: &FullRunReport) -> String {
 
     let mode_badge = if report.network.offline_skipped {
         "Offline-First · Zero-Upload"
+    } else if report.network.iperf3_used {
+        "Net-iperf3 · Zero-Upload"
     } else {
-        "Net-Probe · Zero-Upload"
+        "Net-RTT · Zero-Upload"
     };
     let privacy_badge = if env.redacted {
         "Privacy: Redacted"
@@ -51,6 +54,10 @@ pub fn render_html(report: &FullRunReport) -> String {
     let disk_section = render_disk_html(report);
     let net_section = render_net_html(report);
     let env_rows = render_envelope_rows(report);
+    let disk_title = format!(
+        "{} · {} · PSI I/O {:.1}%",
+        report.disk.engine, report.disk.queue_depth, report.disk.psi_io_some_pct
+    );
 
     REPORT_TEMPLATE
         .replace("{{TITLE_SUFFIX}}", &escape_html(&env.timestamp_utc))
@@ -70,8 +77,9 @@ pub fn render_html(report: &FullRunReport) -> String {
         .replace("{{TIER_NAME}}", &escape_html(&report.verdict.tier_name))
         .replace("{{RECOMMENDED_USES}}", &escape_html(&report.verdict.recommended_uses))
         .replace("{{WARNINGS_HTML}}", &warnings_html)
-        .replace("{{SC_SCORE}}", &format!("{:.1}", cpu.calibrated_single_score))
-        .replace("{{MC_SCORE}}", &format!("{:.1}", cpu.calibrated_multi_score))
+        .replace("{{SCORE_LABEL}}", &escape_html(&cpu.score_label))
+        .replace("{{SC_SCORE}}", &format!("{:.1}", cpu.single_core_score))
+        .replace("{{MC_SCORE}}", &format!("{:.1}", cpu.multi_core_score))
         .replace("{{CPU_THREADS}}", &cpu.threads_used.to_string())
         .replace(
             "{{STEAL_SUMMARY}}",
@@ -83,14 +91,12 @@ pub fn render_html(report: &FullRunReport) -> String {
         )
         .replace("{{SVG_TELEMETRY}}", &svg_telemetry)
         .replace("{{SVG_RADAR}}", &svg_radar)
-        .replace("{{DISK_ENGINE}}", &escape_html(&report.disk.engine))
+        .replace("{{DISK_ENGINE}}", &escape_html(&disk_title))
         .replace("{{DISK_SECTION}}", &disk_section)
         .replace("{{NET_SECTION}}", &net_section)
         .replace("{{ENVELOPE_ROWS}}", &env_rows)
-        .replace("{{HOST_ARCH}}", &escape_html(&sys.arch))
 }
 
-/// 生成 1Hz 算力吞吐（蓝线）与 %Steal（红柱 + 5% 预警线）双轴矢量 SVG
 fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
     let w = 480.0f64;
     let h = 220.0f64;
@@ -171,21 +177,21 @@ fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
     )
 }
 
-/// 四维能力雷达图（单核定级 / 多核扩展 / 稳定性 / 4K 随机 I/O）
 fn render_radar_svg(report: &FullRunReport) -> String {
     let cx = 200.0f64;
     let cy = 112.0f64;
     let radius = 78.0f64;
 
-    let sc_norm = (report.cpu.calibrated_single_score / 2800.0).clamp(0.08, 1.0);
-    let ideal_mc = report.cpu.calibrated_single_score * (report.cpu.threads_used.max(1) as f64);
+    let sc_norm = (report.cpu.single_core_score / 2800.0).clamp(0.08, 1.0);
+    let ideal_mc = report.cpu.single_core_score * (report.cpu.threads_used.max(1) as f64);
     let mc_eff = if ideal_mc > 0.0 {
-        (report.cpu.calibrated_multi_score / ideal_mc).clamp(0.1, 1.0)
+        (report.cpu.multi_core_score / ideal_mc).clamp(0.1, 1.0)
     } else {
         0.5
     };
     let stability_penalty = (report.stability.avg_steal_pct * 4.0
         + report.stability.cgroup_throttled_pct * 3.0
+        + report.stability.psi_cpu_some_pct * 2.0
         + report.cpu.burst_to_sustained_decay_pct * 2.0)
         / 100.0;
     let stab_norm = (1.0 - stability_penalty).clamp(0.08, 1.0);
@@ -201,7 +207,6 @@ fn render_radar_svg(report: &FullRunReport) -> String {
         0.1
     };
 
-    // 4 轴方位: 上(单核), 右(稳定性), 下(4K Disk), 左(多核效率)
     let p_top = (cx, cy - radius * sc_norm);
     let p_right = (cx + radius * stab_norm, cy);
     let p_bottom = (cx, cy + radius * disk_norm);
@@ -275,23 +280,47 @@ fn render_net_html(report: &FullRunReport) -> String {
     if report.network.offline_skipped {
         return "<p class=\"mono\">Offline-first policy active: zero external network requests executed.</p>".to_string();
     }
-    let mut s = String::from(
-        "<table><thead><tr><th>Region</th><th>Provider</th><th>Endpoint</th><th class=\"num\">TCP RTT</th><th>Status</th></tr></thead><tbody>",
-    );
+    let mut s = if report.network.iperf3_used {
+        String::from(
+            "<table><thead><tr><th>Region</th><th>Provider</th><th class=\"num\">Send</th><th class=\"num\">Recv</th><th class=\"num\">Retr</th><th class=\"num\">RTT</th><th>Status</th></tr></thead><tbody>",
+        )
+    } else {
+        String::from(
+            "<table><thead><tr><th>Region</th><th>Provider</th><th>Endpoint</th><th class=\"num\">TCP RTT</th><th>Status</th></tr></thead><tbody>",
+        )
+    };
     for n in &report.network.nodes {
         let rtt = n
             .rtt_ms
             .map(|v| format!("{v:.1} ms"))
             .unwrap_or_else(|| "--".to_string());
-        let _ = write!(
-            s,
-            "<tr><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
-            escape_html(&n.region),
-            escape_html(&n.provider),
-            escape_html(&n.host),
-            rtt,
-            escape_html(&n.status)
-        );
+        if report.network.iperf3_used {
+            let retr = n
+                .retransmits
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "--".to_string());
+            let _ = write!(
+                s,
+                "<tr><td>{}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
+                escape_html(&n.region),
+                escape_html(&n.provider),
+                format_net_mbps(n.send_mbps),
+                format_net_mbps(n.recv_mbps),
+                retr,
+                rtt,
+                escape_html(&n.status)
+            );
+        } else {
+            let _ = write!(
+                s,
+                "<tr><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
+                escape_html(&n.region),
+                escape_html(&n.provider),
+                escape_html(&n.host),
+                rtt,
+                escape_html(&n.status)
+            );
+        }
     }
     s.push_str("</tbody></table>");
     s
@@ -311,6 +340,7 @@ fn render_envelope_rows(report: &FullRunReport) -> String {
         ("Effective Avail RAM", format_bytes(s.memory.effective_available_bytes)),
         ("Effective CPUset", e.cpuset_effective.clone()),
         ("Scaling Governor", e.scaling_governor.clone()),
+        ("Mitigations Summary", s.cpu.mitigations_summary.clone()),
         ("Mitigations Digest", e.cpu_mitigations_hash.clone()),
         ("Observer Overhead", format!("{:.4}%", e.observer_cpu_overhead_pct)),
     ];

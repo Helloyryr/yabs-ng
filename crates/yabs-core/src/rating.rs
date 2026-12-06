@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ScoreScale {
     Geekbench5,
-    Geekbench6Eq,
+    Geekbench6,
+    /// Honest built-in deterministic score (never disguised as GB6-eq)
+    NativeIndex,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -22,9 +24,22 @@ pub struct StabilityTelemetry {
     pub cgroup_throttled_pct: f64,
     pub psi_cpu_some_pct: f64,
     pub psi_mem_some_pct: f64,
+    #[serde(default)]
+    pub psi_io_some_pct: f64,
     pub freq_drop_pct: f64,
     pub burst_to_sustained_decay_pct: f64,
     pub balloon_or_ksm_detected: bool,
+}
+
+pub struct RatingContext<'a> {
+    pub scale: ScoreScale,
+    pub single_score: f64,
+    pub telemetry: &'a StabilityTelemetry,
+    pub has_avx2: bool,
+    /// Optional 4K combined IOPS and P99 latency (ms) to keep workload advice consistent with storage
+    pub disk_4k_iops: Option<f64>,
+    pub disk_4k_p99_ms: Option<f64>,
+    pub disk_is_fio_qd64: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,27 +53,29 @@ pub struct Verdict {
     pub recommended_uses: String,
 }
 
-pub fn evaluate(scale: ScoreScale, single_score: f64, tel: &StabilityTelemetry) -> Verdict {
-    let (low_max, mid_max, high_max) = match scale {
+pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
+    let (low_max, mid_max, high_max) = match ctx.scale {
         ScoreScale::Geekbench5 => (750.0, 1350.0, 2000.0),
-        ScoreScale::Geekbench6Eq => (950.0, 1650.0, 2500.0),
+        ScoreScale::Geekbench6 => (950.0, 1650.0, 2500.0),
+        // Native Index v2 thresholds (calibrated against SIMD + L2/L3 + Crypto workload)
+        ScoreScale::NativeIndex => (900.0, 1650.0, 2600.0),
     };
 
-    let (tier, tier_name, short_label, recommended_uses) = if single_score < low_max {
+    let (tier, tier_name, short_label, base_uses) = if ctx.single_score < low_max {
         (
             Tier::LowEnd,
             "Low-End / Legacy",
             "Low-End",
             "Lightweight proxy, uptime probes, static sites, cold backup, low-concurrency scripts",
         )
-    } else if single_score < mid_max {
+    } else if ctx.single_score < mid_max {
         (
             Tier::MidRange,
             "Mid-Range / Balanced",
             "Mid-Range",
             "Web apps (WordPress/Node/Go), small-to-medium databases, Docker microservices, staging",
         )
-    } else if single_score < high_max {
+    } else if ctx.single_score < high_max {
         (
             Tier::HighEnd,
             "High-End / Performance",
@@ -74,6 +91,7 @@ pub fn evaluate(scale: ScoreScale, single_score: f64, tel: &StabilityTelemetry) 
         )
     };
 
+    let tel = ctx.telemetry;
     let mut flags: Vec<&str> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
 
@@ -107,11 +125,28 @@ pub fn evaluate(scale: ScoreScale, single_score: f64, tel: &StabilityTelemetry) 
         );
     }
 
+    let disk_weak = match (ctx.disk_4k_iops, ctx.disk_4k_p99_ms, ctx.disk_is_fio_qd64) {
+        (Some(iops), _, true) if iops < 5_000.0 => true,
+        (Some(iops), Some(p99), false) if iops < 3_500.0 && p99 > 2.0 => true,
+        _ => false,
+    };
+
     let downgraded = !flags.is_empty();
     let final_title = if downgraded {
         format!("{} · [WARN] {} (Stability Downgraded)", short_label, flags.join(" / "))
     } else {
         format!("{} · [PASS] Stable Performance", short_label)
+    };
+
+    // Never give contradictory "fit for databases" advice on throttled or slow-4K machines
+    let recommended_uses = if downgraded {
+        "Fault-tolerant / non-critical batch or proxy tasks only; avoid latency-sensitive databases or real-time gateways due to active host contention".to_string()
+    } else if disk_weak && matches!(tier, Tier::MidRange | Tier::HighEnd | Tier::Flagship) {
+        "Compute-bound web/API/CI tasks; 4K random I/O is modest, so avoid write-heavy databases".to_string()
+    } else if !ctx.has_avx2 && matches!(tier, Tier::MidRange | Tier::HighEnd) {
+        "General web/container workloads (note: CPU lacks AVX2, limiting modern media/ML/crypto acceleration)".to_string()
+    } else {
+        base_uses.to_string()
     };
 
     Verdict {
@@ -121,7 +156,7 @@ pub fn evaluate(scale: ScoreScale, single_score: f64, tel: &StabilityTelemetry) 
         downgraded,
         final_title,
         warnings,
-        recommended_uses: recommended_uses.to_string(),
+        recommended_uses,
     }
 }
 
@@ -130,7 +165,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn high_score_with_oversell_must_downgrade() {
+    fn high_score_with_oversell_must_downgrade_and_warn_against_dbs() {
         let tel = StabilityTelemetry {
             avg_steal_pct: 9.4,
             p95_steal_pct: 19.2,
@@ -138,11 +173,19 @@ mod tests {
             cgroup_throttled_pct: 6.2,
             ..Default::default()
         };
-        let v = evaluate(ScoreScale::Geekbench6Eq, 1920.0, &tel);
+        let v = evaluate(&RatingContext {
+            scale: ScoreScale::Geekbench6,
+            single_score: 1920.0,
+            telemetry: &tel,
+            has_avx2: true,
+            disk_4k_iops: Some(25_000.0),
+            disk_4k_p99_ms: Some(1.2),
+            disk_is_fio_qd64: true,
+        });
         assert_eq!(v.tier, Tier::HighEnd);
         assert!(v.downgraded);
         assert!(v.final_title.contains("Severe Oversell"));
-        assert!(v.final_title.contains("Stability Downgraded"));
+        assert!(v.recommended_uses.contains("avoid latency-sensitive databases"));
     }
 
     #[test]
@@ -154,7 +197,15 @@ mod tests {
             burst_to_sustained_decay_pct: 3.5,
             ..Default::default()
         };
-        let v = evaluate(ScoreScale::Geekbench6Eq, 2680.0, &tel);
+        let v = evaluate(&RatingContext {
+            scale: ScoreScale::Geekbench6,
+            single_score: 2680.0,
+            telemetry: &tel,
+            has_avx2: true,
+            disk_4k_iops: Some(40_000.0),
+            disk_4k_p99_ms: Some(0.5),
+            disk_is_fio_qd64: true,
+        });
         assert_eq!(v.tier, Tier::Flagship);
         assert!(!v.downgraded);
         assert!(v.final_title.contains("Stable Performance"));

@@ -1,4 +1,5 @@
 use crate::prng::ChaCha8Rng;
+use serde_json::Value;
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -9,13 +10,14 @@ use std::time::{Duration, Instant};
 use yabs_core::bench_model::{DiskBenchResult, DiskBlockResult};
 
 #[cfg(target_os = "linux")]
+use crate::cmd::{command_exists, run_with_timeout};
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::OpenOptionsExt;
 #[cfg(target_os = "macos")]
 use std::os::unix::io::AsRawFd;
 
 const ALIGNMENT: usize = 4096;
 
-/// 4096 字节页对齐缓冲区，满足 Linux O_DIRECT 硬性内存对齐要求，Drop 时自动释放
 struct AlignedBuf {
     ptr: *mut u8,
     layout: Layout,
@@ -25,7 +27,7 @@ impl AlignedBuf {
     fn new(size: usize) -> Self {
         assert!(size > 0 && size % ALIGNMENT == 0);
         let layout = Layout::from_size_align(size, ALIGNMENT).expect("invalid aligned layout");
-        // SAFETY: layout size is non-zero and aligned to 4096; handle_alloc_error guards null
+        // SAFETY: layout size is non-zero and 4096-byte aligned; handle_alloc_error guards null
         let ptr = unsafe { alloc(layout) };
         if ptr.is_null() {
             handle_alloc_error(layout);
@@ -37,7 +39,7 @@ impl AlignedBuf {
 impl Deref for AlignedBuf {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        // SAFETY: ptr is valid for layout.size() bytes for the lifetime of self
+        // SAFETY: valid allocation for layout.size() bytes
         unsafe { std::slice::from_raw_parts(self.ptr, self.layout.size()) }
     }
 }
@@ -51,7 +53,7 @@ impl DerefMut for AlignedBuf {
 
 impl Drop for AlignedBuf {
     fn drop(&mut self) {
-        // SAFETY: ptr and layout match the allocation made in AlignedBuf::new
+        // SAFETY: ptr/layout match allocation
         unsafe { dealloc(self.ptr, self.layout) };
     }
 }
@@ -68,10 +70,179 @@ pub struct DiskBenchConfig {
     pub workdir: PathBuf,
     pub seed: u64,
     pub file_size_mb: u64,
+    pub iodepth: usize,
     pub secs_per_block_size: u64,
+    pub force_native: bool,
 }
 
+/// 优先在 Linux 上调用本地 fio（兼容原版 YABS QD=64 2-job + 不可压缩防作弊 + 精确 JSON P50/P99）；
+/// 若无本地 fio 或启用 --force-native-disk，则回退至原生 O_DIRECT 引擎并显式标注 QD=1 sync。
 pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
+    #[cfg(target_os = "linux")]
+    if !cfg.force_native && command_exists("fio") {
+        if let Some(fio_res) = run_fio_benchmark(cfg) {
+            return fio_res;
+        }
+    }
+
+    run_native_disk_benchmark(cfg)
+}
+
+#[cfg(target_os = "linux")]
+fn run_fio_benchmark(cfg: &DiskBenchConfig) -> Option<DiskBenchResult> {
+    let file_size_mb = cfg.file_size_mb.max(64);
+    let iodepth = cfg.iodepth.max(1);
+    let runtime_s = cfg.secs_per_block_size.max(3);
+    let test_path = cfg.workdir.join(format!(
+        ".yabs-ng-fio-{}-{}.bin",
+        std::process::id(),
+        cfg.seed & 0xffff
+    ));
+    let _guard = TempFileGuard(test_path.clone());
+    let path_str = test_path.to_string_lossy().into_owned();
+    let size_arg = format!("--size={file_size_mb}M");
+    let depth_arg = format!("--iodepth={iodepth}");
+    let rt_arg = format!("--runtime={runtime_s}");
+    let file_arg = format!("--filename={path_str}");
+    let seed_arg = format!("--randseed={}", cfg.seed & 0xffff_ffff);
+
+    let specs = [("4K", "4k"), ("64K", "64k"), ("512K", "512k"), ("1M", "1m")];
+    let mut blocks = Vec::new();
+
+    let psi_start = read_psi_io_some_total_us();
+    let wall_start = Instant::now();
+
+    for (label, bs_val) in specs {
+        let bs_arg = format!("--bs={bs_val}");
+        let args = [
+            "--name=yabs_randrw",
+            "--ioengine=libaio",
+            "--rw=randrw",
+            "--rwmixread=50",
+            &bs_arg,
+            &depth_arg,
+            "--numjobs=2",
+            &size_arg,
+            &rt_arg,
+            "--time_based",
+            "--direct=1",
+            "--group_reporting",
+            "--refill_buffers",
+            "--scramble_buffers=1",
+            "--buffer_compress_percentage=0",
+            &seed_arg,
+            &file_arg,
+            "--output-format=json",
+        ];
+
+        let out = run_with_timeout("fio", &args, Duration::from_secs(runtime_s + 15)).ok()?;
+        if !out.success {
+            return None;
+        }
+        if let Some(blk) = parse_fio_json(label, &out.stdout) {
+            blocks.push(blk);
+        }
+    }
+
+    if blocks.is_empty() {
+        return None;
+    }
+
+    let psi_delta_us = read_psi_io_some_total_us().saturating_sub(psi_start);
+    let wall_us = wall_start.elapsed().as_micros().max(1) as f64;
+    let psi_io_pct = round1((psi_delta_us as f64 / wall_us) * 100.0);
+
+    Some(DiskBenchResult {
+        engine: "fio (YABS-compat, incompressible)".to_string(),
+        queue_depth: format!("QD={iodepth} x 2 jobs (libaio)"),
+        test_file_size_mb: file_size_mb,
+        direct_io_requested: true,
+        direct_io_effective: true,
+        psi_io_some_pct: psi_io_pct,
+        skipped_reason: None,
+        blocks,
+    })
+}
+
+/// 纯函数解析 `fio --output-format=json`（跨平台可单测，避免原版 YABS 脆弱的分号切片）
+pub fn parse_fio_json(label: &str, raw_json: &str) -> Option<DiskBlockResult> {
+    let start = raw_json.find('{')?;
+    let val: Value = serde_json::from_str(&raw_json[start..]).ok()?;
+    let job = val.get("jobs")?.as_array()?.first()?;
+    let read = job.get("read")?;
+    let write = job.get("write")?;
+
+    let read_bw_bytes = read
+        .get("bw_bytes")
+        .and_then(|v| v.as_f64())
+        .or_else(|| read.get("bw").and_then(|v| v.as_f64()).map(|k| k * 1024.0))?;
+    let write_bw_bytes = write
+        .get("bw_bytes")
+        .and_then(|v| v.as_f64())
+        .or_else(|| write.get("bw").and_then(|v| v.as_f64()).map(|k| k * 1024.0))?;
+
+    let read_iops = read.get("iops").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let write_iops = write.get("iops").and_then(|v| v.as_f64()).unwrap_or(0.0);
+
+    let r_p50 = extract_fio_lat_ms(read, "50.000000");
+    let w_p50 = extract_fio_lat_ms(write, "50.000000");
+    let r_p99 = extract_fio_lat_ms(read, "99.000000");
+    let w_p99 = extract_fio_lat_ms(write, "99.000000");
+
+    let p50_ms = match (r_p50, w_p50) {
+        (Some(a), Some(b)) => (a + b) / 2.0,
+        (Some(a), None) | (None, Some(a)) => a,
+        (None, None) => 0.0,
+    };
+    let p99_ms = r_p99.unwrap_or(0.0).max(w_p99.unwrap_or(0.0));
+
+    Some(DiskBlockResult {
+        block_size: label.to_string(),
+        read_bw_mbps: round2(read_bw_bytes / 1_000_000.0),
+        write_bw_mbps: round2(write_bw_bytes / 1_000_000.0),
+        read_iops: round1(read_iops),
+        write_iops: round1(write_iops),
+        latency_p50_ms: round2(p50_ms),
+        latency_p99_ms: round2(p99_ms),
+    })
+}
+
+fn extract_fio_lat_ms(section: &Value, pct_key: &str) -> Option<f64> {
+    if let Some(ns) = section
+        .get("clat_ns")
+        .and_then(|c| c.get("percentile"))
+        .and_then(|p| p.get(pct_key))
+        .and_then(|v| v.as_f64())
+    {
+        return Some(ns / 1_000_000.0);
+    }
+    section
+        .get("clat")
+        .and_then(|c| c.get("percentile"))
+        .and_then(|p| p.get(pct_key))
+        .and_then(|v| v.as_f64())
+        .map(|us| us / 1_000.0)
+}
+
+fn read_psi_io_some_total_us() -> u64 {
+    let Ok(text) = fs::read_to_string("/proc/pressure/io") else {
+        return 0;
+    };
+    for line in text.lines() {
+        if line.starts_with("some ") {
+            if let Some(pos) = line.find("total=") {
+                return line[pos + 6..]
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(0);
+            }
+        }
+    }
+    0
+}
+
+fn run_native_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
     let file_size_mb = cfg.file_size_mb.max(4);
     let file_bytes = file_size_mb * 1024 * 1024;
 
@@ -82,42 +253,49 @@ pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
     ));
     let _guard = TempFileGuard(test_path.clone());
 
-    // 1) 生成不可压缩高熵 4 MiB 随机块池并写入测试文件，封堵 ZFS/Btrfs/NVMe 压缩作弊
     let mut pool = AlignedBuf::new(4 * 1024 * 1024);
     let mut rng = ChaCha8Rng::new(cfg.seed, 0xD15C_0001);
     rng.fill_bytes(&mut pool);
 
-    match create_incompressible_file(&test_path, file_bytes, &pool) {
-        Ok(()) => {}
-        Err(e) => {
-            return DiskBenchResult {
-                engine: "native-direct-rw".to_string(),
-                test_file_size_mb: file_size_mb,
-                direct_io_requested: true,
-                direct_io_effective: false,
-                skipped_reason: Some(format!("failed to create disk test file: {e}")),
-                blocks: Vec::new(),
-            };
-        }
+    if let Err(e) = create_incompressible_file(&test_path, file_bytes, &pool) {
+        return DiskBenchResult {
+            engine: "native-direct-rw".to_string(),
+            queue_depth: "QD=1 sync".to_string(),
+            test_file_size_mb: file_size_mb,
+            direct_io_requested: true,
+            direct_io_effective: false,
+            psi_io_some_pct: 0.0,
+            skipped_reason: Some(format!("failed to create disk test file: {e}")),
+            blocks: Vec::new(),
+        };
     }
 
-    // 2) 优先启用无缓存直写 (Linux O_DIRECT / macOS F_NOCACHE)，失败则优雅回退并如实披露
     let (file, direct_effective) = match open_direct_rw(&test_path) {
         Ok(pair) => pair,
         Err(e) => {
             return DiskBenchResult {
                 engine: "native-direct-rw".to_string(),
+                queue_depth: "QD=1 sync".to_string(),
                 test_file_size_mb: file_size_mb,
                 direct_io_requested: true,
                 direct_io_effective: false,
+                psi_io_some_pct: 0.0,
                 skipped_reason: Some(format!("failed to open disk test file: {e}")),
                 blocks: Vec::new(),
             };
         }
     };
 
+    let psi_start = read_psi_io_some_total_us();
+    let wall_start = Instant::now();
+
     let mut blocks = Vec::new();
-    let specs: &[(&str, usize)] = &[("4K", 4096), ("64K", 65_536), ("1M", 1_048_576)];
+    let specs: &[(&str, usize)] = &[
+        ("4K", 4096),
+        ("64K", 65_536),
+        ("512K", 524_288),
+        ("1M", 1_048_576),
+    ];
     let dur = Duration::from_secs(cfg.secs_per_block_size.max(1));
 
     for &(label, bs) in specs {
@@ -129,11 +307,17 @@ pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
         }
     }
 
+    let psi_delta_us = read_psi_io_some_total_us().saturating_sub(psi_start);
+    let wall_us = wall_start.elapsed().as_micros().max(1) as f64;
+    let psi_io_pct = round1((psi_delta_us as f64 / wall_us) * 100.0);
+
     DiskBenchResult {
         engine: "native-direct-rw (incompressible-chacha8)".to_string(),
+        queue_depth: "QD=1 sync (install fio for QD=64)".to_string(),
         test_file_size_mb: file_size_mb,
         direct_io_requested: true,
         direct_io_effective: direct_effective,
+        psi_io_some_pct: psi_io_pct,
         skipped_reason: None,
         blocks,
     }
@@ -146,7 +330,6 @@ fn create_incompressible_file(path: &Path, total_bytes: u64, pool: &[u8]) -> std
     while written < total_bytes {
         let remaining = (total_bytes - written) as usize;
         let to_write = remaining.min(pool.len());
-        // 旋转偏移避免整文件出现周期性重复块
         let shift = (chunk_idx * 4096) % pool.len();
         let first = (pool.len() - shift).min(to_write);
         f.write_all(&pool[shift..shift + first])?;
@@ -170,7 +353,6 @@ fn open_direct_rw(path: &Path) -> std::io::Result<(File, bool)> {
     match direct_attempt {
         Ok(f) => Ok((f, true)),
         Err(_) => {
-            // 部分文件系统 (如 tmpfs/overlayfs) 拒绝 O_DIRECT，优雅降级并明确标记 false
             let f = OpenOptions::new().read(true).write(true).open(path)?;
             Ok((f, false))
         }
@@ -180,7 +362,7 @@ fn open_direct_rw(path: &Path) -> std::io::Result<(File, bool)> {
 #[cfg(target_os = "macos")]
 fn open_direct_rw(path: &Path) -> std::io::Result<(File, bool)> {
     let f = OpenOptions::new().read(true).write(true).open(path)?;
-    // SAFETY: f.as_raw_fd() is a valid open file descriptor; F_NOCACHE bypasses macOS buffer cache
+    // SAFETY: valid open fd; F_NOCACHE bypasses macOS buffer cache
     let rc = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_NOCACHE, 1) };
     Ok((f, rc == 0))
 }
@@ -312,16 +494,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parses_fio_json_output_accurately() {
+        let sample = r#"{
+          "jobs": [{
+            "read": {
+              "bw_bytes": 142400000,
+              "iops": 36400.5,
+              "clat_ns": { "percentile": { "50.000000": 420000, "99.000000": 1820000 } }
+            },
+            "write": {
+              "bw_bytes": 138100000,
+              "iops": 35300.2,
+              "clat_ns": { "percentile": { "50.000000": 460000, "99.000000": 1650000 } }
+            }
+          }]
+        }"#;
+        let blk = parse_fio_json("4K", sample).unwrap();
+        assert_eq!(blk.read_bw_mbps, 142.4);
+        assert_eq!(blk.write_bw_mbps, 138.1);
+        assert_eq!(blk.latency_p50_ms, 0.44);
+        assert_eq!(blk.latency_p99_ms, 1.82);
+    }
+
+    #[test]
     fn aligned_disk_smoke_test_cleans_up() {
         let dir = std::env::temp_dir();
         let res = run_disk_benchmark(&DiskBenchConfig {
             workdir: dir,
             seed: 0x5941_4253,
             file_size_mb: 8,
+            iodepth: 16,
             secs_per_block_size: 1,
+            force_native: true,
         });
         assert!(res.skipped_reason.is_none());
-        assert_eq!(res.blocks.len(), 3);
+        assert_eq!(res.blocks.len(), 4);
         assert!(res.blocks[0].read_iops + res.blocks[0].write_iops > 0.0);
     }
 }
