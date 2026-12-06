@@ -1,5 +1,5 @@
 use crate::format::{
-    escape_html, format_bw_mbps, format_bytes, format_iops, format_net_mbps, short_hash,
+    escape_html, format_bw_mbps, format_bytes, format_iops, format_lat_ms, format_net_mbps, short_hash,
 };
 use std::fmt::Write;
 use yabs_core::bench_model::{FullRunReport, TelemetryPoint};
@@ -266,14 +266,14 @@ fn render_disk_html(report: &FullRunReport) -> String {
     for b in &report.disk.blocks {
         let _ = write!(
             s,
-            "<tr><td class=\"mono\">{}</td><td class=\"num\">{} ({})</td><td class=\"num\">{} ({})</td><td class=\"num\">{:.2} ms</td><td class=\"num\">{:.2} ms</td></tr>",
+            "<tr><td class=\"mono\">{}</td><td class=\"num\">{} ({})</td><td class=\"num\">{} ({})</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
             escape_html(&b.block_size),
             format_bw_mbps(b.read_bw_mbps),
             format_iops(b.read_iops),
             format_bw_mbps(b.write_bw_mbps),
             format_iops(b.write_iops),
-            b.latency_p50_ms,
-            b.latency_p99_ms
+            format_lat_ms(b.latency_p50_ms),
+            format_lat_ms(b.latency_p99_ms)
         );
     }
     s.push_str("</tbody></table>");

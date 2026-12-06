@@ -1,5 +1,9 @@
-use crate::cmd::{download_file, extract_tar_gz, run_with_timeout, which_program, TempDirGuard};
+use crate::cmd::{
+    download_file, extract_tar_gz, run_with_timeout, run_with_timeout_streaming, which_program,
+    TempDirGuard,
+};
 use std::fs;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
@@ -14,14 +18,16 @@ use yabs_telemetry::stats::TelemetryReport;
 
 const GB6_VERSION: &str = "6.7.2";
 const GB7_VERSION: &str = "7.1.0";
-const MIN_GB_TOTAL_MEM_BYTES: u64 = 1_100 * 1024 * 1024; // ~1.1 GiB (RAM + Swap)
+const MIN_GB_TOTAL_MEM_BYTES: u64 = 1_100 * 1024 * 1024;
 
 pub struct GeekbenchConfig<'a> {
-    pub major_version: u8, // 6 or 7
+    pub major_version: u8,
     pub allow_upload: bool,
     pub license_file: Option<PathBuf>,
     pub expected_sha256: Option<String>,
     pub allow_unverified: bool,
+    pub timeout_secs: u64,
+    pub show_progress: bool,
     pub manifest: Option<&'a ComponentManifest>,
 }
 
@@ -54,7 +60,6 @@ pub fn geekbench_download_spec(major: u8, arch: &str) -> Result<(&'static str, S
     ))
 }
 
-/// 纯函数解析 Geekbench 6/7 标准输出（兼容有无冒号格式及结果 URL 提取）
 pub fn parse_geekbench_stdout(stdout: &str) -> Result<ParsedGeekbench, String> {
     let mut single = None;
     let mut multi = None;
@@ -101,13 +106,32 @@ pub fn parse_geekbench_stdout(stdout: &str) -> Result<ParsedGeekbench, String> {
     }
 }
 
-/// 执行官方 Geekbench 6/7，并全程挂载 yabs-ng 1Hz 物理隔离遥测探针
+fn emit_progress(enabled: bool, msg: &str) {
+    if enabled {
+        eprint!("\r\x1b[2K[yabs-ng] {msg}");
+        let _ = io::stderr().flush();
+    }
+}
+
+fn truncate_stage(raw: &str, max_chars: usize) -> String {
+    let clean = raw.trim();
+    if clean.is_empty() {
+        return "Running workloads...".to_string();
+    }
+    let count = clean.chars().count();
+    if count <= max_chars {
+        clean.to_string()
+    } else {
+        let head: String = clean.chars().take(max_chars.saturating_sub(3)).collect();
+        format!("{head}...")
+    }
+}
+
 pub fn run_geekbench_with_telemetry(
     cfg: &GeekbenchConfig<'_>,
     fp: &SystemFingerprint,
     isolation: &IsolationMode,
 ) -> Result<(CpuBenchResult, TelemetryReport, ToolProvenance), String> {
-    // 1) 隐私硬门禁：无 Pro 授权时，Geekbench 免费试用版要求上传至 browser.geekbench.com
     if cfg.license_file.is_none() && !cfg.allow_upload {
         return Err(
             "Privacy-by-Design gate: unlicensed Geekbench Tryout requires uploading results to browser.geekbench.com (--no-upload is a Geekbench Pro feature). Pass `--upload` to explicitly consent, or pass `--gb-license <file>` for offline local scoring."
@@ -115,7 +139,6 @@ pub fn run_geekbench_with_telemetry(
         );
     }
 
-    // 2) 低内存 OOM 护航（避免 1GB 无 Swap 小鸡直接被 OOM Killer 干掉）
     let mem_plus_swap = fp
         .memory
         .effective_available_bytes
@@ -131,7 +154,6 @@ pub fn run_geekbench_with_telemetry(
     let (bin_name, default_url) = geekbench_download_spec(cfg.major_version, &fp.arch)?;
     let mut _guard: Option<TempDirGuard> = None;
 
-    // 3) 优先查找本机已安装的 geekbench6/7；否则按零信任策略拉取至临时沙箱
     let (gb_bin_path, provenance) = if let Some(local) = which_program(bin_name) {
         let sha = compute_file_sha256(&local).unwrap_or_else(|_| "unavailable".to_string());
         (
@@ -152,9 +174,17 @@ pub fn run_geekbench_with_telemetry(
             .as_deref()
             .or_else(|| manifest_entry.map(|e| e.sha256.as_str()));
 
+        emit_progress(
+            cfg.show_progress,
+            &format!("[2/4] Downloading Geekbench {} archive...", cfg.major_version),
+        );
         let tarball = guard.path().join("geekbench.tar.gz");
-        download_file(url, &tarball, 180)?;
+        download_file(url, &tarball, 240)?;
 
+        emit_progress(
+            cfg.show_progress,
+            &format!("[2/4] Verifying & extracting Geekbench {}...", cfg.major_version),
+        );
         let (tar_sha, verified) =
             verify_or_enforce_policy(bin_name, &tarball, expected_sha, cfg.allow_unverified)
                 .map_err(|e| e.to_string())?;
@@ -181,7 +211,6 @@ pub fn run_geekbench_with_telemetry(
 
     let bin_str = gb_bin_path.to_string_lossy().into_owned();
 
-    // 4) 若提供了 Pro License 文件则先解锁
     if let Some(lic_path) = &cfg.license_file {
         let content = fs::read_to_string(lic_path)
             .map_err(|e| format!("failed to read license {:?}: {e}", lic_path))?;
@@ -200,18 +229,18 @@ pub fn run_geekbench_with_telemetry(
         }
     }
 
-    // 5) 启动 1Hz 物理隔离遥测，与官方 Geekbench 全程并发采集 %steal / PSI / cgroup / 主频
     let harness_cpu = match isolation {
         IsolationMode::StrictPinned { harness_cpu, .. } => Some(*harness_cpu),
         IsolationMode::LogicalSeparated { harness_cpu } => Some(*harness_cpu),
         IsolationMode::SharedCoreBestEffort { .. } => None,
     };
+    let timeout_secs = cfg.timeout_secs.max(120);
     let sampler = start_isolated_sampler(
         SamplerConfig {
             harness_cpu,
             cgroup_v2_dir: fp.cgroup_v2_path.as_ref().map(PathBuf::from),
             monitor_cpus: fp.cpu.available_cpus.clone(),
-            expected_secs: 240,
+            expected_secs: timeout_secs.min(1800) as usize,
             balloon_or_ksm_detected: !fp.virt.oversell_signals.is_empty(),
         },
         Arc::new(AtomicU64::new(0)),
@@ -222,14 +251,34 @@ pub fn run_geekbench_with_telemetry(
     } else {
         "--no-upload"
     };
+    let major = cfg.major_version;
+    let show_prog = cfg.show_progress;
     let start = Instant::now();
-    let run_out = run_with_timeout(&bin_str, &[mode_flag], Duration::from_secs(900));
+    let run_out = run_with_timeout_streaming(
+        &bin_str,
+        &[mode_flag],
+        Duration::from_secs(timeout_secs),
+        |line, elapsed_s| {
+            let mm = elapsed_s / 60;
+            let ss = elapsed_s % 60;
+            let stage = truncate_stage(line, 34);
+            emit_progress(
+                show_prog,
+                &format!("[2/4] Geekbench {major} ({mm:02}m {ss:02}s): {stage}"),
+            );
+        },
+    );
     let elapsed_secs = start.elapsed().as_secs().max(1);
     let tel_report = sampler.stop_and_collect();
 
     let out = run_out.map_err(|e| format!("failed to execute {bin_name}: {e}"))?;
     if out.timed_out {
-        return Err(format!("{bin_name} timed out after 900s"));
+        let stage = truncate_stage(&out.last_line, 48);
+        return Err(format!(
+            "{bin_name} timed out after {timeout_secs}s (last stage: \"{stage}\"; Avg %st={:.1}%, CPU PSI={:.1}%) — increase limit with --gb-timeout <secs>",
+            tel_report.summary.avg_steal_pct,
+            tel_report.summary.psi_cpu_some_pct
+        ));
     }
     if !out.success {
         let hint = if out.stderr.trim().is_empty() {

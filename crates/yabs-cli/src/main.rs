@@ -59,6 +59,9 @@ enum Commands {
         /// Pin expected SHA256 for downloaded Geekbench tarball (zero-trust gate)
         #[arg(long)]
         gb_sha256: Option<String>,
+        /// Timeout in seconds for official Geekbench execution (default 1800s / 30m)
+        #[arg(long, default_value_t = 1800)]
+        gb_timeout: u64,
         /// Fetch ephemeral static fio/iperf3 binaries if not installed locally (wiped on exit)
         #[arg(long, default_value_t = false)]
         fetch_tools: bool,
@@ -201,6 +204,7 @@ fn main() -> ExitCode {
             upload,
             gb_license,
             gb_sha256,
+            gb_timeout,
             fetch_tools,
             manifest,
             manifest_sig,
@@ -260,7 +264,7 @@ fn main() -> ExitCode {
             preflight.notes.extend(resolved_tools.notes.clone());
 
             // Phase 2: CPU Benchmark (either official Geekbench 6/7 or built-in deterministic engine)
-            let (cpu_res, tel_report, score_scale) = if let Some(gb_ver) = gb {
+            let (cpu_res, mut tel_report, score_scale) = if let Some(gb_ver) = gb {
                 progress(&format!(
                     "[2/4] Running official Geekbench {gb_ver} with 1Hz isolated telemetry..."
                 ));
@@ -271,6 +275,8 @@ fn main() -> ExitCode {
                         license_file: gb_license,
                         expected_sha256: gb_sha256,
                         allow_unverified: allow_unverified_download,
+                        timeout_secs: gb_timeout,
+                        show_progress,
                         manifest: verified_manifest.as_ref(),
                     },
                     &fp,
@@ -361,7 +367,14 @@ fn main() -> ExitCode {
                 })
             };
 
+            tel_report.summary.psi_io_some_pct =
+                tel_report.summary.psi_io_some_pct.max(disk_res.psi_io_some_pct);
             let disk_4k = disk_res.blocks.first();
+            let disk_max_p99_ms = disk_res
+                .blocks
+                .iter()
+                .map(|b| b.latency_p99_ms)
+                .reduce(f64::max);
             let verdict = evaluate(&RatingContext {
                 scale: score_scale,
                 single_score: cpu_res.single_core_score,
@@ -370,6 +383,8 @@ fn main() -> ExitCode {
                 disk_4k_iops: disk_4k.map(|b| b.read_iops + b.write_iops),
                 disk_4k_p99_ms: disk_4k.map(|b| b.latency_p99_ms),
                 disk_is_fio_qd64: disk_res.engine.starts_with("fio"),
+                disk_psi_io_pct: disk_res.psi_io_some_pct,
+                disk_max_p99_ms,
             });
 
             // Phase 4: Network
@@ -638,6 +653,8 @@ fn main() -> ExitCode {
                 disk_4k_iops: Some(25_000.0),
                 disk_4k_p99_ms: Some(1.2),
                 disk_is_fio_qd64: true,
+                disk_psi_io_pct: 0.4,
+                disk_max_p99_ms: Some(8.5),
             });
             println!("{}", serde_json::to_string_pretty(&verdict).unwrap());
             ExitCode::SUCCESS

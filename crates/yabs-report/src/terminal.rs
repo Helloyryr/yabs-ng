@@ -1,5 +1,5 @@
 use crate::format::{
-    format_bw_mbps, format_bytes, format_iops, format_net_mbps, render_sparkline, short_hash,
+    format_bw_mbps, format_bytes, format_iops, format_lat_ms, format_net_mbps, render_sparkline, short_hash,
 };
 use std::fmt::Write;
 use yabs_core::bench_model::FullRunReport;
@@ -315,8 +315,12 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
             let w_col = format!("{} ({})", format_bw_mbps(b.write_bw_mbps), format_iops(b.write_iops));
             let _ = writeln!(
                 out,
-                "  {:<5} │ {:<20} │ {:<20} │ {:>6.2} ms │ {:>6.2} ms",
-                b.block_size, r_col, w_col, b.latency_p50_ms, b.latency_p99_ms
+                "  {:<5} │ {:<20} │ {:<20} │ {:>9} │ {:>9}",
+                b.block_size,
+                r_col,
+                w_col,
+                format_lat_ms(b.latency_p50_ms),
+                format_lat_ms(b.latency_p99_ms)
             );
         }
     }

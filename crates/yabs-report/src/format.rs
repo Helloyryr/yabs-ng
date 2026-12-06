@@ -36,6 +36,14 @@ pub fn format_bw_mbps(mbps: f64) -> String {
     }
 }
 
+pub fn format_lat_ms(ms: f64) -> String {
+    if ms >= 1_000.0 {
+        format!("{:.2} s", ms / 1_000.0)
+    } else {
+        format!("{:.2} ms", ms)
+    }
+}
+
 pub fn format_net_mbps(mbps: Option<f64>) -> String {
     match mbps {
         Some(v) if v >= 1_000.0 => format!("{:.2} Gbps", v / 1_000.0),
@@ -94,6 +102,8 @@ mod tests {
         assert_eq!(format_bw_mbps(1940.0), "1.94 GB/s");
         assert_eq!(format_net_mbps(Some(1450.0)), "1.45 Gbps");
         assert_eq!(format_net_mbps(Some(812.3)), "812 Mbps");
+        assert_eq!(format_lat_ms(3.61), "3.61 ms");
+        assert_eq!(format_lat_ms(10_804.53), "10.80 s");
         assert_eq!(render_sparkline(&[0.0, 10.0, 20.0]), "▁▅█");
         assert_eq!(escape_html("<script>&\"'"), "&lt;script&gt;&amp;&quot;&#39;");
     }

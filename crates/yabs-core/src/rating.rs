@@ -39,10 +39,11 @@ pub struct RatingContext<'a> {
     pub single_score: f64,
     pub telemetry: &'a StabilityTelemetry,
     pub has_avx2: bool,
-    /// Optional 4K combined IOPS and P99 latency (ms) to keep workload advice consistent with storage
     pub disk_4k_iops: Option<f64>,
     pub disk_4k_p99_ms: Option<f64>,
     pub disk_is_fio_qd64: bool,
+    pub disk_psi_io_pct: f64,
+    pub disk_max_p99_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,7 +61,6 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
     let (low_max, mid_max, high_max) = match ctx.scale {
         ScoreScale::Geekbench5 => (750.0, 1350.0, 2000.0),
         ScoreScale::Geekbench6 | ScoreScale::Geekbench7 => (950.0, 1650.0, 2500.0),
-        // Native Index v2 thresholds (calibrated against SIMD + L2/L3 + Crypto workload)
         ScoreScale::NativeIndex => (900.0, 1650.0, 2600.0),
     };
 
@@ -129,6 +129,17 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         ));
     }
 
+    if ctx.disk_psi_io_pct > 20.0
+        || ctx.disk_max_p99_ms.map(|p| p > 500.0).unwrap_or(false)
+    {
+        flags.push("I/O Stalled");
+        warnings.push(format!(
+            "Severe storage stall detected during disk I/O (PSI I/O {:.1}%, max P99 {:.1} ms)",
+            ctx.disk_psi_io_pct,
+            ctx.disk_max_p99_ms.unwrap_or(0.0)
+        ));
+    }
+
     if tel.balloon_or_ksm_detected && (tel.psi_mem_some_pct > 5.0 || tel.avg_steal_pct > 3.0) {
         flags.push("Mem Oversell");
         warnings.push(
@@ -144,14 +155,17 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
 
     let downgraded = !flags.is_empty();
     let final_title = if downgraded {
-        format!("{} · [WARN] {} (Stability Downgraded)", short_label, flags.join(" + "))
+        format!(
+            "{} · [WARN] {} (Stability Downgraded)",
+            short_label,
+            flags.join(" + ")
+        )
     } else {
         format!("{} · [PASS] Stable Performance", short_label)
     };
 
-    // Never give contradictory "fit for databases" advice on throttled or slow-4K machines
     let recommended_uses = if downgraded {
-        "Fault-tolerant / non-critical batch or proxy tasks only; avoid latency-sensitive databases or real-time gateways due to active host contention".to_string()
+        "Fault-tolerant / non-critical batch or proxy tasks only; avoid latency-sensitive databases or real-time gateways due to active host/storage contention".to_string()
     } else if disk_weak && matches!(tier, Tier::MidRange | Tier::HighEnd | Tier::Flagship) {
         "Compute-bound web/API/CI tasks; 4K random I/O is modest, so avoid write-heavy databases".to_string()
     } else if !ctx.has_avx2 && matches!(tier, Tier::MidRange | Tier::HighEnd) {
@@ -192,11 +206,31 @@ mod tests {
             disk_4k_iops: Some(25_000.0),
             disk_4k_p99_ms: Some(1.2),
             disk_is_fio_qd64: true,
+            disk_psi_io_pct: 1.0,
+            disk_max_p99_ms: Some(15.0),
         });
         assert_eq!(v.tier, Tier::HighEnd);
         assert!(v.downgraded);
         assert!(v.final_title.contains("Severe Oversell"));
         assert!(v.recommended_uses.contains("avoid latency-sensitive databases"));
+    }
+
+    #[test]
+    fn severe_disk_stall_triggers_downgrade_even_if_cpu_is_clean() {
+        let tel = StabilityTelemetry::default();
+        let v = evaluate(&RatingContext {
+            scale: ScoreScale::NativeIndex,
+            single_score: 645.0,
+            telemetry: &tel,
+            has_avx2: false,
+            disk_4k_iops: Some(29_000.0),
+            disk_4k_p99_ms: Some(36.9),
+            disk_is_fio_qd64: true,
+            disk_psi_io_pct: 35.7,
+            disk_max_p99_ms: Some(10_804.5),
+        });
+        assert!(v.downgraded);
+        assert!(v.final_title.contains("I/O Stalled"));
     }
 
     #[test]
@@ -216,6 +250,8 @@ mod tests {
             disk_4k_iops: Some(40_000.0),
             disk_4k_p99_ms: Some(0.5),
             disk_is_fio_qd64: true,
+            disk_psi_io_pct: 0.5,
+            disk_max_p99_ms: Some(12.0),
         });
         assert_eq!(v.tier, Tier::Flagship);
         assert!(!v.downgraded);
