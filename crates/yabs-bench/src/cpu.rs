@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::hint::black_box;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
 use yabs_core::bench_model::CpuBenchResult;
@@ -125,27 +125,17 @@ pub fn run_cpu_benchmark(
         Duration::from_secs(cfg.single_core_secs.max(1)),
     );
 
-    // Phase 2: Multi-core sustained window + isolated 1Hz telemetry
+    // Phase 2: Multi-core sustained window + Barrier-synchronized isolated 1Hz telemetry
     let multi_secs = cfg.multi_core_secs.max(2);
     let stop_flag = Arc::new(AtomicBool::new(false));
     let ops_counter = Arc::new(AtomicU64::new(0));
+    let ready_barrier = Arc::new(Barrier::new(multi_threads + 1));
 
-    let sampler = start_isolated_sampler(
-        SamplerConfig {
-            harness_cpu,
-            cgroup_v2_dir: fp.cgroup_v2_path.as_ref().map(PathBuf::from),
-            monitor_cpus: fp.cpu.available_cpus.clone(),
-            expected_secs: multi_secs as usize,
-            balloon_or_ksm_detected: !fp.virt.oversell_signals.is_empty(),
-        },
-        Arc::clone(&ops_counter),
-    );
-
-    let start = Instant::now();
     let mut workers = Vec::with_capacity(multi_threads);
     for tid in 0..multi_threads {
         let stop_c = Arc::clone(&stop_flag);
         let ops_c = Arc::clone(&ops_counter);
+        let bar_c = Arc::clone(&ready_barrier);
         let pin_cpu = if matches!(isolation, IsolationMode::StrictPinned { .. }) {
             workload_cpus.get(tid % workload_cpus.len()).copied()
         } else {
@@ -163,6 +153,9 @@ pub fn run_cpu_benchmark(
                 let mut state = seed.wrapping_add(tid as u64);
                 let mut local_batch = 0u64;
 
+                // Wait until all workers finish Scratchpad allocation before starting clock & sampler
+                bar_c.wait();
+
                 while !stop_c.load(Ordering::Relaxed) {
                     pad.run_one_op(&mut state);
                     local_batch += 1;
@@ -179,17 +172,31 @@ pub fn run_cpu_benchmark(
         workers.push(handle);
     }
 
+    // Release all workers simultaneously, then start measurement clock and 1Hz sampler
+    ready_barrier.wait();
+    let ops_start = ops_counter.load(Ordering::Relaxed);
+    let start = Instant::now();
+    let sampler = start_isolated_sampler(
+        SamplerConfig {
+            harness_cpu,
+            cgroup_v2_dir: fp.cgroup_v2_path.as_ref().map(PathBuf::from),
+            monitor_cpus: fp.cpu.available_cpus.clone(),
+            expected_secs: multi_secs as usize,
+            balloon_or_ksm_detected: !fp.virt.oversell_signals.is_empty(),
+        },
+        Arc::clone(&ops_counter),
+    );
+
     thread::sleep(Duration::from_secs(multi_secs));
     // Stop sampler while workers are still at full load so trailing samples are never partial
     let tel_report = sampler.stop_and_collect();
+    let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
+    let total_multi_ops = ops_counter.load(Ordering::Relaxed).saturating_sub(ops_start);
     stop_flag.store(true, Ordering::Release);
 
     for w in workers {
         let _ = w.join();
     }
-    let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
-
-    let total_multi_ops = ops_counter.load(Ordering::Relaxed);
     let multi_ops_per_sec = total_multi_ops as f64 / elapsed_s;
 
     let result = CpuBenchResult {
@@ -206,6 +213,7 @@ pub fn run_cpu_benchmark(
         burst_to_sustained_decay_pct: round1(tel_report.summary.burst_to_sustained_decay_pct),
         duration_secs: cfg.single_core_secs.max(1) + multi_secs,
         telemetry_samples: tel_report.samples.len(),
+        result_url: None,
     };
 
     (result, tel_report)

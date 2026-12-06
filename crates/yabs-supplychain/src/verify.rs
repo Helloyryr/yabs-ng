@@ -20,6 +20,8 @@ pub enum SupplyChainError {
     InvalidManifest(#[from] serde_json::Error),
     #[error("I/O error verifying artifact: {0}")]
     Io(#[from] std::io::Error),
+    #[error("unverified download blocked for '{0}' (provide --manifest / --gb-sha256 or pass --allow-unverified-download)")]
+    UnverifiedBlocked(String),
     #[error("SHA256 mismatch (got={actual}, expected={expected}); tampered file purged")]
     HashMismatch { actual: String, expected: String },
 }
@@ -66,6 +68,29 @@ pub fn verify_file_sha256_or_purge(
         return Err(SupplyChainError::HashMismatch { actual, expected });
     }
     Ok(actual)
+}
+
+
+/// 零信任产物校验策略：
+/// - 若提供了预期 SHA256，则强制校验（不匹配立即销毁）；
+/// - 若未提供预期 SHA256 且未开启 allow_unverified，则立即销毁产物并拒绝执行；
+/// - 若显式开启 allow_unverified，仍会计算并返回真实 SHA256 写入审计信封。
+pub fn verify_or_enforce_policy(
+    component: &str,
+    path: &Path,
+    expected_sha256: Option<&str>,
+    allow_unverified: bool,
+) -> Result<(String, bool), SupplyChainError> {
+    if let Some(expected) = expected_sha256 {
+        let verified_hash = verify_file_sha256_or_purge(path, expected)?;
+        return Ok((verified_hash, true));
+    }
+    if !allow_unverified {
+        let _ = fs::remove_file(path);
+        return Err(SupplyChainError::UnverifiedBlocked(component.to_string()));
+    }
+    let actual = compute_file_sha256(path)?;
+    Ok((actual, false))
 }
 
 pub fn compute_file_sha256(path: &Path) -> Result<String, std::io::Error> {
@@ -184,5 +209,20 @@ mod tests {
             Err(SupplyChainError::OfflineBlocked(_))
         ));
         assert!(enforce_offline_policy(false, "geekbench6").is_ok());
+    }
+
+    #[test]
+    fn unverified_policy_blocks_and_purges_by_default() {
+        let tmp = std::env::temp_dir().join("yabs_sc_unverified_test.bin");
+        fs::write(&tmp, b"unpinned binary").unwrap();
+        let res = verify_or_enforce_policy("fio", &tmp, None, false);
+        assert!(matches!(res, Err(SupplyChainError::UnverifiedBlocked(_))));
+        assert!(!tmp.exists(), "blocked unverified file must be purged");
+
+        fs::write(&tmp, b"explicitly allowed").unwrap();
+        let (hash, verified) = verify_or_enforce_policy("fio", &tmp, None, true).unwrap();
+        assert_eq!(hash.len(), 64);
+        assert!(!verified);
+        let _ = fs::remove_file(&tmp);
     }
 }

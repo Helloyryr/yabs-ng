@@ -87,7 +87,11 @@ pub fn render_html(report: &FullRunReport) -> String {
         )
         .replace(
             "{{DECAY_SUMMARY}}",
-            &format!("-{:.1}%", cpu.burst_to_sustained_decay_pct),
+            &if cpu.burst_score > 0.0 {
+                format!("-{:.1}%", cpu.burst_to_sustained_decay_pct)
+            } else {
+                "N/A (Ext)".to_string()
+            },
         )
         .replace("{{SVG_TELEMETRY}}", &svg_telemetry)
         .replace("{{SVG_RADAR}}", &svg_radar)
@@ -343,6 +347,18 @@ fn render_envelope_rows(report: &FullRunReport) -> String {
         ("Mitigations Summary", s.cpu.mitigations_summary.clone()),
         ("Mitigations Digest", e.cpu_mitigations_hash.clone()),
         ("Observer Overhead", format!("{:.4}%", e.observer_cpu_overhead_pct)),
+        (
+            "External Tools",
+            if e.external_tools.is_empty() {
+                "none (100% built-in)".to_string()
+            } else {
+                e.external_tools
+                    .iter()
+                    .map(|t| format!("{} [{} sha256:{}]", t.name, t.source, short_hash(&t.sha256)))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            },
+        ),
     ];
     let mut html = String::new();
     for (k, v) in rows {

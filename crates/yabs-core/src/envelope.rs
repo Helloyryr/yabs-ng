@@ -14,6 +14,14 @@ pub enum IsolationMode {
     },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ToolProvenance {
+    pub name: String,
+    pub source: String, // "local-path" | "fetched-ephemeral"
+    pub sha256: String,
+    pub verified: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeasurementEnvelope {
     pub tool_version: String,
@@ -30,6 +38,8 @@ pub struct MeasurementEnvelope {
     pub scaling_governor: String,
     pub numa_nodes: Vec<u32>,
     pub cpu_mitigations_hash: String,
+    #[serde(default)]
+    pub external_tools: Vec<ToolProvenance>,
     pub redacted: bool,
 }
 
@@ -64,5 +74,13 @@ pub fn diff_envelopes(
     check("kernel_release", base.kernel_release.clone(), curr.kernel_release.clone(), "WARN");
     check("cpu_mitigations", base.cpu_mitigations_hash.clone(), curr.cpu_mitigations_hash.clone(), "WARN");
     check("cpuset_effective", base.cpuset_effective.clone(), curr.cpuset_effective.clone(), "INFO");
+    if base.external_tools != curr.external_tools {
+        drifts.push(EnvelopeDrift {
+            field: "external_tools",
+            baseline: format!("{} tools", base.external_tools.len()),
+            current: format!("{} tools", curr.external_tools.len()),
+            severity: "WARN",
+        });
+    }
     drifts
 }

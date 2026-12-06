@@ -168,6 +168,22 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
             sys.host.hostname, ip_display, sys.virt.hypervisor, oversell_tag
         ),
     );
+    if !env.external_tools.is_empty() {
+        let tools_summary: Vec<String> = env
+            .external_tools
+            .iter()
+            .map(|t| {
+                let tag = if t.verified { "verified" } else { "unpinned" };
+                format!("{} ({tag}, {})", t.name, short_hash(&t.sha256))
+            })
+            .collect();
+        write_wrapped(
+            &mut out,
+            "  External Bins : ",
+            "                  ",
+            &tools_summary.join(" │ "),
+        );
+    }
     for note in &report.preflight.notes {
         write_wrapped(
             &mut out,
@@ -210,20 +226,25 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
             cpu.single_core_score, cpu.multi_core_score, cpu.threads_used, cpu.score_label
         ),
     );
-    let decay_label = if cpu.burst_to_sustained_decay_pct < 0.05 {
-        "0.0% decay".to_string()
-    } else {
-        format!("-{:.1}% decay", cpu.burst_to_sustained_decay_pct)
-    };
-    write_wrapped(
-        &mut out,
-        "  Burst vs Sust : ",
-        "                  ",
-        &format!(
-            "{:.1} -> P50 {:.1} │ P95-Floor {:.1} ({})",
-            cpu.burst_score, cpu.sustained_p50_score, cpu.sustained_p95_floor_score, decay_label
-        ),
-    );
+    if cpu.burst_score > 0.0 {
+        let decay_label = if cpu.burst_to_sustained_decay_pct < 0.05 {
+            "0.0% decay".to_string()
+        } else {
+            format!("-{:.1}% decay", cpu.burst_to_sustained_decay_pct)
+        };
+        write_wrapped(
+            &mut out,
+            "  Burst vs Sust : ",
+            "                  ",
+            &format!(
+                "{:.1} -> P50 {:.1} │ P95-Floor {:.1} ({})",
+                cpu.burst_score, cpu.sustained_p50_score, cpu.sustained_p95_floor_score, decay_label
+            ),
+        );
+    }
+    if let Some(url) = &cpu.result_url {
+        write_wrapped(&mut out, "  Result URL    : ", "                  ", url);
+    }
     write_wrapped(
         &mut out,
         "  %Steal (1Hz)  : ",

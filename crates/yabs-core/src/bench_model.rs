@@ -29,6 +29,8 @@ pub struct CpuBenchResult {
     pub burst_to_sustained_decay_pct: f64,
     pub duration_secs: u64,
     pub telemetry_samples: usize,
+    #[serde(default)]
+    pub result_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

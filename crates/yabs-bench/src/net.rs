@@ -20,6 +20,7 @@ pub struct NetBenchConfig {
     pub rtt_only: bool,
     pub probe_timeout_ms: u64,
     pub iperf_secs: u64,
+    pub iperf3_bin: Option<String>,
 }
 
 /// 全球测速区域与主/备镜像池（沿用 YABS 经过验证的公共 10G/100G 节点并补齐区域 Failover）
@@ -110,7 +111,16 @@ pub fn run_network_benchmark(cfg: &NetBenchConfig) -> NetworkBenchResult {
 
     let groups = default_regional_mirrors(cfg.reduced);
     let probe_timeout = Duration::from_millis(cfg.probe_timeout_ms.max(200));
-    let has_iperf3 = !cfg.rtt_only && command_exists("iperf3");
+    let iperf3_cmd: Option<&str> = if cfg.rtt_only {
+        None
+    } else if let Some(ref custom) = cfg.iperf3_bin {
+        Some(custom.as_str())
+    } else if command_exists("iperf3") {
+        Some("iperf3")
+    } else {
+        None
+    };
+    let has_iperf3 = iperf3_cmd.is_some();
 
     // Phase 1: 并发健康探测，为每个区域筛选出首个可达镜像
     let probed: Vec<(Vec<RegionalMirror>, usize, Option<f64>)> = thread::scope(|s| {
@@ -178,7 +188,7 @@ pub fn run_network_benchmark(cfg: &NetBenchConfig) -> NetworkBenchResult {
         let mut tested = None;
         for (offset, cand) in group[healthy_idx..].iter().enumerate() {
             let idx = healthy_idx + offset;
-            let (send, recv, retr, used_port) = run_iperf3_pair(cand, cfg.iperf_secs.max(3));
+            let (send, recv, retr, used_port) = run_iperf3_pair(iperf3_cmd.unwrap(), cand, cfg.iperf_secs.max(3));
             if send.is_some() || recv.is_some() {
                 let st = if send.is_some() && recv.is_some() {
                     if idx > 0 { "ok (failover)" } else { "ok" }
@@ -233,7 +243,7 @@ pub fn run_network_benchmark(cfg: &NetBenchConfig) -> NetworkBenchResult {
     }
 }
 
-fn run_iperf3_pair(m: &RegionalMirror, secs: u64) -> (Option<f64>, Option<f64>, Option<u64>, u16) {
+fn run_iperf3_pair(iperf3_cmd: &str, m: &RegionalMirror, secs: u64) -> (Option<f64>, Option<f64>, Option<u64>, u16) {
     let span = m.port_max.saturating_sub(m.port_min).max(1);
     let mut used_port = m.port_min;
     let mut send_mbps = None;
@@ -241,7 +251,7 @@ fn run_iperf3_pair(m: &RegionalMirror, secs: u64) -> (Option<f64>, Option<f64>, 
 
     for attempt in 0..3u16 {
         let port = m.port_min + ((attempt * 3) % (span + 1));
-        if let Ok((mbps, retr)) = run_iperf3_single(m.host, port, secs, false) {
+        if let Ok((mbps, retr)) = run_iperf3_single(iperf3_cmd, m.host, port, secs, false) {
             send_mbps = Some(mbps);
             retransmits = retr;
             used_port = port;
@@ -252,7 +262,7 @@ fn run_iperf3_pair(m: &RegionalMirror, secs: u64) -> (Option<f64>, Option<f64>, 
     let mut recv_mbps = None;
     for attempt in 0..3u16 {
         let port = m.port_min + (((attempt + 1) * 3) % (span + 1));
-        if let Ok((mbps, _)) = run_iperf3_single(m.host, port, secs, true) {
+        if let Ok((mbps, _)) = run_iperf3_single(iperf3_cmd, m.host, port, secs, true) {
             recv_mbps = Some(mbps);
             used_port = port;
             break;
@@ -262,7 +272,7 @@ fn run_iperf3_pair(m: &RegionalMirror, secs: u64) -> (Option<f64>, Option<f64>, 
     (send_mbps, recv_mbps, retransmits, used_port)
 }
 
-fn run_iperf3_single(host: &str, port: u16, secs: u64, reverse: bool) -> Result<(f64, Option<u64>), String> {
+fn run_iperf3_single(iperf3_cmd: &str, host: &str, port: u16, secs: u64, reverse: bool) -> Result<(f64, Option<u64>), String> {
     let port_s = port.to_string();
     let secs_s = secs.to_string();
     let mut args = vec![
@@ -283,7 +293,7 @@ fn run_iperf3_single(host: &str, port: u16, secs: u64, reverse: bool) -> Result<
         args.push("-R");
     }
 
-    let out = run_with_timeout("iperf3", &args, Duration::from_secs(secs + 8))
+    let out = run_with_timeout(iperf3_cmd, &args, Duration::from_secs(secs + 8))
         .map_err(|e| e.to_string())?;
     if out.timed_out {
         return Err("timeout".to_string());
@@ -349,6 +359,7 @@ mod tests {
             rtt_only: false,
             probe_timeout_ms: 500,
             iperf_secs: 3,
+            iperf3_bin: None,
         });
         assert!(res.offline_skipped);
         assert!(res.nodes.is_empty());

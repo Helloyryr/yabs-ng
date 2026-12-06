@@ -71,6 +71,7 @@ pub fn build_envelope(
         scaling_governor: fp.cpu.scaling_governor.clone(),
         numa_nodes: fp.cpu.numa_nodes.clone(),
         cpu_mitigations_hash: fp.cpu.mitigations_hash.clone(),
+        external_tools: Vec::new(),
         redacted,
     }
 }

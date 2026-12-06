@@ -9,7 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use yabs_bench::cpu::{run_cpu_benchmark, CpuBenchConfig, NATIVE_OPS_PER_INDEX_PT};
 use yabs_bench::disk::{run_disk_benchmark, DiskBenchConfig};
+use yabs_bench::geekbench::{run_geekbench_with_telemetry, GeekbenchConfig};
 use yabs_bench::net::{run_network_benchmark, NetBenchConfig};
+use yabs_bench::tools::{resolve_external_tools, ToolResolveConfig};
 use yabs_core::bench_model::{DiskBenchResult, FullRunReport, TelemetryPoint};
 use yabs_core::envelope::{diff_envelopes, IsolationMode, MeasurementEnvelope};
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
@@ -17,6 +19,8 @@ use yabs_core::rating::{evaluate, RatingContext, ScoreScale, StabilityTelemetry}
 use yabs_privacy::redact::{redact_full_report, redact_system_fingerprint};
 use yabs_report::html_svg::render_html;
 use yabs_report::terminal::render_terminal;
+use yabs_supplychain::manifest::ComponentManifest;
+use yabs_supplychain::verify::{verify_and_parse_manifest, verify_file_sha256_or_purge};
 use yabs_telemetry::sampler::{start_isolated_sampler, SamplerConfig};
 
 #[derive(Parser)]
@@ -32,9 +36,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Run deterministic offline-first benchmark suite (CPU + Telemetry + Disk + optional Net)
+    /// Run deterministic offline-first benchmark suite (CPU/GB + Telemetry + Disk + optional Net)
     Run {
-        /// Enable network tests (failover probe + iperf3 throughput if installed)
+        /// Enable network tests (failover probe + iperf3 throughput if available)
         #[arg(long, default_value_t = false)]
         net: bool,
         /// Reduce network locations to 3 primary regions (EU-West, US-East, AP-SG)
@@ -43,19 +47,46 @@ enum Commands {
         /// Only run TCP RTT failover probes (skip iperf3 bandwidth transfers)
         #[arg(long, default_value_t = false)]
         rtt_only: bool,
+        /// Run official Geekbench 6 or 7 wrapped with 1Hz isolated telemetry
+        #[arg(long, value_parser = parse_gb_version)]
+        gb: Option<u8>,
+        /// Explicitly allow uploading results (required for unlicensed Geekbench Tryout)
+        #[arg(long, default_value_t = false)]
+        upload: bool,
+        /// Path to Geekbench Pro license file ('<email> <key>') for offline --no-upload scoring
+        #[arg(long)]
+        gb_license: Option<PathBuf>,
+        /// Pin expected SHA256 for downloaded Geekbench tarball (zero-trust gate)
+        #[arg(long)]
+        gb_sha256: Option<String>,
+        /// Fetch ephemeral static fio/iperf3 binaries if not installed locally (wiped on exit)
+        #[arg(long, default_value_t = false)]
+        fetch_tools: bool,
+        /// Path to Ed25519-signed component manifest JSON for zero-trust tool fetching
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// Hex-encoded Ed25519 signature for --manifest
+        #[arg(long)]
+        manifest_sig: Option<String>,
+        /// Hex-encoded Ed25519 public key for --manifest
+        #[arg(long)]
+        pubkey: Option<String>,
+        /// Explicitly allow downloading unpinned upstream tools (SHA256 still recorded in envelope)
+        #[arg(long, default_value_t = false)]
+        allow_unverified_download: bool,
         /// Disable privacy redaction (redaction is ON by default)
         #[arg(long, default_value_t = false)]
         no_redact: bool,
         /// Deterministic PRNG seed (decimal or 0x hex)
         #[arg(long, default_value_t = 0x5941_4253, value_parser = parse_seed)]
         seed: u64,
-        /// Multi-core sustained CPU benchmark duration in seconds
+        /// Multi-core sustained native CPU benchmark duration in seconds
         #[arg(long, default_value_t = 12)]
         cpu_secs: u64,
         /// Override disk test file size in MiB (default determined by preflight guard)
         #[arg(long)]
         disk_mb: Option<u64>,
-        /// Force built-in O_DIRECT QD=1 disk engine even if fio is installed
+        /// Force built-in O_DIRECT QD=1 disk engine even if fio is available
         #[arg(long, default_value_t = false)]
         force_native_disk: bool,
         /// Skip disk benchmark
@@ -97,12 +128,23 @@ enum Commands {
         #[arg(long, default_value_t = 10.0)]
         regression_threshold_pct: f64,
     },
-    /// Verify artifact SHA256 (mismatched file is immediately purged)
+    /// Verify artifact SHA256 or Ed25519-signed component manifest (zero-trust gate)
     Verify {
+        /// Path to local file to verify against --sha256
         #[arg(long)]
-        file: PathBuf,
+        file: Option<PathBuf>,
+        /// Expected 64-char hex SHA256 (mismatched file is immediately purged)
         #[arg(long)]
-        sha256: String,
+        sha256: Option<String>,
+        /// Path to component manifest JSON to verify against --sig and --pubkey
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// 128-char hex Ed25519 signature
+        #[arg(long)]
+        sig: Option<String>,
+        /// 64-char hex Ed25519 public key
+        #[arg(long)]
+        pubkey: Option<String>,
     },
     /// Demo dynamic downgrade verdict engine locally
     DemoVerdict,
@@ -129,6 +171,25 @@ struct PerfDelta {
     regression_detected: bool,
 }
 
+fn load_verified_manifest(
+    manifest_path: &Option<PathBuf>,
+    sig_hex: &Option<String>,
+    pubkey_hex: &Option<String>,
+) -> Result<Option<ComponentManifest>, String> {
+    let Some(path) = manifest_path else {
+        return Ok(None);
+    };
+    let sig = sig_hex
+        .as_deref()
+        .ok_or_else(|| "--manifest requires --manifest-sig <hex>".to_string())?;
+    let pk = pubkey_hex
+        .as_deref()
+        .ok_or_else(|| "--manifest requires --pubkey <hex>".to_string())?;
+    let raw = fs::read(path).map_err(|e| format!("failed to read manifest {:?}: {e}", path))?;
+    let parsed = verify_and_parse_manifest(pk, &raw, sig).map_err(|e| e.to_string())?;
+    Ok(Some(parsed))
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
@@ -136,6 +197,15 @@ fn main() -> ExitCode {
             net,
             reduce_net,
             rtt_only,
+            gb,
+            upload,
+            gb_license,
+            gb_sha256,
+            fetch_tools,
+            manifest,
+            manifest_sig,
+            pubkey,
+            allow_unverified_download,
             no_redact,
             seed,
             cpu_secs,
@@ -147,12 +217,21 @@ fn main() -> ExitCode {
             no_html,
             fail_on_downgrade,
         } => {
-            let offline = !net;
+            let offline_net = !net;
             let redact_enabled = !no_redact;
             let pure_json_stdout = json_out
                 .as_ref()
                 .map(|p| p.as_os_str() == "-")
                 .unwrap_or(false);
+
+            let verified_manifest =
+                match load_verified_manifest(&manifest, &manifest_sig, &pubkey) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        eprintln!("❌ Supply-chain manifest error: {e}");
+                        return ExitCode::from(4);
+                    }
+                };
 
             let show_progress = !pure_json_stdout;
             let progress = |msg: &str| {
@@ -167,23 +246,72 @@ fn main() -> ExitCode {
             let fp = yabs_sys::collect_system_fingerprint(&cwd);
             let mut envelope =
                 yabs_sys::build_envelope(env!("CARGO_PKG_VERSION"), seed, redact_enabled, &fp);
-            let preflight = yabs_sys::preflight::build_preflight_plan(&fp);
+            let mut preflight = yabs_sys::preflight::build_preflight_plan(&fp);
 
-            let single_secs = (cpu_secs / 2).clamp(2, 8);
-            let total_cpu_s = single_secs + cpu_secs.max(2);
-            progress(&format!(
-                "[2/4] Running deterministic CPU benchmark & 1Hz telemetry (~{total_cpu_s}s)..."
-            ));
-            let (cpu_res, tel_report) = run_cpu_benchmark(
-                &CpuBenchConfig {
-                    seed,
-                    single_core_secs: single_secs,
-                    multi_core_secs: cpu_secs.max(2),
-                },
-                &fp,
-                &preflight,
-                &envelope.isolation_mode,
-            );
+            let resolved_tools = resolve_external_tools(&ToolResolveConfig {
+                fetch_missing: fetch_tools,
+                offline: offline_net && !fetch_tools,
+                allow_unverified: allow_unverified_download,
+                manifest: verified_manifest.as_ref(),
+                need_fio: !skip_disk && !preflight.skip_disk && !force_native_disk,
+                need_iperf3: net && !rtt_only,
+            });
+            envelope.external_tools.extend(resolved_tools.provenance.clone());
+            preflight.notes.extend(resolved_tools.notes.clone());
+
+            // Phase 2: CPU Benchmark (either official Geekbench 6/7 or built-in deterministic engine)
+            let (cpu_res, tel_report, score_scale) = if let Some(gb_ver) = gb {
+                progress(&format!(
+                    "[2/4] Running official Geekbench {gb_ver} with 1Hz isolated telemetry..."
+                ));
+                match run_geekbench_with_telemetry(
+                    &GeekbenchConfig {
+                        major_version: gb_ver,
+                        allow_upload: upload,
+                        license_file: gb_license,
+                        expected_sha256: gb_sha256,
+                        allow_unverified: allow_unverified_download,
+                        manifest: verified_manifest.as_ref(),
+                    },
+                    &fp,
+                    &envelope.isolation_mode,
+                ) {
+                    Ok((res, tel, prov)) => {
+                        envelope.external_tools.push(prov);
+                        let scale = if gb_ver == 7 {
+                            ScoreScale::Geekbench7
+                        } else {
+                            ScoreScale::Geekbench6
+                        };
+                        (res, tel, scale)
+                    }
+                    Err(e) => {
+                        if show_progress {
+                            eprint!("\r\x1b[2K");
+                        }
+                        eprintln!("❌ Geekbench {gb_ver} aborted: {e}");
+                        return ExitCode::from(4);
+                    }
+                }
+            } else {
+                let single_secs = (cpu_secs / 2).clamp(2, 8);
+                let total_cpu_s = single_secs + cpu_secs.max(2);
+                progress(&format!(
+                    "[2/4] Running deterministic CPU benchmark & 1Hz telemetry (~{total_cpu_s}s)..."
+                ));
+                let (res, tel) = run_cpu_benchmark(
+                    &CpuBenchConfig {
+                        seed,
+                        single_core_secs: single_secs,
+                        multi_core_secs: cpu_secs.max(2),
+                    },
+                    &fp,
+                    &preflight,
+                    &envelope.isolation_mode,
+                );
+                (res, tel, ScoreScale::NativeIndex)
+            };
+
             envelope.observer_cpu_overhead_pct =
                 (tel_report.observer_cpu_overhead_pct * 10_000.0).round() / 10_000.0;
 
@@ -201,6 +329,7 @@ fn main() -> ExitCode {
                 })
                 .collect();
 
+            // Phase 3: Disk I/O
             let disk_res = if skip_disk || preflight.skip_disk {
                 DiskBenchResult {
                     engine: "native-direct-rw".to_string(),
@@ -228,12 +357,13 @@ fn main() -> ExitCode {
                     iodepth: preflight.disk_iodepth,
                     secs_per_block_size: 4,
                     force_native: force_native_disk,
+                    fio_bin: resolved_tools.fio_bin.clone(),
                 })
             };
 
             let disk_4k = disk_res.blocks.first();
             let verdict = evaluate(&RatingContext {
-                scale: ScoreScale::NativeIndex,
+                scale: score_scale,
                 single_score: cpu_res.single_core_score,
                 telemetry: &tel_report.summary,
                 has_avx2: fp.cpu.avx2_supported,
@@ -242,7 +372,8 @@ fn main() -> ExitCode {
                 disk_is_fio_qd64: disk_res.engine.starts_with("fio"),
             });
 
-            if !offline {
+            // Phase 4: Network
+            if !offline_net {
                 let msg = if rtt_only {
                     "[4/4] Running concurrent regional TCP RTT failover probes..."
                 } else {
@@ -251,11 +382,12 @@ fn main() -> ExitCode {
                 progress(msg);
             }
             let net_res = run_network_benchmark(&NetBenchConfig {
-                offline,
+                offline: offline_net,
                 reduced: reduce_net,
                 rtt_only,
                 probe_timeout_ms: 800,
                 iperf_secs: 5,
+                iperf3_bin: resolved_tools.iperf3_bin.clone(),
             });
 
             let mut report = FullRunReport {
@@ -449,15 +581,44 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Commands::Verify { file, sha256 } => {
-            match yabs_supplychain::verify::verify_file_sha256_or_purge(&file, &sha256) {
-                Ok(actual) => {
-                    println!("✅ Verified SHA256: {actual}");
-                    ExitCode::SUCCESS
+        Commands::Verify {
+            file,
+            sha256,
+            manifest,
+            sig,
+            pubkey,
+        } => {
+            if let Some(m_path) = manifest {
+                match load_verified_manifest(&Some(m_path), &sig, &pubkey) {
+                    Ok(Some(m)) => {
+                        println!(
+                            "✅ Verified Ed25519 manifest ({} components, published {})",
+                            m.components.len(),
+                            m.published_utc
+                        );
+                        return ExitCode::SUCCESS;
+                    }
+                    Ok(None) => unreachable!(),
+                    Err(e) => {
+                        eprintln!("❌ Manifest verification failed: {e}");
+                        return ExitCode::from(4);
+                    }
                 }
-                Err(e) => {
-                    eprintln!("❌ Supply-chain verification failed: {e}");
-                    ExitCode::from(4)
+            }
+            match (file, sha256) {
+                (Some(f), Some(h)) => match verify_file_sha256_or_purge(&f, &h) {
+                    Ok(actual) => {
+                        println!("✅ Verified SHA256: {actual}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("❌ Supply-chain verification failed: {e}");
+                        ExitCode::from(4)
+                    }
+                },
+                _ => {
+                    eprintln!("Usage: yabs-ng verify --file <path> --sha256 <hex>  OR  --manifest <path> --sig <hex> --pubkey <hex>");
+                    ExitCode::FAILURE
                 }
             }
         }
@@ -491,6 +652,14 @@ fn pct_change(base: f64, curr: f64) -> f64 {
     (((curr - base) / base) * 1000.0).round() / 10.0
 }
 
+fn parse_gb_version(raw: &str) -> Result<u8, String> {
+    match raw.trim() {
+        "6" => Ok(6),
+        "7" => Ok(7),
+        _ => Err(format!("unsupported Geekbench version '{raw}' (supported: 6, 7)")),
+    }
+}
+
 fn parse_seed(raw: &str) -> Result<u64, String> {
     let s = raw.trim();
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
@@ -506,10 +675,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_decimal_and_hex_seeds() {
+    fn parses_decimal_and_hex_seeds_and_gb_version() {
         assert_eq!(parse_seed("0x59414253").unwrap(), 0x5941_4253);
         assert_eq!(parse_seed("0X12345678").unwrap(), 0x1234_5678);
         assert_eq!(parse_seed("42").unwrap(), 42);
         assert!(parse_seed("0xZZZ").is_err());
+        assert_eq!(parse_gb_version("6").unwrap(), 6);
+        assert_eq!(parse_gb_version("7").unwrap(), 7);
+        assert!(parse_gb_version("4").is_err());
     }
 }

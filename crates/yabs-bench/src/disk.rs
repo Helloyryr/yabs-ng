@@ -73,23 +73,33 @@ pub struct DiskBenchConfig {
     pub iodepth: usize,
     pub secs_per_block_size: u64,
     pub force_native: bool,
+    pub fio_bin: Option<String>,
 }
 
 /// 优先在 Linux 上调用本地 fio（兼容原版 YABS QD=64 2-job + 不可压缩防作弊 + 精确 JSON P50/P99）；
 /// 若无本地 fio 或启用 --force-native-disk，则回退至原生 O_DIRECT 引擎并显式标注 QD=1 sync。
 pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
     #[cfg(target_os = "linux")]
-    if !cfg.force_native && command_exists("fio") {
-        if let Some(fio_res) = run_fio_benchmark(cfg) {
-            return fio_res;
+    if !cfg.force_native {
+        let fio_cmd = cfg
+            .fio_bin
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| if command_exists("fio") { Some("fio") } else { None });
+        if let Some(cmd) = fio_cmd {
+            if let Some(fio_res) = run_fio_benchmark(cfg, cmd) {
+                return fio_res;
+            }
         }
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (&cfg.fio_bin, cfg.iodepth);
 
     run_native_disk_benchmark(cfg)
 }
 
 #[cfg(target_os = "linux")]
-fn run_fio_benchmark(cfg: &DiskBenchConfig) -> Option<DiskBenchResult> {
+fn run_fio_benchmark(cfg: &DiskBenchConfig, fio_cmd: &str) -> Option<DiskBenchResult> {
     let file_size_mb = cfg.file_size_mb.max(64);
     let iodepth = cfg.iodepth.max(1);
     let runtime_s = cfg.secs_per_block_size.max(3);
@@ -135,7 +145,7 @@ fn run_fio_benchmark(cfg: &DiskBenchConfig) -> Option<DiskBenchResult> {
             "--output-format=json",
         ];
 
-        let out = run_with_timeout("fio", &args, Duration::from_secs(runtime_s + 15)).ok()?;
+        let out = run_with_timeout(fio_cmd, &args, Duration::from_secs(runtime_s + 15)).ok()?;
         if !out.success {
             return None;
         }
@@ -526,6 +536,7 @@ mod tests {
             iodepth: 16,
             secs_per_block_size: 1,
             force_native: true,
+            fio_bin: None,
         });
         assert!(res.skipped_reason.is_none());
         assert_eq!(res.blocks.len(), 4);

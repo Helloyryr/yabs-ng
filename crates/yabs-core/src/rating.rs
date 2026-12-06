@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub enum ScoreScale {
     Geekbench5,
     Geekbench6,
+    Geekbench7,
     /// Honest built-in deterministic score (never disguised as GB6-eq)
     NativeIndex,
 }
@@ -58,7 +59,7 @@ pub struct Verdict {
 pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
     let (low_max, mid_max, high_max) = match ctx.scale {
         ScoreScale::Geekbench5 => (750.0, 1350.0, 2000.0),
-        ScoreScale::Geekbench6 => (950.0, 1650.0, 2500.0),
+        ScoreScale::Geekbench6 | ScoreScale::Geekbench7 => (950.0, 1650.0, 2500.0),
         // Native Index v2 thresholds (calibrated against SIMD + L2/L3 + Crypto workload)
         ScoreScale::NativeIndex => (900.0, 1650.0, 2600.0),
     };
@@ -110,7 +111,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         || tel.freq_drop_pct > 15.0
         || tel.burst_to_sustained_decay_pct > 20.0
     {
-        flags.push("Throttled / Contention");
+        flags.push("Contention");
         warnings.push(format!(
             "Compute throttling or contention detected (cgroup {:.1}%, CPU PSI {:.1}%, freq drop {:.1}%, decay {:.1}%)",
             tel.cgroup_throttled_pct,
@@ -121,7 +122,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
     }
 
     if tel.sustained_p95_floor_drop_pct > 30.0 {
-        flags.push("High Jitter / Tail Drop");
+        flags.push("High Jitter");
         warnings.push(format!(
             "Sustained throughput P95-Floor dropped {:.1}% below P50 median (severe scheduling jitter)",
             tel.sustained_p95_floor_drop_pct
@@ -129,7 +130,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
     }
 
     if tel.balloon_or_ksm_detected && (tel.psi_mem_some_pct > 5.0 || tel.avg_steal_pct > 3.0) {
-        flags.push("Memory Oversell Risk");
+        flags.push("Mem Oversell");
         warnings.push(
             "Host memory ballooning/KSM detected alongside active resource contention".to_string(),
         );
@@ -143,7 +144,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
 
     let downgraded = !flags.is_empty();
     let final_title = if downgraded {
-        format!("{} · [WARN] {} (Stability Downgraded)", short_label, flags.join(" / "))
+        format!("{} · [WARN] {} (Stability Downgraded)", short_label, flags.join(" + "))
     } else {
         format!("{} · [PASS] Stable Performance", short_label)
     };
