@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub struct StageTimings {
     pub preflight_ms: u64,
     pub cpu_ms: u64,
+    #[serde(default)]
+    pub memory_ms: u64,
     pub disk_ms: u64,
     pub network_ms: u64,
     pub total_ms: u64,
@@ -40,6 +42,22 @@ pub struct CpuBenchResult {
     pub telemetry_samples: usize,
     #[serde(default)]
     pub result_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MemoryBenchResult {
+    pub engine: String,
+    pub threads_used: usize,
+    pub buffer_mb: u64,
+    pub seq_read_gbps: f64,
+    pub seq_write_gbps: f64,
+    /// STREAM Copy convention: 2 * bytes_per_array / elapsed (total memory bus traffic)
+    pub seq_copy_gbps: f64,
+    pub l1_lat_ns: f64,
+    pub l2_lat_ns: f64,
+    pub l3_lat_ns: f64,
+    pub dram_lat_ns: f64,
+    pub skipped_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +116,8 @@ pub struct FullRunReport {
     pub system: SystemFingerprint,
     pub preflight: PreflightPlan,
     pub cpu: CpuBenchResult,
+    #[serde(default)]
+    pub memory: Option<MemoryBenchResult>,
     pub stability: StabilityTelemetry,
     #[serde(default)]
     pub telemetry_series: Vec<TelemetryPoint>,

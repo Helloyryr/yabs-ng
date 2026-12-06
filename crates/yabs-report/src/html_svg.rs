@@ -64,6 +64,7 @@ pub fn render_html(report: &FullRunReport) -> String {
 
     let svg_telemetry = render_telemetry_svg(&report.telemetry_series);
     let svg_radar = render_radar_svg(report);
+    let mem_section = render_memory_html(report);
     let disk_section = render_disk_html(report);
     let net_section = render_net_html(report);
     let env_rows = render_envelope_rows(report);
@@ -109,6 +110,7 @@ pub fn render_html(report: &FullRunReport) -> String {
         .replace("{{SVG_TELEMETRY}}", &svg_telemetry)
         .replace("{{SVG_RADAR}}", &svg_radar)
         .replace("{{DISK_ENGINE}}", &escape_html(&disk_title))
+        .replace("{{MEMORY_SECTION}}", &mem_section)
         .replace("{{DISK_SECTION}}", &disk_section)
         .replace("{{NET_SECTION}}", &net_section)
         .replace("{{ENVELOPE_ROWS}}", &env_rows)
@@ -298,6 +300,31 @@ fn render_radar_svg(report: &FullRunReport) -> String {
     )
 }
 
+fn render_memory_html(report: &FullRunReport) -> String {
+    let Some(mem) = &report.memory else {
+        return String::new();
+    };
+    if let Some(reason) = &mem.skipped_reason {
+        return format!(
+            "<section class=\"card\"><h2>Memory Bandwidth &amp; Cache Latency</h2><p class=\"mono\">Skipped: {}</p></section>",
+            escape_html(reason)
+        );
+    }
+    format!(
+        "<section class=\"card\"><h2>Memory Bandwidth &amp; Cache Latency <span class=\"mono\" style=\"font-size:12px;color:#93a3c8\">({} · {}T · {} MiB)</span></h2>        <table><thead><tr><th class=\"num\">Seq Read</th><th class=\"num\">Seq Write</th><th class=\"num\">Seq Copy</th><th class=\"num\">L1 Lat</th><th class=\"num\">L2 Lat</th><th class=\"num\">L3 Lat</th><th class=\"num\">DRAM Lat</th></tr></thead>        <tbody><tr><td class=\"num\">{:.2} GB/s</td><td class=\"num\">{:.2} GB/s</td><td class=\"num\">{:.2} GB/s</td><td class=\"num\">{:.2} ns</td><td class=\"num\">{:.2} ns</td><td class=\"num\">{:.2} ns</td><td class=\"num\">{:.1} ns</td></tr></tbody></table></section>",
+        escape_html(&mem.engine),
+        mem.threads_used,
+        mem.buffer_mb,
+        mem.seq_read_gbps,
+        mem.seq_write_gbps,
+        mem.seq_copy_gbps,
+        mem.l1_lat_ns,
+        mem.l2_lat_ns,
+        mem.l3_lat_ns,
+        mem.dram_lat_ns,
+    )
+}
+
 fn render_disk_html(report: &FullRunReport) -> String {
     if let Some(reason) = &report.disk.skipped_reason {
         return format!("<p class=\"mono\">Skipped: {}</p>", escape_html(reason));
@@ -378,10 +405,17 @@ fn render_envelope_rows(report: &FullRunReport) -> String {
     let t = &report.timings;
     let timing_summary = if t.total_ms > 0 {
         format!(
-            "Total {} (Preflight {}, CPU {}, Disk {}, Net {})",
+            "Total {} (Preflight {}, CPU {}, Mem {}, Disk {}, Net {})",
             format_duration_ms(t.total_ms),
             format_duration_ms(t.preflight_ms),
             format_duration_ms(t.cpu_ms),
+            if report.memory.as_ref().and_then(|m| m.skipped_reason.as_ref()).is_none()
+                && report.memory.is_some()
+            {
+                format_duration_ms(t.memory_ms)
+            } else {
+                "skipped".to_string()
+            },
             if report.disk.skipped_reason.is_some() {
                 "skipped".to_string()
             } else {
@@ -411,6 +445,22 @@ fn render_envelope_rows(report: &FullRunReport) -> String {
         ("Mitigations Summary", s.cpu.mitigations_summary.clone()),
         ("Mitigations Digest", e.cpu_mitigations_hash.clone()),
         ("Observer Overhead", format!("{:.4}%", e.observer_cpu_overhead_pct)),
+        (
+            "Memory Bench",
+            match &report.memory {
+                Some(m) if m.skipped_reason.is_none() => format!(
+                    "R {:.2} / W {:.2} / C {:.2} GB/s | L1 {:.2} / L2 {:.2} / L3 {:.2} / DRAM {:.1} ns",
+                    m.seq_read_gbps,
+                    m.seq_write_gbps,
+                    m.seq_copy_gbps,
+                    m.l1_lat_ns,
+                    m.l2_lat_ns,
+                    m.l3_lat_ns,
+                    m.dram_lat_ns
+                ),
+                _ => "skipped".to_string(),
+            },
+        ),
         ("Stage Timings", timing_summary),
         (
             "External Tools",

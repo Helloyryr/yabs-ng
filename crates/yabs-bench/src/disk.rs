@@ -6,11 +6,15 @@ use std::io::Write;
 use std::ops::{Deref, DerefMut};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Barrier};
+use std::thread;
 use std::time::{Duration, Instant};
 use yabs_core::bench_model::{DiskBenchResult, DiskBlockResult};
 
 #[cfg(target_os = "linux")]
 use crate::cmd::{command_exists, run_with_timeout};
+#[cfg(target_os = "linux")]
+use crate::uring;
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::OpenOptionsExt;
 #[cfg(target_os = "macos")]
@@ -25,13 +29,13 @@ pub const FIO_ENGINE_CANDIDATES: &[(&str, bool)] = &[
     ("psync", false),
 ];
 
-struct AlignedBuf {
+pub(crate) struct AlignedBuf {
     ptr: *mut u8,
     layout: Layout,
 }
 
 impl AlignedBuf {
-    fn new(size: usize) -> Self {
+    pub(crate) fn new(size: usize) -> Self {
         assert!(size > 0 && size % ALIGNMENT == 0);
         let layout = Layout::from_size_align(size, ALIGNMENT).expect("invalid aligned layout");
         // SAFETY: layout size is non-zero and 4096-byte aligned; handle_alloc_error guards null
@@ -83,8 +87,10 @@ pub struct DiskBenchConfig {
     pub fio_bin: Option<String>,
 }
 
-/// 优先在 Linux 上调用本地 fio（兼容原版 YABS QD=64 2-job + 不可压缩防作弊 + 精确 JSON P50/P99）；
-/// 若无本地 fio 或启用 --force-native-disk，则回退至原生 O_DIRECT 引擎并显式标注 QD=1 sync。
+/// 三级磁盘基准调度：
+/// 1) Linux 存在 fio 且未强制原生时优先调用 fio（io_uring -> libaio -> psync）；
+/// 2) 否则在 Linux 5.1+ 优先使用零外部依赖原生 `io_uring` 高队列异步引擎（QD=64）；
+/// 3) 在旧内核（如 Rocky 8 4.18）、禁用 io_uring 的容器或 macOS 上，无缝回退至多线程并发 O_DIRECT（QD=8）。
 pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
     #[cfg(target_os = "linux")]
     if !cfg.force_native {
@@ -100,7 +106,7 @@ pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
         }
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = (&cfg.fio_bin, cfg.iodepth);
+    let _ = &cfg.fio_bin;
 
     run_native_disk_benchmark(cfg)
 }
@@ -217,7 +223,6 @@ fn run_fio_benchmark(cfg: &DiskBenchConfig, fio_cmd: &str) -> Option<DiskBenchRe
     })
 }
 
-/// 纯函数解析 `fio --output-format=json`（跨平台可单测，避免原版 YABS 脆弱的分号切片）
 pub fn parse_fio_json(label: &str, raw_json: &str) -> Option<DiskBlockResult> {
     let start = raw_json.find('{')?;
     let val: Value = serde_json::from_str(&raw_json[start..]).ok()?;
@@ -312,8 +317,8 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
 
     if let Err(e) = create_incompressible_file(&test_path, file_bytes, &pool) {
         return DiskBenchResult {
-            engine: "native-direct-rw".to_string(),
-            queue_depth: "QD=1 sync".to_string(),
+            engine: "native-direct-mt".to_string(),
+            queue_depth: "error".to_string(),
             test_file_size_mb: file_size_mb,
             direct_io_requested: true,
             direct_io_effective: false,
@@ -327,8 +332,8 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
         Ok(pair) => pair,
         Err(e) => {
             return DiskBenchResult {
-                engine: "native-direct-rw".to_string(),
-                queue_depth: "QD=1 sync".to_string(),
+                engine: "native-direct-mt".to_string(),
+                queue_depth: "error".to_string(),
                 test_file_size_mb: file_size_mb,
                 direct_io_requested: true,
                 direct_io_effective: false,
@@ -342,7 +347,6 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
     let psi_start = read_psi_io_some_total_us();
     let wall_start = Instant::now();
 
-    let mut blocks = Vec::new();
     let specs: &[(&str, usize)] = &[
         ("4K", 4096),
         ("64K", 65_536),
@@ -351,11 +355,48 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
     ];
     let dur = Duration::from_secs(cfg.secs_per_block_size.max(1));
 
+    // 优先尝试 Linux 原生 io_uring 高队列引擎；不可用时无缝回退至多线程并发 pread/pwrite
+    #[cfg(target_os = "linux")]
+    let mut use_uring = uring::probe_supported();
+    #[cfg(not(target_os = "linux"))]
+    let use_uring = false;
+
+    let mut blocks = Vec::new();
+    let mt_threads = cfg.iodepth.clamp(1, 8);
+
     for &(label, bs) in specs {
         if (bs as u64) > file_bytes {
             continue;
         }
-        if let Some(res) = run_mixed_random_rw(&file, file_bytes, bs, label, cfg.seed, &pool, dur) {
+        #[cfg(target_os = "linux")]
+        if use_uring {
+            if let Some(res) = uring::run_uring_mixed_random_rw(
+                &file,
+                file_bytes,
+                bs,
+                label,
+                cfg.seed,
+                &pool,
+                cfg.iodepth,
+                dur,
+            ) {
+                blocks.push(res);
+                continue;
+            }
+            // 若底层文件系统拒绝 io_uring，后续块全部回退至多线程并发引擎
+            use_uring = false;
+        }
+
+        if let Some(res) = run_mt_mixed_random_rw(
+            &file,
+            file_bytes,
+            bs,
+            label,
+            cfg.seed,
+            &pool,
+            mt_threads,
+            dur,
+        ) {
             blocks.push(res);
         }
     }
@@ -364,9 +405,21 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
     let wall_us = wall_start.elapsed().as_micros().max(1) as f64;
     let psi_io_pct = round1((psi_delta_us as f64 / wall_us) * 100.0);
 
+    let (engine, queue_depth) = if use_uring {
+        (
+            "native-io_uring (incompressible-chacha8)".to_string(),
+            format!("QD={} async (native io_uring)", cfg.iodepth.clamp(4, 64)),
+        )
+    } else {
+        (
+            "native-direct-mt (incompressible-chacha8)".to_string(),
+            format!("QD={mt_threads} sync-mt ({mt_threads} threads)"),
+        )
+    };
+
     DiskBenchResult {
-        engine: "native-direct-rw (incompressible-chacha8)".to_string(),
-        queue_depth: "QD=1 sync (install fio for QD=64)".to_string(),
+        engine,
+        queue_depth,
         test_file_size_mb: file_size_mb,
         direct_io_requested: true,
         direct_io_effective: direct_effective,
@@ -426,13 +479,15 @@ fn open_direct_rw(path: &Path) -> std::io::Result<(File, bool)> {
     Ok((f, false))
 }
 
-fn run_mixed_random_rw(
+/// 跨平台多线程并发 pread/pwrite 引擎（在禁用 io_uring 的容器、旧内核或 macOS 上提供并发高吞吐）
+fn run_mt_mixed_random_rw(
     file: &File,
     file_bytes: u64,
     bs: usize,
     label: &str,
     seed: u64,
     pool: &[u8],
+    threads: usize,
     duration: Duration,
 ) -> Option<DiskBlockResult> {
     let num_blocks = file_bytes / bs as u64;
@@ -440,59 +495,91 @@ fn run_mixed_random_rw(
         return None;
     }
 
-    let mut io_buf = AlignedBuf::new(bs);
-    io_buf.copy_from_slice(&pool[..bs]);
+    let n_threads = threads.clamp(1, 8);
+    let barrier = Arc::new(Barrier::new(n_threads));
+    let cap_per_thread = (100_000 / n_threads).max(4096);
 
-    let mut rng = ChaCha8Rng::new(seed, 0xD15C_1000 ^ bs as u64);
-    let mut latencies_us: Vec<u64> = Vec::with_capacity(8192);
+    let per_thread: Vec<(u64, u64, Vec<u64>)> = thread::scope(|s| {
+        let mut handles = Vec::with_capacity(n_threads);
+        for tid in 0..n_threads {
+            let bar = Arc::clone(&barrier);
+            handles.push(s.spawn(move || {
+                let mut io_buf = AlignedBuf::new(bs);
+                let shift = (tid * 4096) % pool.len();
+                let first = (pool.len() - shift).min(bs);
+                io_buf[..first].copy_from_slice(&pool[shift..shift + first]);
+                if first < bs {
+                    io_buf[first..bs].copy_from_slice(&pool[..bs - first]);
+                }
 
-    let mut reads = 0u64;
-    let mut writes = 0u64;
-    let start = Instant::now();
-    let deadline = start + duration;
+                let mut rng = ChaCha8Rng::new(seed, 0xD15C_2000 ^ (bs as u64) ^ ((tid as u64) << 24));
+                let mut lats: Vec<u64> = Vec::with_capacity(4096);
+                let mut reads = 0u64;
+                let mut writes = 0u64;
 
-    while Instant::now() < deadline {
-        let r = rng.next_u64();
-        let blk_idx = r % num_blocks;
-        let offset = blk_idx * bs as u64;
-        let is_read = (r & 1) == 0;
+                bar.wait();
+                let deadline = Instant::now() + duration;
 
-        let op_t0 = Instant::now();
-        let ok = if is_read {
-            read_exact_at(file, &mut io_buf, offset).is_ok()
-        } else {
-            write_all_at(file, &io_buf, offset).is_ok()
-        };
-        if !ok {
-            break;
+                while Instant::now() < deadline {
+                    let r = rng.next_u64();
+                    let blk_idx = r % num_blocks;
+                    let offset = blk_idx * bs as u64;
+                    let is_read = (r & 1) == 0;
+
+                    let op_t0 = Instant::now();
+                    let ok = if is_read {
+                        read_exact_at(file, &mut io_buf, offset).is_ok()
+                    } else {
+                        write_all_at(file, &io_buf, offset).is_ok()
+                    };
+                    if !ok {
+                        break;
+                    }
+                    let lat_us = op_t0.elapsed().as_micros() as u64;
+                    if lats.len() < cap_per_thread {
+                        lats.push(lat_us);
+                    }
+                    if is_read {
+                        reads += 1;
+                    } else {
+                        writes += 1;
+                    }
+                }
+                (reads, writes, lats)
+            }));
         }
-        let lat_us = op_t0.elapsed().as_micros() as u64;
-        if latencies_us.len() < 100_000 {
-            latencies_us.push(lat_us);
-        }
-        if is_read {
-            reads += 1;
-        } else {
-            writes += 1;
-        }
-    }
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or((0, 0, Vec::new())))
+            .collect()
+    });
 
     let _ = file.sync_data();
-    let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
-    let mb_per_op = bs as f64 / 1_000_000.0;
+    let mut total_reads = 0u64;
+    let mut total_writes = 0u64;
+    let mut latencies_us = Vec::new();
+    for (r, w, mut l) in per_thread {
+        total_reads += r;
+        total_writes += w;
+        latencies_us.append(&mut l);
+    }
 
+    if total_reads + total_writes == 0 {
+        return None;
+    }
+
+    let elapsed_s = duration.as_secs_f64().max(0.001);
+    let mb_per_op = bs as f64 / 1_000_000.0;
     latencies_us.sort_unstable();
-    let p50_ms = pick_pct_ms(&latencies_us, 0.50);
-    let p99_ms = pick_pct_ms(&latencies_us, 0.99);
 
     Some(DiskBlockResult {
         block_size: label.to_string(),
-        read_bw_mbps: round2(reads as f64 * mb_per_op / elapsed_s),
-        write_bw_mbps: round2(writes as f64 * mb_per_op / elapsed_s),
-        read_iops: round1(reads as f64 / elapsed_s),
-        write_iops: round1(writes as f64 / elapsed_s),
-        latency_p50_ms: p50_ms,
-        latency_p99_ms: p99_ms,
+        read_bw_mbps: round2(total_reads as f64 * mb_per_op / elapsed_s),
+        write_bw_mbps: round2(total_writes as f64 * mb_per_op / elapsed_s),
+        read_iops: round1(total_reads as f64 / elapsed_s),
+        write_iops: round1(total_writes as f64 / elapsed_s),
+        latency_p50_ms: pick_pct_ms(&latencies_us, 0.50),
+        latency_p99_ms: pick_pct_ms(&latencies_us, 0.99),
     })
 }
 
@@ -526,7 +613,7 @@ fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> std::io::Result
     Ok(())
 }
 
-fn pick_pct_ms(sorted_us: &[u64], p: f64) -> f64 {
+pub(crate) fn pick_pct_ms(sorted_us: &[u64], p: f64) -> f64 {
     if sorted_us.is_empty() {
         return 0.0;
     }

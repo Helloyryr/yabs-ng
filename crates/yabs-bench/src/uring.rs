@@ -1,0 +1,509 @@
+#![allow(dead_code)]
+
+#[repr(C)]
+#[derive(Default)]
+pub struct IoSqringOffsets {
+    pub head: u32,
+    pub tail: u32,
+    pub ring_mask: u32,
+    pub ring_entries: u32,
+    pub flags: u32,
+    pub dropped: u32,
+    pub array: u32,
+    pub resv1: u32,
+    pub user_addr: u64,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct IoCqringOffsets {
+    pub head: u32,
+    pub tail: u32,
+    pub ring_mask: u32,
+    pub ring_entries: u32,
+    pub overflow: u32,
+    pub cqes: u32,
+    pub flags: u32,
+    pub resv1: u32,
+    pub user_addr: u64,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct IoUringParams {
+    pub sq_entries: u32,
+    pub cq_entries: u32,
+    pub flags: u32,
+    pub sq_thread_cpu: u32,
+    pub sq_thread_idle: u32,
+    pub features: u32,
+    pub wq_fd: u32,
+    pub resv: [u32; 3],
+    pub sq_off: IoSqringOffsets,
+    pub cq_off: IoCqringOffsets,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct IoUringSqe {
+    pub opcode: u8,
+    pub flags: u8,
+    pub ioprio: u16,
+    pub fd: i32,
+    pub off: u64,
+    pub addr: u64,
+    pub len: u32,
+    pub rw_flags: i32,
+    pub user_data: u64,
+    pub buf_index: u16,
+    pub personality: u16,
+    pub splice_fd_in: i32,
+    pub pad2: [u64; 2],
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+pub struct IoUringCqe {
+    pub user_data: u64,
+    pub res: i32,
+    pub flags: u32,
+}
+
+// 编译期 ABI 结构体尺寸锁死（x86_64 / aarch64 / riscv64 Linux 内核 UAPI 完全一致）
+const _: () = assert!(std::mem::size_of::<IoSqringOffsets>() == 40);
+const _: () = assert!(std::mem::size_of::<IoCqringOffsets>() == 40);
+const _: () = assert!(std::mem::size_of::<IoUringParams>() == 120);
+const _: () = assert!(std::mem::size_of::<IoUringSqe>() == 64);
+const _: () = assert!(std::mem::size_of::<IoUringCqe>() == 16);
+
+#[cfg(target_os = "linux")]
+mod linux_impl {
+    use super::*;
+    use crate::disk::{pick_pct_ms, AlignedBuf};
+    use crate::prng::ChaCha8Rng;
+    use std::fs::File;
+    use std::io;
+    use std::os::unix::io::AsRawFd;
+    use std::ptr;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
+    use yabs_core::bench_model::DiskBlockResult;
+
+    const SYS_IO_URING_SETUP: libc::c_long = 425;
+    const SYS_IO_URING_ENTER: libc::c_long = 426;
+
+    const IORING_OFF_SQ_RING: libc::off_t = 0;
+    const IORING_OFF_CQ_RING: libc::off_t = 0x8000_0000;
+    const IORING_OFF_SQES: libc::off_t = 0x1000_0000;
+
+    const IORING_ENTER_GETEVENTS: libc::c_uint = 1;
+    const IORING_FEAT_SINGLE_MMAP: u32 = 1;
+
+    const IORING_OP_READV: u8 = 1;
+    const IORING_OP_WRITEV: u8 = 2;
+
+    pub struct NativeIoUring {
+        fd: i32,
+        sq_ring_ptr: *mut u8,
+        sq_ring_sz: usize,
+        cq_ring_ptr: *mut u8,
+        cq_ring_sz: usize,
+        single_mmap: bool,
+        sqes_ptr: *mut IoUringSqe,
+        sqes_sz: usize,
+        sq_head: *const AtomicU32,
+        sq_tail: *const AtomicU32,
+        sq_mask: u32,
+        sq_array: *mut u32,
+        cq_head: *const AtomicU32,
+        cq_tail: *const AtomicU32,
+        cq_mask: u32,
+        cqes: *const IoUringCqe,
+    }
+
+    impl NativeIoUring {
+        pub fn new(entries: u32) -> io::Result<Self> {
+            let mut params = IoUringParams::default();
+            // SAFETY: io_uring_setup syscall with properly zeroed IoUringParams
+            let fd = unsafe {
+                libc::syscall(
+                    SYS_IO_URING_SETUP,
+                    entries as libc::c_uint,
+                    &mut params as *mut IoUringParams,
+                ) as i32
+            };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+
+            let mut sq_ring_sz =
+                params.sq_off.array as usize + (params.sq_entries as usize) * std::mem::size_of::<u32>();
+            let cq_ring_sz = params.cq_off.cqes as usize
+                + (params.cq_entries as usize) * std::mem::size_of::<IoUringCqe>();
+            let single_mmap = (params.features & IORING_FEAT_SINGLE_MMAP) != 0;
+            if single_mmap && cq_ring_sz > sq_ring_sz {
+                sq_ring_sz = cq_ring_sz;
+            }
+
+            // SAFETY: mmap SQ ring returned by io_uring_setup
+            let sq_ring_ptr = unsafe {
+                libc::mmap(
+                    ptr::null_mut(),
+                    sq_ring_sz,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED | libc::MAP_POPULATE,
+                    fd,
+                    IORING_OFF_SQ_RING,
+                )
+            };
+            if sq_ring_ptr == libc::MAP_FAILED {
+                let err = io::Error::last_os_error();
+                unsafe { libc::close(fd) };
+                return Err(err);
+            }
+
+            let cq_ring_ptr = if single_mmap {
+                sq_ring_ptr
+            } else {
+                // SAFETY: mmap separate CQ ring when SINGLE_MMAP is absent
+                let p = unsafe {
+                    libc::mmap(
+                        ptr::null_mut(),
+                        cq_ring_sz,
+                        libc::PROT_READ | libc::PROT_WRITE,
+                        libc::MAP_SHARED | libc::MAP_POPULATE,
+                        fd,
+                        IORING_OFF_CQ_RING,
+                    )
+                };
+                if p == libc::MAP_FAILED {
+                    let err = io::Error::last_os_error();
+                    unsafe {
+                        libc::munmap(sq_ring_ptr, sq_ring_sz);
+                        libc::close(fd);
+                    }
+                    return Err(err);
+                }
+                p
+            };
+
+            let sqes_sz = (params.sq_entries as usize) * std::mem::size_of::<IoUringSqe>();
+            // SAFETY: mmap SQE array
+            let sqes_ptr = unsafe {
+                libc::mmap(
+                    ptr::null_mut(),
+                    sqes_sz,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED | libc::MAP_POPULATE,
+                    fd,
+                    IORING_OFF_SQES,
+                )
+            };
+            if sqes_ptr == libc::MAP_FAILED {
+                let err = io::Error::last_os_error();
+                unsafe {
+                    if !single_mmap {
+                        libc::munmap(cq_ring_ptr, cq_ring_sz);
+                    }
+                    libc::munmap(sq_ring_ptr, sq_ring_sz);
+                    libc::close(fd);
+                }
+                return Err(err);
+            }
+
+            let sq_u8 = sq_ring_ptr as *mut u8;
+            let cq_u8 = cq_ring_ptr as *mut u8;
+            // SAFETY: kernel-verified offsets within mapped ring regions
+            unsafe {
+                let sq_mask = *(sq_u8.add(params.sq_off.ring_mask as usize) as *const u32);
+                let cq_mask = *(cq_u8.add(params.cq_off.ring_mask as usize) as *const u32);
+                Ok(Self {
+                    fd,
+                    sq_ring_ptr: sq_u8,
+                    sq_ring_sz,
+                    cq_ring_ptr: cq_u8,
+                    cq_ring_sz,
+                    single_mmap,
+                    sqes_ptr: sqes_ptr as *mut IoUringSqe,
+                    sqes_sz,
+                    sq_head: sq_u8.add(params.sq_off.head as usize) as *const AtomicU32,
+                    sq_tail: sq_u8.add(params.sq_off.tail as usize) as *const AtomicU32,
+                    sq_mask,
+                    sq_array: sq_u8.add(params.sq_off.array as usize) as *mut u32,
+                    cq_head: cq_u8.add(params.cq_off.head as usize) as *const AtomicU32,
+                    cq_tail: cq_u8.add(params.cq_off.tail as usize) as *const AtomicU32,
+                    cq_mask,
+                    cqes: cq_u8.add(params.cq_off.cqes as usize) as *const IoUringCqe,
+                })
+            }
+        }
+
+        fn enter(&self, to_submit: u32, min_complete: u32, flags: u32) -> io::Result<u32> {
+            loop {
+                // SAFETY: valid ring fd and standard io_uring_enter ABI
+                let rc = unsafe {
+                    libc::syscall(
+                        SYS_IO_URING_ENTER,
+                        self.fd as libc::c_uint,
+                        to_submit as libc::c_uint,
+                        min_complete as libc::c_uint,
+                        flags as libc::c_uint,
+                        ptr::null::<libc::c_void>(),
+                        0usize,
+                    )
+                };
+                if rc >= 0 {
+                    return Ok(rc as u32);
+                }
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err);
+            }
+        }
+    }
+
+    impl Drop for NativeIoUring {
+        fn drop(&mut self) {
+            // SAFETY: pointers and lengths match original mmap calls
+            unsafe {
+                libc::munmap(self.sqes_ptr as *mut libc::c_void, self.sqes_sz);
+                if !self.single_mmap {
+                    libc::munmap(self.cq_ring_ptr as *mut libc::c_void, self.cq_ring_sz);
+                }
+                libc::munmap(self.sq_ring_ptr as *mut libc::c_void, self.sq_ring_sz);
+                libc::close(self.fd);
+            }
+        }
+    }
+
+    /// 检测当前 Linux 内核及容器 seccomp 是否允许创建 io_uring 实例
+    pub fn probe_supported() -> bool {
+        NativeIoUring::new(8).is_ok()
+    }
+
+    struct SlotState {
+        start: Instant,
+        is_read: bool,
+    }
+
+    /// 使用原生 Linux io_uring 以高队列深度（最高 QD=64）执行 50/50 不可压缩随机读写
+    pub fn run_uring_mixed_random_rw(
+        file: &File,
+        file_bytes: u64,
+        bs: usize,
+        label: &str,
+        seed: u64,
+        pool: &[u8],
+        qd: usize,
+        duration: Duration,
+    ) -> Option<DiskBlockResult> {
+        let num_blocks = file_bytes / bs as u64;
+        if num_blocks == 0 {
+            return None;
+        }
+
+        // 将每块尺寸的并发对齐缓冲内存控制在 <= 32 MiB，防止低内存 VPS 触发 OOM
+        let max_qd_by_mem = ((32 * 1024 * 1024) / bs).clamp(4, 64);
+        let eff_qd = qd.clamp(4, max_qd_by_mem);
+        let ring_entries = (eff_qd.next_power_of_two() as u32).clamp(16, 128);
+        let ring = NativeIoUring::new(ring_entries).ok()?;
+
+        let mut bufs: Vec<AlignedBuf> = Vec::with_capacity(eff_qd);
+        let mut iovecs: Vec<libc::iovec> = Vec::with_capacity(eff_qd);
+        for i in 0..eff_qd {
+            let mut b = AlignedBuf::new(bs);
+            let shift = (i * 4096) % pool.len();
+            let first = (pool.len() - shift).min(bs);
+            b[..first].copy_from_slice(&pool[shift..shift + first]);
+            if first < bs {
+                b[first..bs].copy_from_slice(&pool[..bs - first]);
+            }
+            iovecs.push(libc::iovec {
+                iov_base: b.as_mut_ptr() as *mut libc::c_void,
+                iov_len: bs,
+            });
+            bufs.push(b);
+        }
+
+        let mut slots: Vec<SlotState> = (0..eff_qd)
+            .map(|_| SlotState {
+                start: Instant::now(),
+                is_read: true,
+            })
+            .collect();
+        let mut free_slots: Vec<usize> = (0..eff_qd).rev().collect();
+
+        let raw_fd = file.as_raw_fd();
+        let mut rng = ChaCha8Rng::new(seed, 0xD15C_3000 ^ bs as u64);
+        let mut latencies_us: Vec<u64> = Vec::with_capacity(32_768);
+        let mut reads = 0u64;
+        let mut writes = 0u64;
+        let mut in_flight = 0usize;
+        let mut io_errors = 0u64;
+
+        let start = Instant::now();
+        let deadline = start + duration;
+
+        // SAFETY: bufs and iovecs remain pinned in place until all in_flight CQEs are drained below
+        let mut sq_tail = unsafe { (*ring.sq_tail).load(Ordering::Relaxed) };
+        let mut cq_head = unsafe { (*ring.cq_head).load(Ordering::Relaxed) };
+
+        let drain_cqes = |cq_head: &mut u32,
+                          in_flight: &mut usize,
+                          free_slots: &mut Vec<usize>,
+                          reads: &mut u64,
+                          writes: &mut u64,
+                          io_errors: &mut u64,
+                          latencies_us: &mut Vec<u64>,
+                          slots: &[SlotState]| {
+            let cq_tail = unsafe { (*ring.cq_tail).load(Ordering::Acquire) };
+            while *cq_head != cq_tail {
+                let cqe = unsafe { *ring.cqes.add((*cq_head & ring.cq_mask) as usize) };
+                let slot_id = cqe.user_data as usize;
+                if slot_id < slots.len() {
+                    if cqe.res == bs as i32 {
+                        let lat = slots[slot_id].start.elapsed().as_micros() as u64;
+                        if latencies_us.len() < 200_000 {
+                            latencies_us.push(lat);
+                        }
+                        if slots[slot_id].is_read {
+                            *reads += 1;
+                        } else {
+                            *writes += 1;
+                        }
+                    } else {
+                        *io_errors += 1;
+                    }
+                    free_slots.push(slot_id);
+                }
+                *in_flight = in_flight.saturating_sub(1);
+                *cq_head = cq_head.wrapping_add(1);
+            }
+            unsafe { (*ring.cq_head).store(*cq_head, Ordering::Release) };
+        };
+
+        while Instant::now() < deadline {
+            let sq_head = unsafe { (*ring.sq_head).load(Ordering::Acquire) };
+            let sq_space = (ring.sq_mask + 1).saturating_sub(sq_tail.wrapping_sub(sq_head)) as usize;
+            let mut to_submit = 0u32;
+
+            while !free_slots.is_empty() && (to_submit as usize) < sq_space {
+                let slot_id = free_slots.pop().unwrap();
+                let r = rng.next_u64();
+                let blk_idx = r % num_blocks;
+                let offset = blk_idx * bs as u64;
+                let is_read = (r & 1) == 0;
+
+                let sq_idx = sq_tail & ring.sq_mask;
+                unsafe {
+                    let sqe = &mut *ring.sqes_ptr.add(sq_idx as usize);
+                    *sqe = IoUringSqe::default();
+                    sqe.opcode = if is_read {
+                        IORING_OP_READV
+                    } else {
+                        IORING_OP_WRITEV
+                    };
+                    sqe.fd = raw_fd;
+                    sqe.off = offset;
+                    sqe.addr = (&iovecs[slot_id] as *const libc::iovec) as u64;
+                    sqe.len = 1;
+                    sqe.user_data = slot_id as u64;
+                    *ring.sq_array.add(sq_idx as usize) = sq_idx;
+                }
+                slots[slot_id] = SlotState {
+                    start: Instant::now(),
+                    is_read,
+                };
+                sq_tail = sq_tail.wrapping_add(1);
+                in_flight += 1;
+                to_submit += 1;
+            }
+
+            if to_submit > 0 {
+                unsafe { (*ring.sq_tail).store(sq_tail, Ordering::Release) };
+            }
+
+            let min_complete = if in_flight > 0 { 1 } else { 0 };
+            if ring
+                .enter(to_submit, min_complete, IORING_ENTER_GETEVENTS)
+                .is_err()
+            {
+                break;
+            }
+
+            drain_cqes(
+                &mut cq_head,
+                &mut in_flight,
+                &mut free_slots,
+                &mut reads,
+                &mut writes,
+                &mut io_errors,
+                &mut latencies_us,
+                &slots,
+            );
+
+            // 若首批请求全部报内核错误（例如不支持的底层文件系统），提前中止以触发多线程回退
+            if io_errors >= 4 && reads == 0 && writes == 0 {
+                break;
+            }
+        }
+
+        // 退出前必须排空所有在途请求，确保内核不再引用 bufs / iovecs
+        while in_flight > 0 {
+            if ring.enter(0, 1, IORING_ENTER_GETEVENTS).is_err() {
+                break;
+            }
+            drain_cqes(
+                &mut cq_head,
+                &mut in_flight,
+                &mut free_slots,
+                &mut reads,
+                &mut writes,
+                &mut io_errors,
+                &mut latencies_us,
+                &slots,
+            );
+        }
+
+        // 保持 bufs 生命周期覆盖整个排空过程
+        drop(bufs);
+
+        let _ = file.sync_data();
+        if reads + writes == 0 {
+            return None;
+        }
+
+        let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
+        let mb_per_op = bs as f64 / 1_000_000.0;
+        latencies_us.sort_unstable();
+
+        Some(DiskBlockResult {
+            block_size: label.to_string(),
+            read_bw_mbps: ((reads as f64 * mb_per_op / elapsed_s) * 100.0).round() / 100.0,
+            write_bw_mbps: ((writes as f64 * mb_per_op / elapsed_s) * 100.0).round() / 100.0,
+            read_iops: ((reads as f64 / elapsed_s) * 10.0).round() / 10.0,
+            write_iops: ((writes as f64 / elapsed_s) * 10.0).round() / 10.0,
+            latency_p50_ms: pick_pct_ms(&latencies_us, 0.50),
+            latency_p99_ms: pick_pct_ms(&latencies_us, 0.99),
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use linux_impl::{probe_supported, run_uring_mixed_random_rw};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn io_uring_uapi_struct_sizes_match_linux_kernel_abi() {
+        assert_eq!(std::mem::size_of::<IoSqringOffsets>(), 40);
+        assert_eq!(std::mem::size_of::<IoCqringOffsets>(), 40);
+        assert_eq!(std::mem::size_of::<IoUringParams>(), 120);
+        assert_eq!(std::mem::size_of::<IoUringSqe>(), 64);
+        assert_eq!(std::mem::size_of::<IoUringCqe>(), 16);
+    }
+}

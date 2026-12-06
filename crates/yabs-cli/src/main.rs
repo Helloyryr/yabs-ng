@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use yabs_bench::cpu::{run_cpu_benchmark, CpuBenchConfig, NATIVE_OPS_PER_INDEX_PT};
 use yabs_bench::disk::{run_disk_benchmark, DiskBenchConfig};
 use yabs_bench::geekbench::{run_geekbench_with_telemetry, GeekbenchConfig};
+use yabs_bench::mem::{run_memory_benchmark, MemBenchConfig};
 use yabs_bench::net::{run_network_benchmark, IpFamily, NetBenchConfig};
 use yabs_bench::tools::{resolve_external_tools, ToolResolveConfig};
 use yabs_core::bench_model::{DiskBenchResult, FullRunReport, StageTimings, TelemetryPoint};
@@ -125,9 +126,12 @@ enum Commands {
         /// Override disk test file size in MiB (default determined by preflight guard)
         #[arg(long)]
         disk_mb: Option<u64>,
-        /// Force built-in O_DIRECT QD=1 disk engine even if fio is available
+        /// Force built-in native io_uring / multi-thread O_DIRECT disk engine even if fio is available
         #[arg(long, default_value_t = false)]
         force_native_disk: bool,
+        /// Skip memory bandwidth & cache latency benchmark
+        #[arg(long, default_value_t = false)]
+        skip_mem: bool,
         /// Skip disk benchmark
         #[arg(long, default_value_t = false)]
         skip_disk: bool,
@@ -261,6 +265,7 @@ fn main() -> ExitCode {
             cpu_secs,
             disk_mb,
             force_native_disk,
+            skip_mem,
             skip_disk,
             json_out,
             no_json,
@@ -321,7 +326,7 @@ fn main() -> ExitCode {
             let run_t0 = Instant::now();
             let preflight_t0 = Instant::now();
             progress(&format!(
-                "[1/4] [{profile_name}] Probing hardware ABI, cgroup quotas & isolation plan..."
+                "[1/5] [{profile_name}] Probing hardware ABI, cgroup quotas & isolation plan..."
             ));
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             let fp = yabs_sys::collect_system_fingerprint(&cwd);
@@ -345,7 +350,7 @@ fn main() -> ExitCode {
             let cpu_t0 = Instant::now();
             let (cpu_res, mut tel_report, score_scale) = if let Some(gb_ver) = gb {
                 progress(&format!(
-                    "[2/4] Running official Geekbench {gb_ver} with 1Hz isolated telemetry..."
+                    "[2/5] Running official Geekbench {gb_ver} with 1Hz isolated telemetry..."
                 ));
                 match run_geekbench_with_telemetry(
                     &GeekbenchConfig {
@@ -381,7 +386,7 @@ fn main() -> ExitCode {
             } else {
                 let total_cpu_s = effective_single_secs + effective_cpu_secs;
                 progress(&format!(
-                    "[2/4] [{profile_name}] Running deterministic CPU benchmark & 1Hz telemetry (~{total_cpu_s}s)..."
+                    "[2/5] [{profile_name}] Running deterministic CPU benchmark & 1Hz telemetry (~{total_cpu_s}s)..."
                 ));
                 let (res, tel) = run_cpu_benchmark(
                     &CpuBenchConfig {
@@ -414,7 +419,23 @@ fn main() -> ExitCode {
                 })
                 .collect();
 
-            // Phase 3: Disk I/O
+            // Phase 3: Memory Bandwidth & Cache Latency
+            let mem_t0 = Instant::now();
+            let mem_res = if skip_mem {
+                None
+            } else {
+                progress(&format!(
+                    "[3/5] [{profile_name}] Measuring memory bandwidth & L1/L2/L3/DRAM latency..."
+                ));
+                Some(run_memory_benchmark(&MemBenchConfig {
+                    seed,
+                    threads: preflight.cpu_threads,
+                    lite_mode: preflight.cpu_engine == "native_lite",
+                }))
+            };
+            let memory_ms = mem_t0.elapsed().as_millis() as u64;
+
+            // Phase 4: Disk I/O
             let disk_t0 = Instant::now();
             let disk_res = if skip_disk || preflight.skip_disk {
                 DiskBenchResult {
@@ -434,7 +455,7 @@ fn main() -> ExitCode {
             } else {
                 let size_mb = disk_mb.unwrap_or(preflight.disk_test_size_mb);
                 progress(&format!(
-                    "[3/4] [{profile_name}] Running incompressible direct disk I/O ({size_mb} MiB, {effective_disk_secs}s/blk)..."
+                    "[4/5] [{profile_name}] Running incompressible direct disk I/O ({size_mb} MiB, {effective_disk_secs}s/blk)..."
                 ));
                 run_disk_benchmark(&DiskBenchConfig {
                     workdir: cwd.clone(),
@@ -460,10 +481,10 @@ fn main() -> ExitCode {
             if !offline_net {
                 let regions_lbl = if effective_reduce_net { "3 regions" } else { "5 regions" };
                 let msg = if rtt_only {
-                    format!("[4/4] [{profile_name}] Running dual-stack TCP RTT probes ({regions_lbl})...")
+                    format!("[5/5] [{profile_name}] Running dual-stack TCP RTT probes ({regions_lbl})...")
                 } else {
                     format!(
-                        "[4/4] [{profile_name}] Running failover probes + iperf3 ({regions_lbl}, {effective_iperf_secs}s)..."
+                        "[5/5] [{profile_name}] Running failover probes + iperf3 ({regions_lbl}, {effective_iperf_secs}s)..."
                     )
                 };
                 progress(&msg);
@@ -500,7 +521,7 @@ fn main() -> ExitCode {
                 ),
                 disk_4k_iops: disk_4k.map(|b| b.read_iops + b.write_iops),
                 disk_4k_p99_ms: disk_4k.map(|b| b.latency_p99_ms),
-                disk_is_fio_qd64: disk_res.engine.starts_with("fio") && !disk_res.queue_depth.contains("QD=1"),
+                disk_is_fio_qd64: (disk_res.engine.starts_with("fio") || disk_res.engine.starts_with("native-io_uring")) && !disk_res.queue_depth.contains("QD=1"),
                 disk_psi_io_pct: disk_res.psi_io_some_pct,
                 disk_max_p99_ms,
                 net_max_retransmits,
@@ -515,6 +536,7 @@ fn main() -> ExitCode {
                 system: fp,
                 preflight,
                 cpu: cpu_res,
+                memory: mem_res,
                 stability: tel_report.summary,
                 telemetry_series,
                 verdict,
@@ -523,6 +545,7 @@ fn main() -> ExitCode {
                 timings: StageTimings {
                     preflight_ms,
                     cpu_ms,
+                    memory_ms,
                     disk_ms,
                     network_ms,
                     total_ms,

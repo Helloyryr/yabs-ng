@@ -666,7 +666,58 @@ pub fn render_terminal_with_options(
     let _ = writeln!(out, "  {}", box_style_fn(&st, &format!("╰{box_border}╯")));
     let _ = writeln!(out);
 
-    // 3. DISK I/O
+    // 3. MEMORY BANDWIDTH & CACHE LATENCY
+    if let Some(mem) = &report.memory {
+        let _ = writeln!(
+            out,
+            "{}",
+            st.bold_cyan(&format!("▸ MEMORY BANDWIDTH & CACHE LATENCY ({})", mem.engine))
+        );
+        if let Some(reason) = &mem.skipped_reason {
+            let _ = writeln!(out, "  {} {}", st.dim("Skipped:"), st.yellow(reason));
+        } else {
+            write_kv_segments(
+                &mut out,
+                width,
+                st,
+                "Throughput   ",
+                &[
+                    format!("Read {}", st.cyan(&format!("{:.2} GB/s", mem.seq_read_gbps))),
+                    format!("Write {}", st.cyan(&format!("{:.2} GB/s", mem.seq_write_gbps))),
+                    format!(
+                        "Copy {} {}",
+                        st.bold_cyan(&format!("{:.2} GB/s", mem.seq_copy_gbps)),
+                        st.dim(&format!("({}T, {} MiB)", mem.threads_used, mem.buffer_mb))
+                    ),
+                ],
+                &sep,
+            );
+            let dram_str = format!("{:.1} ns", mem.dram_lat_ns);
+            let dram_styled = if mem.dram_lat_ns > 115.0 {
+                st.bold_red(&dram_str)
+            } else if mem.dram_lat_ns > 75.0 {
+                st.yellow(&dram_str)
+            } else {
+                st.green(&dram_str)
+            };
+            write_kv_segments(
+                &mut out,
+                width,
+                st,
+                "Latency      ",
+                &[
+                    format!("L1 {}", st.cyan(&format!("{:.2} ns", mem.l1_lat_ns))),
+                    format!("L2 {}", st.cyan(&format!("{:.2} ns", mem.l2_lat_ns))),
+                    format!("L3 {}", st.cyan(&format!("{:.2} ns", mem.l3_lat_ns))),
+                    format!("DRAM {dram_styled}"),
+                ],
+                &sep,
+            );
+        }
+        let _ = writeln!(out);
+    }
+
+    // 4. DISK I/O
     let direct_label = if report.disk.direct_io_effective {
         st.green("Direct-IO ON")
     } else {
@@ -834,9 +885,13 @@ pub fn render_terminal_with_options(
         );
     }
 
-    // 5. EXECUTION TIMING
+    // 6. EXECUTION TIMING
     if report.timings.total_ms > 0 {
         let t = &report.timings;
+        let mem_t = match &report.memory {
+            Some(m) if m.skipped_reason.is_none() => st.cyan(&format_duration_ms(t.memory_ms)),
+            _ => st.dim("skipped"),
+        };
         let disk_t = if report.disk.skipped_reason.is_some() {
             st.dim("skipped")
         } else {
@@ -853,6 +908,7 @@ pub fn render_terminal_with_options(
             format!("Total {}", st.bold(&format_duration_ms(t.total_ms))),
             format!("Preflight {}", st.dim(&format_duration_ms(t.preflight_ms))),
             format!("CPU {}", st.cyan(&format_duration_ms(t.cpu_ms))),
+            format!("Mem {mem_t}"),
             format!("Disk {disk_t}"),
             format!("Net {net_t}"),
         ];
