@@ -69,6 +69,16 @@ pub fn format_net_mbps(mbps: Option<f64>) -> String {
     }
 }
 
+/// 紧凑格式化重传数，>= 10,000 自动切换为 k 单位（如 23.6k），防止网络表格溢出
+pub fn format_retransmits(retr: Option<u64>) -> String {
+    match retr {
+        Some(v) if v >= 1_000_000 => format!("{:.1}M", v as f64 / 1_000_000.0),
+        Some(v) if v >= 10_000 => format!("{:.1}k", v as f64 / 1_000.0),
+        Some(v) => v.to_string(),
+        None => "--".to_string(),
+    }
+}
+
 pub fn short_hash(hash: &str) -> String {
     if hash.len() > 16 {
         format!("{}...{}", &hash[..8], &hash[hash.len() - 4..])
@@ -77,29 +87,31 @@ pub fn short_hash(hash: &str) -> String {
     }
 }
 
-/// 将 1Hz %steal 序列映射为定宽 Sparkline；超长序列采用峰值保留分桶（Max-Pooling），不抹平尖峰且绝不爆行
-pub fn render_sparkline(values: &[f32], max_width: usize) -> String {
-    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+/// 将 1Hz %steal 序列做峰值保留分桶（Max-Pooling），返回定长桶值供纯文本/彩色波形共用
+pub fn render_sparkline_buckets(values: &[f32], max_width: usize) -> Vec<f32> {
     if values.is_empty() {
-        return "(no samples)".to_string();
+        return Vec::new();
     }
-
-    let buckets: Vec<f32> = if max_width > 0 && values.len() > max_width {
+    if max_width > 0 && values.len() > max_width {
         let n = values.len();
         (0..max_width)
             .map(|i| {
                 let start = i * n / max_width;
                 let end = ((i + 1) * n / max_width).max(start + 1).min(n);
-                values[start..end]
-                    .iter()
-                    .copied()
-                    .fold(0.0f32, f32::max)
+                values[start..end].iter().copied().fold(0.0f32, f32::max)
             })
             .collect()
     } else {
         values.to_vec()
-    };
+    }
+}
 
+pub fn render_sparkline(values: &[f32], max_width: usize) -> String {
+    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let buckets = render_sparkline_buckets(values, max_width);
+    if buckets.is_empty() {
+        return "(no samples)".to_string();
+    }
     let peak = buckets.iter().copied().fold(20.0f32, f32::max).max(1.0);
     buckets
         .iter()
@@ -137,6 +149,9 @@ mod tests {
         assert_eq!(format_bw_mbps(1940.0), "1.94 GB/s");
         assert_eq!(format_net_mbps(Some(1450.0)), "1.45 Gbps");
         assert_eq!(format_net_mbps(Some(812.3)), "812 Mbps");
+        assert_eq!(format_retransmits(Some(9_999)), "9999");
+        assert_eq!(format_retransmits(Some(23_649)), "23.6k");
+        assert_eq!(format_retransmits(Some(1_250_000)), "1.2M");
         assert_eq!(format_lat_ms(3.61), "3.61 ms");
         assert_eq!(format_lat_ms(10_804.53), "10.80 s");
         assert_eq!(format_duration_ms(240), "240ms");
@@ -150,7 +165,7 @@ mod tests {
     #[test]
     fn sparkline_downsamples_long_runs_preserving_spikes() {
         let mut samples = vec![0.0f32; 1205];
-        samples[600] = 25.0; // 1-second spike in the middle of a 20-minute run
+        samples[600] = 25.0;
         let spark = render_sparkline(&samples, 16);
         assert_eq!(spark.chars().count(), 16);
         assert!(spark.contains('█'), "max-pooling must preserve the steal spike");

@@ -1,29 +1,51 @@
 use crate::format::{
     format_bw_mbps, format_bytes, format_duration_ms, format_iops, format_lat_ms, format_net_mbps,
-    render_sparkline, short_hash,
+    format_retransmits, render_sparkline_buckets, short_hash,
+};
+use crate::style::{
+    detect_color_enabled, detect_terminal_width, visible_width, ColorMode, Styler,
+    MAX_RENDER_WIDTH, MIN_RENDER_WIDTH,
 };
 use std::fmt::Write;
 use yabs_core::bench_model::FullRunReport;
 use yabs_core::envelope::IsolationMode;
+use yabs_core::rating::Tier;
 
-const MAX_LINE_WIDTH: usize = 78;
-
-fn write_banner_line(out: &mut String, content: &str) {
-    let inner_width = MAX_LINE_WIDTH - 2;
-    let content_chars = content.chars().count();
-    let pad = inner_width.saturating_sub(content_chars);
-    let _ = writeln!(out, "│{content}{}│", " ".repeat(pad));
+#[derive(Debug, Clone, Copy)]
+pub struct RenderOptions {
+    pub width: usize,
+    pub color: bool,
 }
 
-fn write_wrapped(out: &mut String, prefix: &str, indent: &str, text: &str) {
-    let first_avail = MAX_LINE_WIDTH.saturating_sub(prefix.chars().count()).max(20);
-    let cont_avail = MAX_LINE_WIDTH.saturating_sub(indent.chars().count()).max(20);
+impl RenderOptions {
+    pub fn detect(color_mode: ColorMode) -> Self {
+        Self {
+            width: detect_terminal_width(),
+            color: detect_color_enabled(color_mode),
+        }
+    }
 
+    pub fn plain_default() -> Self {
+        Self {
+            width: MIN_RENDER_WIDTH,
+            color: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Align {
+    Left,
+    Right,
+}
+
+fn wrap_plain_text(text: &str, first_avail: usize, cont_avail: usize) -> Vec<String> {
+    let mut lines = Vec::new();
     let mut current = String::new();
     let mut is_first = true;
 
     for word in text.split_whitespace() {
-        let limit = if is_first { first_avail } else { cont_avail };
+        let limit = if is_first { first_avail } else { cont_avail }.max(16);
         let needed = if current.is_empty() {
             word.chars().count()
         } else {
@@ -31,9 +53,7 @@ fn write_wrapped(out: &mut String, prefix: &str, indent: &str, text: &str) {
         };
 
         if !current.is_empty() && needed > limit {
-            let pfx = if is_first { prefix } else { indent };
-            let _ = writeln!(out, "{pfx}{current}");
-            current.clear();
+            lines.push(std::mem::take(&mut current));
             is_first = false;
         }
         if !current.is_empty() {
@@ -42,16 +62,243 @@ fn write_wrapped(out: &mut String, prefix: &str, indent: &str, text: &str) {
         current.push_str(word);
     }
 
-    let pfx = if is_first { prefix } else { indent };
-    let _ = writeln!(out, "{pfx}{current}");
+    lines.push(current);
+    lines
+}
+
+fn write_banner_line(out: &mut String, width: usize, st: Styler, styled_content: &str) {
+    let inner_width = width.saturating_sub(2);
+    let vis = visible_width(styled_content);
+    let pad = inner_width.saturating_sub(vis);
+    let vbar = st.dim("│");
+    let _ = writeln!(out, "{vbar}{styled_content}{}{vbar}", " ".repeat(pad));
+}
+
+fn write_kv_plain(
+    out: &mut String,
+    width: usize,
+    st: Styler,
+    label: &str,
+    text: &str,
+    style_val: impl Fn(&str) -> String,
+) {
+    let prefix_vis = 2 + label.chars().count() + 3; // "  {label} : "
+    let indent = " ".repeat(prefix_vis);
+    let avail = width.saturating_sub(prefix_vis).max(20);
+    let lines = wrap_plain_text(text, avail, avail);
+    let pfx = format!("  {} ", st.dim(&format!("{label} :")));
+    for (i, line) in lines.into_iter().enumerate() {
+        if i == 0 {
+            let _ = writeln!(out, "{pfx}{}", style_val(&line));
+        } else {
+            let _ = writeln!(out, "{indent}{}", style_val(&line));
+        }
+    }
+}
+
+/// 按语义分段（已闭合 ANSI 样式）折行，确保各行都在自适应宽度内且不截断 ANSI 序列
+fn write_kv_segments(
+    out: &mut String,
+    width: usize,
+    st: Styler,
+    label: &str,
+    segments: &[String],
+    sep_styled: &str,
+) {
+    let prefix_vis = 2 + label.chars().count() + 3;
+    let indent = " ".repeat(prefix_vis);
+    let avail = width.saturating_sub(prefix_vis).max(20);
+    let pfx = format!("  {} ", st.dim(&format!("{label} :")));
+    let sep_vis = visible_width(sep_styled);
+
+    let mut line = String::new();
+    let mut line_vis = 0usize;
+    let mut first_line = true;
+
+    for seg in segments {
+        let seg_vis = visible_width(seg);
+        let add_vis = if line_vis == 0 {
+            seg_vis
+        } else {
+            sep_vis + seg_vis
+        };
+
+        if line_vis > 0 && line_vis + add_vis > avail {
+            if first_line {
+                let _ = writeln!(out, "{pfx}{line}");
+                first_line = false;
+            } else {
+                let _ = writeln!(out, "{indent}{line}");
+            }
+            line.clear();
+            line_vis = 0;
+        }
+
+        if line_vis > 0 {
+            line.push_str(sep_styled);
+            line_vis += sep_vis;
+        }
+        line.push_str(seg);
+        line_vis += seg_vis;
+    }
+
+    if first_line {
+        let _ = writeln!(out, "{pfx}{line}");
+    } else {
+        let _ = writeln!(out, "{indent}{line}");
+    }
+}
+
+fn write_box_row(
+    out: &mut String,
+    width: usize,
+    st: Styler,
+    border_style: fn(&Styler, &str) -> String,
+    label: &str,
+    label_styled: &str,
+    plain_text: &str,
+    text_style: impl Fn(&str) -> String,
+) {
+    let box_w = width.saturating_sub(2);
+    let inner_w = box_w.saturating_sub(4); // "│ " + " │"
+    let label_w = label.chars().count();
+    let avail = inner_w.saturating_sub(label_w).max(16);
+    let indent = " ".repeat(label_w);
+    let vbar = border_style(&st, "│");
+
+    let wrapped = wrap_plain_text(plain_text, avail, avail);
+    for (i, chunk) in wrapped.into_iter().enumerate() {
+        let left = if i == 0 {
+            label_styled
+        } else {
+            indent.as_str()
+        };
+        let styled_chunk = text_style(&chunk);
+        let content = format!("{left}{styled_chunk}");
+        let pad = inner_w.saturating_sub(visible_width(&content));
+        let _ = writeln!(out, "  {vbar} {content}{} {vbar}", " ".repeat(pad));
+    }
+}
+
+fn render_colored_sparkline(values: &[f32], max_width: usize, st: Styler) -> String {
+    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let buckets = render_sparkline_buckets(values, max_width);
+    if buckets.is_empty() {
+        return st.dim("(no samples)");
+    }
+    let peak = buckets.iter().copied().fold(20.0f32, f32::max).max(1.0);
+    let mut out = String::new();
+    for v in buckets {
+        let ratio = (v.max(0.0) / peak).clamp(0.0, 1.0);
+        let ch = BARS[(ratio * 7.0).round() as usize].to_string();
+        if v > 5.0 {
+            out.push_str(&st.bold_red(&ch));
+        } else if v > 1.5 {
+            out.push_str(&st.yellow(&ch));
+        } else {
+            out.push_str(&st.green(&ch));
+        }
+    }
+    out
+}
+
+/// 动态列宽防溢出表格渲染器（支持单元格内嵌 ANSI 颜色，自动对齐所有竖线）
+fn render_table(
+    out: &mut String,
+    st: Styler,
+    headers: &[(&str, Align, usize)],
+    rows: &[Vec<String>],
+) {
+    let mut col_w: Vec<usize> = headers
+        .iter()
+        .map(|(title, _, min_w)| title.chars().count().max(*min_w))
+        .collect();
+
+    for row in rows {
+        for (j, cell) in row.iter().enumerate() {
+            if j < col_w.len() {
+                col_w[j] = col_w[j].max(visible_width(cell));
+            }
+        }
+    }
+
+    let sep = st.dim(" │ ");
+
+    // Header row
+    let mut hdr_line = String::from("  ");
+    for (j, (title, align, _)) in headers.iter().enumerate() {
+        if j > 0 {
+            hdr_line.push_str(&sep);
+        }
+        let pad = col_w[j].saturating_sub(title.chars().count());
+        let styled = st.bold(title);
+        match align {
+            Align::Left => {
+                hdr_line.push_str(&styled);
+                hdr_line.push_str(&" ".repeat(pad));
+            }
+            Align::Right => {
+                hdr_line.push_str(&" ".repeat(pad));
+                hdr_line.push_str(&styled);
+            }
+        }
+    }
+    let _ = writeln!(out, "{hdr_line}");
+
+    // Divider row
+    let mut div_raw = String::from("  ");
+    for (j, &w) in col_w.iter().enumerate() {
+        if j > 0 {
+            div_raw.push_str("─┼─");
+        }
+        div_raw.push_str(&"─".repeat(w));
+    }
+    let _ = writeln!(out, "{}", st.dim(&div_raw));
+
+    // Data rows
+    for row in rows {
+        let mut line = String::from("  ");
+        for (j, cell) in row.iter().enumerate() {
+            if j >= col_w.len() {
+                break;
+            }
+            if j > 0 {
+                line.push_str(&sep);
+            }
+            let pad = col_w[j].saturating_sub(visible_width(cell));
+            match headers[j].1 {
+                Align::Left => {
+                    line.push_str(cell);
+                    line.push_str(&" ".repeat(pad));
+                }
+                Align::Right => {
+                    line.push_str(&" ".repeat(pad));
+                    line.push_str(cell);
+                }
+            }
+        }
+        let _ = writeln!(out, "{line}");
+    }
 }
 
 pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> String {
+    render_terminal_with_options(report, artifacts, RenderOptions::plain_default())
+}
+
+pub fn render_terminal_with_options(
+    report: &FullRunReport,
+    artifacts: &[(&str, String)],
+    opts: RenderOptions,
+) -> String {
+    let width = opts.width.clamp(MIN_RENDER_WIDTH, MAX_RENDER_WIDTH);
+    let st = Styler::new(opts.color);
     let mut out = String::with_capacity(4096);
+
     let env = &report.envelope;
     let sys = &report.system;
     let cpu = &report.cpu;
-    let st = &report.stability;
+    let tel = &report.stability;
+    let sep = st.dim(" │ ");
 
     let uploaded = cpu.engine.contains("--upload") || cpu.result_url.is_some();
     let mode_str = if report.network.offline_skipped {
@@ -73,26 +320,48 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
     };
     let privacy_str = if env.redacted { "Redacted" } else { "Unredacted" };
 
-    let border = "─".repeat(MAX_LINE_WIDTH - 2);
-    let _ = writeln!(out, "╭{border}╮");
-    write_banner_line(
-        &mut out,
-        &format!(
-            "  YABS-NG v{:<7} · Deterministic Linux Performance Instrument",
-            env.tool_version
-        ),
+    // TOP BANNER (closed rounded box scaled to adaptive width)
+    let border = "─".repeat(width - 2);
+    let _ = writeln!(out, "{}", st.dim(&format!("╭{border}╮")));
+    let title_line = format!(
+        "  {} {} · {}",
+        st.bold_cyan("YABS-NG"),
+        st.bold(&format!("v{:<6}", env.tool_version)),
+        st.dim("Deterministic Linux Performance Instrument")
     );
-    write_banner_line(
-        &mut out,
-        &format!(
-            "  Mode: {:<25} │ Privacy: {:<10} │ Seed: {:#010x}",
-            mode_str, privacy_str, env.prng_seed
-        ),
+    write_banner_line(&mut out, width, st, &title_line);
+
+    let mode_styled = if uploaded {
+        st.yellow(&format!("{:<25}", mode_str))
+    } else {
+        st.green(&format!("{:<25}", mode_str))
+    };
+    let priv_styled = if env.redacted {
+        st.cyan(&format!("{:<10}", privacy_str))
+    } else {
+        st.yellow(&format!("{:<10}", privacy_str))
+    };
+    let meta_line = format!(
+        "  {} {}{} {} {}{} {} {}",
+        st.dim("Mode:"),
+        mode_styled,
+        sep,
+        st.dim("Privacy:"),
+        priv_styled,
+        sep,
+        st.dim("Seed:"),
+        st.dim(&format!("{:#010x}", env.prng_seed))
     );
-    let _ = writeln!(out, "╰{border}╯");
+    write_banner_line(&mut out, width, st, &meta_line);
+    let _ = writeln!(out, "{}", st.dim(&format!("╰{border}╯")));
     let _ = writeln!(out);
 
     // 1. MEASUREMENT ENVELOPE
+    let _ = writeln!(
+        out,
+        "{}",
+        st.bold_cyan("▸ MEASUREMENT ENVELOPE (Reproducibility Proof)")
+    );
     let iso_desc = match &env.isolation_mode {
         IsolationMode::StrictPinned {
             harness_cpu,
@@ -107,7 +376,6 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
         }
         IsolationMode::SharedCoreBestEffort { .. } => "SharedCoreBestEffort (1 vCPU)".to_string(),
     };
-
     let quota_str = match env.cgroup_cpu_quota {
         Some(q) => format!("{:.2} vCPU", q),
         None => "unlimited".to_string(),
@@ -116,11 +384,6 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
         Some(b) => format_bytes(b),
         None => "unlimited".to_string(),
     };
-    let oversell_tag = if sys.virt.oversell_signals.is_empty() {
-        String::new()
-    } else {
-        format!(" [{}]", sys.virt.oversell_signals.join(", "))
-    };
     let ip_display = sys.host.primary_ip.as_deref().unwrap_or("offline/none");
     let mit_display = if sys.cpu.mitigations_summary.is_empty() {
         env.cpu_mitigations_hash.as_str()
@@ -128,83 +391,105 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
         sys.cpu.mitigations_summary.as_str()
     };
 
-    let _ = writeln!(out, "▸ MEASUREMENT ENVELOPE (Reproducibility Proof)");
-    write_wrapped(
+    write_kv_plain(
         &mut out,
-        "  Binary SHA256 : ",
-        "                  ",
+        width,
+        st,
+        "Binary SHA256",
         &format!("{} (Runtime Self-Hashed)", short_hash(&env.binary_sha256)),
+        |s| st.dim(s),
     );
-    write_wrapped(
+    write_kv_segments(
         &mut out,
-        "  Isolation     : ",
-        "                  ",
-        &format!("{} │ Overhead: {:.4}%", iso_desc, env.observer_cpu_overhead_pct),
+        width,
+        st,
+        "Isolation    ",
+        &[
+            iso_desc,
+            format!("Overhead: {}", st.cyan(&format!("{:.4}%", env.observer_cpu_overhead_pct))),
+        ],
+        &sep,
     );
-    write_wrapped(
+    write_kv_segments(
         &mut out,
-        "  Kernel / OS   : ",
-        "                  ",
-        &format!("{} ({}) │ {}", sys.kernel_release, sys.arch, sys.distro),
+        width,
+        st,
+        "Kernel / OS  ",
+        &[
+            format!("{} ({})", sys.kernel_release, sys.arch),
+            sys.distro.clone(),
+        ],
+        &sep,
     );
-    write_wrapped(
+    write_kv_segments(
         &mut out,
-        "  Cgroup Quota  : ",
-        "                  ",
-        &format!(
-            "CPU {} (cpuset {}) │ Mem {} (Avail {})",
-            quota_str,
-            env.cpuset_effective,
-            mem_lim,
-            format_bytes(sys.memory.effective_available_bytes)
-        ),
+        width,
+        st,
+        "Cgroup Quota ",
+        &[
+            format!("CPU {} (cpuset {})", quota_str, env.cpuset_effective),
+            format!(
+                "Mem {} (Avail {})",
+                mem_lim,
+                st.cyan(&format_bytes(sys.memory.effective_available_bytes))
+            ),
+        ],
+        &sep,
     );
-    write_wrapped(
+    write_kv_segments(
         &mut out,
-        "  Governor/NUMA : ",
-        "                  ",
-        &format!("{} │ NUMA {:?}", env.scaling_governor, env.numa_nodes),
+        width,
+        st,
+        "Governor/NUMA",
+        &[env.scaling_governor.clone(), format!("NUMA {:?}", env.numa_nodes)],
+        &sep,
     );
-    write_wrapped(&mut out, "  Mitigations   : ", "                  ", mit_display);
-    write_wrapped(
-        &mut out,
-        "  Host / Virt   : ",
-        "                  ",
-        &format!(
-            "{} │ {} │ {}{}",
-            sys.host.hostname, ip_display, sys.virt.hypervisor, oversell_tag
-        ),
-    );
+    write_kv_plain(&mut out, width, st, "Mitigations  ", mit_display, |s| {
+        if s.contains("0 vuln") {
+            st.green(s)
+        } else if s.contains("vuln") {
+            st.yellow(s)
+        } else {
+            st.dim(s)
+        }
+    });
+
+    let mut host_segs = vec![
+        st.dim(&sys.host.hostname),
+        st.magenta(ip_display),
+        sys.virt.hypervisor.clone(),
+    ];
+    if !sys.virt.oversell_signals.is_empty() {
+        host_segs.push(st.yellow(&format!("[{}]", sys.virt.oversell_signals.join(", "))));
+    }
+    write_kv_segments(&mut out, width, st, "Host / Virt  ", &host_segs, &sep);
+
     if !env.external_tools.is_empty() {
-        let tools_summary: Vec<String> = env
+        let tools_segs: Vec<String> = env
             .external_tools
             .iter()
             .map(|t| {
-                let tag = if t.verified { "verified" } else { "unpinned" };
-                format!("{} ({tag}, {})", t.name, short_hash(&t.sha256))
+                let tag = if t.verified {
+                    st.green("verified")
+                } else {
+                    st.yellow("unpinned")
+                };
+                format!("{} ({tag}, {})", t.name, st.dim(&short_hash(&t.sha256)))
             })
             .collect();
-        write_wrapped(
-            &mut out,
-            "  External Bins : ",
-            "                  ",
-            &tools_summary.join(" │ "),
-        );
+        write_kv_segments(&mut out, width, st, "External Bins", &tools_segs, &sep);
     }
     for note in &report.preflight.notes {
-        write_wrapped(
-            &mut out,
-            "  Preflight     : ",
-            "                  ",
-            &format!("[!] {note}"),
-        );
+        write_kv_plain(&mut out, width, st, "Preflight    ", &format!("[!] {note}"), |s| {
+            st.yellow(s)
+        });
     }
     let _ = writeln!(out);
 
     // 2. CPU & STABILITY TELEMETRY
     let steals: Vec<f32> = report.telemetry_series.iter().map(|p| p.steal_pct).collect();
-    let spark = render_sparkline(&steals, 16);
-    let flag_mark = |b: bool| if b { "✔" } else { "✖" };
+    let spark = render_colored_sparkline(&steals, 16, st);
+    let flag_mark = |b: bool| if b { st.green("✔") } else { st.dim("✖") };
 
     let suite_desc = if cpu.score_label.starts_with("Geekbench") {
         format!("Official {}", cpu.score_label)
@@ -213,129 +498,243 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
     };
     let _ = writeln!(
         out,
-        "▸ CPU BENCHMARK & STABILITY TELEMETRY ({} {})",
-        format_duration_ms(cpu.duration_secs * 1000),
-        suite_desc
+        "{}",
+        st.bold_cyan(&format!(
+            "▸ CPU BENCHMARK & STABILITY TELEMETRY ({} {})",
+            format_duration_ms(cpu.duration_secs * 1000),
+            suite_desc
+        ))
     );
-    write_wrapped(
+    write_kv_segments(
         &mut out,
-        "  Processor     : ",
-        "                  ",
-        &format!(
-            "{} ({} logical) │ AES {} │ AVX2 {} │ AVX-512 {}",
-            sys.cpu.model_name,
-            sys.cpu.logical_cores,
-            flag_mark(sys.cpu.aes_supported),
-            flag_mark(sys.cpu.avx2_supported),
-            flag_mark(sys.cpu.avx512_supported)
-        ),
+        width,
+        st,
+        "Processor    ",
+        &[
+            format!("{} ({} logical)", st.bold(&sys.cpu.model_name), sys.cpu.logical_cores),
+            format!("AES {}", flag_mark(sys.cpu.aes_supported)),
+            format!("AVX2 {}", flag_mark(sys.cpu.avx2_supported)),
+            format!("AVX-512 {}", flag_mark(sys.cpu.avx512_supported)),
+        ],
+        &sep,
     );
-    write_wrapped(
+    write_kv_segments(
         &mut out,
-        "  Score         : ",
-        "                  ",
-        &format!(
-            "Single-Core {:.1} │ Multi-Core {:.1} ({}T) [{}]",
-            cpu.single_core_score, cpu.multi_core_score, cpu.threads_used, cpu.score_label
-        ),
+        width,
+        st,
+        "Score        ",
+        &[
+            format!("Single-Core {}", st.bold_cyan(&format!("{:.1}", cpu.single_core_score))),
+            format!(
+                "Multi-Core {} ({}T) {}",
+                st.bold_cyan(&format!("{:.1}", cpu.multi_core_score)),
+                cpu.threads_used,
+                st.dim(&format!("[{}]", cpu.score_label))
+            ),
+        ],
+        &sep,
     );
     if cpu.burst_score > 0.0 {
-        let decay_label = if cpu.burst_to_sustained_decay_pct < 0.05 {
-            "0.0% decay".to_string()
+        let decay_str = if cpu.burst_to_sustained_decay_pct < 0.05 {
+            st.green("0.0% decay")
+        } else if cpu.burst_to_sustained_decay_pct > 20.0 {
+            st.bold_red(&format!("-{:.1}% decay", cpu.burst_to_sustained_decay_pct))
         } else {
-            format!("-{:.1}% decay", cpu.burst_to_sustained_decay_pct)
+            st.yellow(&format!("-{:.1}% decay", cpu.burst_to_sustained_decay_pct))
         };
-        write_wrapped(
+        let floor_styled = if tel.sustained_p95_floor_drop_pct > 30.0 {
+            st.yellow(&format!("{:.1}", cpu.sustained_p95_floor_score))
+        } else {
+            st.cyan(&format!("{:.1}", cpu.sustained_p95_floor_score))
+        };
+        write_kv_segments(
             &mut out,
-            "  Burst vs Sust : ",
-            "                  ",
-            &format!(
-                "{:.1} -> P50 {:.1} │ P95-Floor {:.1} ({})",
-                cpu.burst_score, cpu.sustained_p50_score, cpu.sustained_p95_floor_score, decay_label
-            ),
+            width,
+            st,
+            "Burst vs Sust",
+            &[
+                format!(
+                    "{} -> P50 {}",
+                    st.cyan(&format!("{:.1}", cpu.burst_score)),
+                    st.cyan(&format!("{:.1}", cpu.sustained_p50_score))
+                ),
+                format!("P95-Floor {floor_styled} ({decay_str})"),
+            ],
+            &sep,
         );
     }
     if let Some(url) = &cpu.result_url {
-        write_wrapped(&mut out, "  Result URL    : ", "                  ", url);
+        write_kv_plain(&mut out, width, st, "Result URL   ", url, |s| st.cyan(s));
     }
-    write_wrapped(
+
+    let steal_avg_s = color_metric(st, tel.avg_steal_pct, 2.0, 5.0, "%");
+    let steal_p95_s = color_metric(st, tel.p95_steal_pct, 5.0, 10.0, "%");
+    let steal_gt5_s = color_metric(st, tel.steal_over_5_time_pct, 5.0, 15.0, "%");
+    write_kv_segments(
         &mut out,
-        "  %Steal (1Hz)  : ",
-        "                  ",
-        &format!(
-            "{}  Avg {:.1}% │ P95 {:.1}% │ {:.1}% time > 5%",
-            spark, st.avg_steal_pct, st.p95_steal_pct, st.steal_over_5_time_pct
-        ),
+        width,
+        st,
+        "%Steal (1Hz) ",
+        &[
+            format!("{spark}  Avg {steal_avg_s}"),
+            format!("P95 {steal_p95_s}"),
+            format!("{steal_gt5_s} time > 5%"),
+        ],
+        &sep,
     );
-    write_wrapped(
+    write_kv_segments(
         &mut out,
-        "  Throttling    : ",
-        "                  ",
-        &format!(
-            "cgroup {:.1}% │ CPU PSI {:.1}% │ Mem PSI {:.1}% │ Freq drop {:.1}%",
-            st.cgroup_throttled_pct, st.psi_cpu_some_pct, st.psi_mem_some_pct, st.freq_drop_pct
-        ),
+        width,
+        st,
+        "Throttling   ",
+        &[
+            format!("cgroup {}", color_metric(st, tel.cgroup_throttled_pct, 2.0, 5.0, "%")),
+            format!("CPU PSI {}", color_metric(st, tel.psi_cpu_some_pct, 5.0, 10.0, "%")),
+            format!("Mem PSI {}", color_metric(st, tel.psi_mem_some_pct, 2.0, 5.0, "%")),
+            format!("Freq drop {}", color_metric(st, tel.freq_drop_pct, 8.0, 15.0, "%")),
+        ],
+        &sep,
     );
     let _ = writeln!(out);
 
-    // VERDICT PANEL
-    let _ = writeln!(out, "  ┌──────────────────────────────────────────────────────────────────────────");
-    write_wrapped(&mut out, "  │ VERDICT : ", "  │           ", &report.verdict.final_title);
-    write_wrapped(&mut out, "  │ Tier    : ", "  │           ", &report.verdict.tier_name);
+    // CLOSED VERDICT BOX
+    let box_border = "─".repeat(width - 4);
+    let box_style_fn: fn(&Styler, &str) -> String = if report.verdict.downgraded {
+        Styler::yellow
+    } else {
+        Styler::green
+    };
+    let _ = writeln!(out, "  {}", box_style_fn(&st, &format!("╭{box_border}╮")));
+
+    let title_style = |s: &str| {
+        if report.verdict.downgraded {
+            st.bold_yellow(s)
+        } else {
+            st.bold_green(s)
+        }
+    };
+    write_box_row(
+        &mut out,
+        width,
+        st,
+        box_style_fn,
+        "VERDICT : ",
+        &st.bold("VERDICT : "),
+        &report.verdict.final_title,
+        title_style,
+    );
+
+    let tier_style = |s: &str| match report.verdict.tier {
+        Tier::LowEnd => st.green(s),
+        Tier::MidRange => st.cyan(s),
+        Tier::HighEnd => st.magenta(s),
+        Tier::Flagship => st.bold_yellow(s),
+    };
+    write_box_row(
+        &mut out,
+        width,
+        st,
+        box_style_fn,
+        "Tier    : ",
+        &st.dim("Tier    : "),
+        &report.verdict.tier_name,
+        tier_style,
+    );
     for (i, w) in report.verdict.warnings.iter().enumerate() {
-        let pfx = format!("  │ Alert {}: ", i + 1);
-        write_wrapped(&mut out, &pfx, "  │           ", w);
+        let lbl = format!("Alert {}: ", i + 1);
+        write_box_row(
+            &mut out,
+            width,
+            st,
+            box_style_fn,
+            &lbl,
+            &st.bold_yellow(&lbl),
+            w,
+            |s| st.yellow(s),
+        );
     }
-    write_wrapped(&mut out, "  │ Advice  : ", "  │           ", &report.verdict.recommended_uses);
-    let _ = writeln!(out, "  └──────────────────────────────────────────────────────────────────────────");
+    write_box_row(
+        &mut out,
+        width,
+        st,
+        box_style_fn,
+        "Advice  : ",
+        &st.dim("Advice  : "),
+        &report.verdict.recommended_uses,
+        |s| s.to_string(),
+    );
+    let _ = writeln!(out, "  {}", box_style_fn(&st, &format!("╰{box_border}╯")));
     let _ = writeln!(out);
 
     // 3. DISK I/O
     let direct_label = if report.disk.direct_io_effective {
-        "Direct-IO ON"
+        st.green("Direct-IO ON")
     } else {
-        "Buffered fallback"
+        st.yellow("Buffered fallback")
     };
-    write_wrapped(
+    let psi_io_styled = color_metric(st, report.disk.psi_io_some_pct, 10.0, 20.0, "%");
+    let _ = writeln!(
+        out,
+        "{}",
+        st.bold_cyan(&format!("▸ DISK I/O ({})", report.disk.engine))
+    );
+    write_kv_segments(
         &mut out,
-        "▸ DISK I/O: ",
-        "            ",
-        &format!(
-            "{} │ {} │ {} MiB │ {} │ PSI I/O {:.1}%",
-            report.disk.engine,
-            report.disk.queue_depth,
-            report.disk.test_file_size_mb,
+        width,
+        st,
+        "Profile      ",
+        &[
+            report.disk.queue_depth.clone(),
+            format!("{} MiB", report.disk.test_file_size_mb),
             direct_label,
-            report.disk.psi_io_some_pct
-        ),
+            format!("PSI I/O {psi_io_styled}"),
+        ],
+        &sep,
     );
     if let Some(reason) = &report.disk.skipped_reason {
-        let _ = writeln!(out, "  Skipped: {}", reason);
+        let _ = writeln!(out, "  {} {}", st.dim("Skipped:"), st.yellow(reason));
     } else if report.disk.blocks.is_empty() {
-        let _ = writeln!(out, "  No disk results recorded.");
+        let _ = writeln!(out, "  {}", st.dim("No disk results recorded."));
     } else {
-        let _ = writeln!(
-            out,
-            "  {:<5} │ {:<20} │ {:<20} │ {:>9} │ {:>9}",
-            "Block", "Read BW (IOPS)", "Write BW (IOPS)", "P50 Lat", "P99 Lat"
+        let rows: Vec<Vec<String>> = report
+            .disk
+            .blocks
+            .iter()
+            .map(|b| {
+                let r_bw = format!(
+                    "{} {}",
+                    st.cyan(&format_bw_mbps(b.read_bw_mbps)),
+                    st.dim(&format!("({})", format_iops(b.read_iops)))
+                );
+                let w_bw = format!(
+                    "{} {}",
+                    st.cyan(&format_bw_mbps(b.write_bw_mbps)),
+                    st.dim(&format!("({})", format_iops(b.write_iops)))
+                );
+                let p50 = format_lat_ms(b.latency_p50_ms);
+                let p99_raw = format_lat_ms(b.latency_p99_ms);
+                let p99 = if b.latency_p99_ms > 500.0 {
+                    st.bold_red(&p99_raw)
+                } else if b.latency_p99_ms > 50.0 {
+                    st.yellow(&p99_raw)
+                } else {
+                    st.green(&p99_raw)
+                };
+                vec![st.bold(&b.block_size), r_bw, w_bw, p50, p99]
+            })
+            .collect();
+        render_table(
+            &mut out,
+            st,
+            &[
+                ("Block", Align::Left, 5),
+                ("Read BW (IOPS)", Align::Left, 18),
+                ("Write BW (IOPS)", Align::Left, 18),
+                ("P50 Lat", Align::Right, 8),
+                ("P99 Lat", Align::Right, 8),
+            ],
+            &rows,
         );
-        let _ = writeln!(
-            out,
-            "  ──────┼──────────────────────┼──────────────────────┼───────────┼──────────"
-        );
-        for b in &report.disk.blocks {
-            let r_col = format!("{} ({})", format_bw_mbps(b.read_bw_mbps), format_iops(b.read_iops));
-            let w_col = format!("{} ({})", format_bw_mbps(b.write_bw_mbps), format_iops(b.write_iops));
-            let _ = writeln!(
-                out,
-                "  {:<5} │ {:<20} │ {:<20} │ {:>9} │ {:>9}",
-                b.block_size,
-                r_col,
-                w_col,
-                format_lat_ms(b.latency_p50_ms),
-                format_lat_ms(b.latency_p99_ms)
-            );
-        }
     }
     let _ = writeln!(out);
 
@@ -343,107 +742,154 @@ pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> 
     if report.network.offline_skipped {
         let _ = writeln!(
             out,
-            "▸ NETWORK (Skipped in offline mode; pass --net to enable failover + iperf3)"
+            "{} {}",
+            st.bold_cyan("▸ NETWORK"),
+            st.dim("(Skipped in offline mode; pass --net or --full to enable)")
         );
     } else if report.network.iperf3_used {
-        let _ = writeln!(out, "▸ NETWORK THROUGHPUT (Failover Probe + iperf3 -P 8 IPv4)");
         let _ = writeln!(
             out,
-            "  {:<7} │ {:<9} │ {:>10} │ {:>10} │ {:>5} │ {:>8} │ {}",
-            "Region", "Provider", "Send", "Recv", "Retr", "RTT", "Status"
+            "{}",
+            st.bold_cyan("▸ NETWORK THROUGHPUT (Failover Probe + iperf3 -P 8 Dual-Stack)")
         );
-        let _ = writeln!(
-            out,
-            "  ────────┼───────────┼────────────┼────────────┼───────┼──────────┼─────────"
+        let rows: Vec<Vec<String>> = report
+            .network
+            .nodes
+            .iter()
+            .map(|n| {
+                let rtt = n
+                    .rtt_ms
+                    .map(|v| format!("{v:.1} ms"))
+                    .unwrap_or_else(|| "--".to_string());
+                let retr_raw = format_retransmits(n.retransmits);
+                let retr = match n.retransmits {
+                    Some(v) if v >= 15_000 => st.bold_red(&retr_raw),
+                    Some(v) if v >= 2_000 => st.yellow(&retr_raw),
+                    _ => st.dim(&retr_raw),
+                };
+                let status = color_net_status(st, &n.status);
+                vec![
+                    st.bold(&n.region),
+                    n.provider.clone(),
+                    st.cyan(&format_net_mbps(n.send_mbps)),
+                    st.cyan(&format_net_mbps(n.recv_mbps)),
+                    retr,
+                    rtt,
+                    status,
+                ]
+            })
+            .collect();
+        render_table(
+            &mut out,
+            st,
+            &[
+                ("Region", Align::Left, 7),
+                ("Provider", Align::Left, 8),
+                ("Send", Align::Right, 8),
+                ("Recv", Align::Right, 8),
+                ("Retr", Align::Right, 5),
+                ("RTT", Align::Right, 8),
+                ("Status", Align::Left, 6),
+            ],
+            &rows,
         );
-        for n in &report.network.nodes {
-            let rtt = n.rtt_ms.map(|v| format!("{v:.1} ms")).unwrap_or_else(|| "--".to_string());
-            let retr = n
-                .retransmits
-                .map(|v| {
-                    if v >= 100_000 {
-                        format!("{:.1}k", v as f64 / 1000.0)
-                    } else {
-                        v.to_string()
-                    }
-                })
-                .unwrap_or_else(|| "--".to_string());
-            let _ = writeln!(
-                out,
-                "  {:<7} │ {:<9} │ {:>10} │ {:>10} │ {:>5} │ {:>8} │ {}",
-                n.region,
-                n.provider,
-                format_net_mbps(n.send_mbps),
-                format_net_mbps(n.recv_mbps),
-                retr,
-                rtt,
-                n.status
-            );
-        }
     } else {
-        let _ = writeln!(out, "▸ NETWORK FAILOVER PROBE (Concurrent TCP Health + Regional Failover)");
+        let _ = writeln!(
+            out,
+            "{}",
+            st.bold_cyan("▸ NETWORK FAILOVER PROBE (Concurrent Dual-Stack TCP Health)")
+        );
         if let Some(note) = &report.network.note {
-            write_wrapped(&mut out, "  Note: ", "        ", note);
+            write_kv_plain(&mut out, width, st, "Note         ", note, |s| st.dim(s));
         }
-        let _ = writeln!(
-            out,
-            "  {:<8} │ {:<10} │ {:<30} │ {:>8} │ {}",
-            "Region", "Provider", "Endpoint", "TCP RTT", "Status"
+        let rows: Vec<Vec<String>> = report
+            .network
+            .nodes
+            .iter()
+            .map(|n| {
+                let rtt = n
+                    .rtt_ms
+                    .map(|v| st.cyan(&format!("{v:.1} ms")))
+                    .unwrap_or_else(|| st.dim("--"));
+                vec![
+                    st.bold(&n.region),
+                    n.provider.clone(),
+                    st.dim(&n.host),
+                    rtt,
+                    color_net_status(st, &n.status),
+                ]
+            })
+            .collect();
+        render_table(
+            &mut out,
+            st,
+            &[
+                ("Region", Align::Left, 7),
+                ("Provider", Align::Left, 8),
+                ("Endpoint", Align::Left, 24),
+                ("TCP RTT", Align::Right, 8),
+                ("Status", Align::Left, 8),
+            ],
+            &rows,
         );
-        let _ = writeln!(
-            out,
-            "  ─────────┼────────────┼────────────────────────────────┼──────────┼──────────"
-        );
-        for n in &report.network.nodes {
-            let rtt = n.rtt_ms.map(|v| format!("{v:.1} ms")).unwrap_or_else(|| "--".to_string());
-            let _ = writeln!(
-                out,
-                "  {:<8} │ {:<10} │ {:<30} │ {:>8} │ {}",
-                n.region, n.provider, n.host, rtt, n.status
-            );
-        }
     }
 
     // 5. EXECUTION TIMING
     if report.timings.total_ms > 0 {
         let t = &report.timings;
         let disk_t = if report.disk.skipped_reason.is_some() {
-            "skipped".to_string()
+            st.dim("skipped")
         } else {
-            format_duration_ms(t.disk_ms)
+            st.cyan(&format_duration_ms(t.disk_ms))
         };
         let net_t = if report.network.offline_skipped {
-            "skipped".to_string()
+            st.dim("skipped")
         } else {
-            format_duration_ms(t.network_ms)
+            st.cyan(&format_duration_ms(t.network_ms))
         };
         let _ = writeln!(out);
-        let _ = writeln!(out, "▸ EXECUTION TIMING");
-        write_wrapped(
-            &mut out,
-            "  ",
-            "  ",
-            &format!(
-                "Total {} │ Preflight {} │ CPU {} │ Disk {} │ Net {}",
-                format_duration_ms(t.total_ms),
-                format_duration_ms(t.preflight_ms),
-                format_duration_ms(t.cpu_ms),
-                disk_t,
-                net_t
-            ),
-        );
+        let _ = writeln!(out, "{}", st.bold_cyan("▸ EXECUTION TIMING"));
+        let timing_segs = vec![
+            format!("Total {}", st.bold(&format_duration_ms(t.total_ms))),
+            format!("Preflight {}", st.dim(&format_duration_ms(t.preflight_ms))),
+            format!("CPU {}", st.cyan(&format_duration_ms(t.cpu_ms))),
+            format!("Disk {disk_t}"),
+            format!("Net {net_t}"),
+        ];
+        write_kv_segments(&mut out, width, st, "Elapsed      ", &timing_segs, &sep);
     }
 
     if !artifacts.is_empty() {
         let _ = writeln!(out);
-        let _ = writeln!(out, "▸ ARTIFACTS GENERATED");
+        let _ = writeln!(out, "{}", st.bold_cyan("▸ ARTIFACTS GENERATED"));
         for (kind, path) in artifacts {
-            let pfx = format!("  • {:<16} : ", kind);
-            write_wrapped(&mut out, &pfx, "                       ", path);
+            let lbl = format!("• {:<15}", kind);
+            write_kv_plain(&mut out, width, st, &lbl, path, |s| st.dim(s));
         }
     }
 
     out
+}
+
+fn color_metric(st: Styler, val: f64, warn_at: f64, crit_at: f64, suffix: &str) -> String {
+    let raw = format!("{val:.1}{suffix}");
+    if val >= crit_at {
+        st.bold_red(&raw)
+    } else if val >= warn_at {
+        st.yellow(&raw)
+    } else {
+        st.green(&raw)
+    }
+}
+
+fn color_net_status(st: Styler, status: &str) -> String {
+    if status.starts_with("ok") || status.starts_with("rtt") {
+        st.green(status)
+    } else if status.contains("circuit") {
+        st.bold_red(status)
+    } else {
+        st.yellow(status)
+    }
 }
 
 #[cfg(test)]
@@ -451,30 +897,80 @@ mod tests {
     use super::*;
 
     #[test]
-    fn banner_lines_are_exact_78_columns() {
-        let mut s = String::new();
-        let border = "─".repeat(MAX_LINE_WIDTH - 2);
-        let _ = writeln!(s, "╭{border}╮");
-        write_banner_line(&mut s, "  YABS-NG v0.3.2   · Deterministic Linux Performance Instrument");
-        write_banner_line(&mut s, "  Mode: Net-iperf3 (GB-Upload)    │ Privacy: Redacted   │ Seed: 0x59414253");
-        let _ = writeln!(s, "╰{border}╯");
-        for line in s.lines() {
-            assert_eq!(line.chars().count(), MAX_LINE_WIDTH, "bad width: {line}");
+    fn banner_and_closed_verdict_box_align_at_any_adaptive_width() {
+        for width in [78usize, 96usize] {
+            for color in [false, true] {
+                let st = Styler::new(color);
+                let mut s = String::new();
+                let border = "─".repeat(width - 2);
+                let _ = writeln!(s, "{}", st.dim(&format!("╭{border}╮")));
+                write_banner_line(
+                    &mut s,
+                    width,
+                    st,
+                    &format!("  {} · Deterministic Instrument", st.bold_cyan("YABS-NG v0.4.0")),
+                );
+                let _ = writeln!(s, "{}", st.dim(&format!("╰{border}╯")));
+
+                let box_b = "─".repeat(width - 4);
+                let _ = writeln!(s, "  {}", st.yellow(&format!("╭{box_b}╮")));
+                write_box_row(
+                    &mut s,
+                    width,
+                    st,
+                    Styler::yellow,
+                    "VERDICT : ",
+                    &st.bold("VERDICT : "),
+                    "High-End · [WARN] Severe Oversell + Net Congestion (Stability Downgraded)",
+                    |txt| st.bold_yellow(txt),
+                );
+                let _ = writeln!(s, "  {}", st.yellow(&format!("╰{box_b}╯")));
+
+                for line in s.lines() {
+                    assert_eq!(
+                        visible_width(line),
+                        width,
+                        "misaligned width={width} color={color}: {line}"
+                    );
+                }
+            }
         }
     }
 
     #[test]
-    fn wrapped_lines_stay_within_78_cols() {
-        let mut s = String::new();
-        write_wrapped(
-            &mut s,
-            "  Preflight     : ",
-            "                  ",
-            "[!] Effective available RAM/cgroup quota (1395 MiB) < 1536 MiB; degraded to lite mode (threads=1, disk=256 MiB)",
+    fn dynamic_table_keeps_vertical_bars_aligned_with_long_providers_and_colors() {
+        let st = Styler::new(true);
+        let mut out = String::new();
+        let rows = vec![
+            vec![
+                st.bold("EU-West"),
+                "LongProviderName".to_string(),
+                st.cyan("1.45 Gbps"),
+                st.bold_red("23.6k"),
+            ],
+            vec![
+                st.bold("AP-East"),
+                "Leaseweb".to_string(),
+                st.cyan("487 Mbps"),
+                st.dim("12"),
+            ],
+        ];
+        render_table(
+            &mut out,
+            st,
+            &[
+                ("Region", Align::Left, 7),
+                ("Provider", Align::Left, 8),
+                ("Send", Align::Right, 8),
+                ("Retr", Align::Right, 5),
+            ],
+            &rows,
         );
-        assert!(s.lines().count() >= 2);
-        for line in s.lines() {
-            assert!(line.chars().count() <= MAX_LINE_WIDTH, "line too wide: {line}");
-        }
+        let widths: Vec<usize> = out.lines().map(visible_width).collect();
+        assert!(widths.len() == 4);
+        assert!(
+            widths.iter().all(|&w| w == widths[0]),
+            "table row widths diverged: {widths:?}\n{out}"
+        );
     }
 }

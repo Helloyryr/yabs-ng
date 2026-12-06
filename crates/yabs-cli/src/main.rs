@@ -1,4 +1,4 @@
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{self, Write};
@@ -18,10 +18,28 @@ use yabs_core::model::{PreflightPlan, SystemFingerprint};
 use yabs_core::rating::{evaluate, RatingContext, ScoreScale, StabilityTelemetry};
 use yabs_privacy::redact::{redact_full_report, redact_system_fingerprint};
 use yabs_report::html_svg::render_html;
-use yabs_report::terminal::render_terminal;
+use yabs_report::style::ColorMode;
+use yabs_report::terminal::{render_terminal_with_options, RenderOptions};
 use yabs_supplychain::manifest::ComponentManifest;
 use yabs_supplychain::verify::{verify_and_parse_manifest, verify_file_sha256_or_purge};
 use yabs_telemetry::sampler::{start_isolated_sampler, SamplerConfig};
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum ColorArg {
+    Auto,
+    Always,
+    Never,
+}
+
+impl From<ColorArg> for ColorMode {
+    fn from(v: ColorArg) -> Self {
+        match v {
+            ColorArg::Auto => ColorMode::Auto,
+            ColorArg::Always => ColorMode::Always,
+            ColorArg::Never => ColorMode::Never,
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(
@@ -36,14 +54,26 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Run deterministic offline-first benchmark suite (CPU/GB + Telemetry + Disk + optional Net)
+    /// Run deterministic benchmark suite (default: --quick zero-litter; pass --full for deep audit)
     Run {
+        /// Quick profile (default): ~10s CPU, 2s/block disk, 3-region net (when --net), zero file litter
+        #[arg(long, default_value_t = false, conflicts_with = "full")]
+        quick: bool,
+        /// Full audit profile: 30s sustained CPU, 4s/block disk, all-region net, auto HTML + JSON reports
+        #[arg(long, default_value_t = false, conflicts_with = "quick")]
+        full: bool,
         /// Enable network tests (failover probe + iperf3 throughput if available)
-        #[arg(long, default_value_t = false)]
+        #[arg(long, default_value_t = false, conflicts_with = "offline")]
         net: bool,
-        /// Reduce network locations to 3 primary regions (EU-West, US-East, AP-SG)
-        #[arg(short = 'r', long, default_value_t = false)]
+        /// Force strictly offline mode (zero network requests, even with --full)
+        #[arg(long, default_value_t = false, conflicts_with = "net")]
+        offline: bool,
+        /// Reduce network locations to 3 primary regions (EU-West, US-East, AP-East)
+        #[arg(short = 'r', long, default_value_t = false, conflicts_with = "all_regions")]
         reduce_net: bool,
+        /// Probe all 5 global regions even in --quick --net mode
+        #[arg(long, default_value_t = false, conflicts_with = "reduce_net")]
+        all_regions: bool,
         /// Only run TCP RTT failover probes (skip iperf3 bandwidth transfers)
         #[arg(long, default_value_t = false)]
         rtt_only: bool,
@@ -89,9 +119,9 @@ enum Commands {
         /// Deterministic PRNG seed (decimal or 0x hex)
         #[arg(long, default_value_t = 0x5941_4253, value_parser = parse_seed)]
         seed: u64,
-        /// Multi-core sustained native CPU benchmark duration in seconds
-        #[arg(long, default_value_t = 12)]
-        cpu_secs: u64,
+        /// Override multi-core sustained native CPU duration in seconds (default: 8s quick / 30s full)
+        #[arg(long)]
+        cpu_secs: Option<u64>,
         /// Override disk test file size in MiB (default determined by preflight guard)
         #[arg(long)]
         disk_mb: Option<u64>,
@@ -104,12 +134,21 @@ enum Commands {
         /// Write JSON provenance report to path (pass "-" for pure JSON stdout)
         #[arg(long)]
         json_out: Option<PathBuf>,
+        /// Disable automatic local JSON report generation in --full mode
+        #[arg(long, default_value_t = false)]
+        no_json: bool,
+        /// Generate a self-contained HTML/SVG report in current directory (automatic in --full)
+        #[arg(long, default_value_t = false, conflicts_with = "no_html")]
+        html: bool,
         /// Write self-contained HTML/SVG audit report to explicit path
         #[arg(long)]
         html_out: Option<PathBuf>,
         /// Disable automatic local HTML/SVG report generation
         #[arg(long, default_value_t = false)]
         no_html: bool,
+        /// Terminal ANSI color policy (auto respects TTY and NO_COLOR)
+        #[arg(long, value_enum, default_value_t = ColorArg::Auto)]
+        color: ColorArg,
         /// Exit with code 2 if dynamic stability downgrade is triggered
         #[arg(long, default_value_t = false)]
         fail_on_downgrade: bool,
@@ -139,19 +178,14 @@ enum Commands {
     },
     /// Verify artifact SHA256 or Ed25519-signed component manifest (zero-trust gate)
     Verify {
-        /// Path to local file to verify against --sha256
         #[arg(long)]
         file: Option<PathBuf>,
-        /// Expected 64-char hex SHA256 (mismatched file is immediately purged)
         #[arg(long)]
         sha256: Option<String>,
-        /// Path to component manifest JSON to verify against --sig and --pubkey
         #[arg(long)]
         manifest: Option<PathBuf>,
-        /// 128-char hex Ed25519 signature
         #[arg(long)]
         sig: Option<String>,
-        /// 64-char hex Ed25519 public key
         #[arg(long)]
         pubkey: Option<String>,
     },
@@ -203,8 +237,12 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Commands::Run {
+            quick: _,
+            full,
             net,
+            offline,
             reduce_net,
+            all_regions,
             rtt_only,
             ipv4,
             ipv6,
@@ -225,11 +263,38 @@ fn main() -> ExitCode {
             force_native_disk,
             skip_disk,
             json_out,
+            no_json,
+            html,
             html_out,
             no_html,
+            color,
             fail_on_downgrade,
         } => {
-            let offline_net = !net;
+            let profile_name = if full { "full" } else { "quick" };
+            let effective_net = if offline {
+                false
+            } else if full {
+                true
+            } else {
+                net
+            };
+            let offline_net = !effective_net;
+            let effective_reduce_net = if all_regions {
+                false
+            } else if reduce_net {
+                true
+            } else {
+                !full
+            };
+            let effective_cpu_secs = cpu_secs.unwrap_or(if full { 30 } else { 8 }).max(2);
+            let effective_single_secs = if full {
+                6
+            } else {
+                (effective_cpu_secs / 3).clamp(2, 6)
+            };
+            let effective_disk_secs = if full { 4 } else { 2 };
+            let effective_iperf_secs = if full { 5 } else { 3 };
+
             let redact_enabled = !no_redact;
             let pure_json_stdout = json_out
                 .as_ref()
@@ -255,7 +320,9 @@ fn main() -> ExitCode {
 
             let run_t0 = Instant::now();
             let preflight_t0 = Instant::now();
-            progress("[1/4] Probing hardware ABI, cgroup quotas & isolation plan...");
+            progress(&format!(
+                "[1/4] [{profile_name}] Probing hardware ABI, cgroup quotas & isolation plan..."
+            ));
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
             let fp = yabs_sys::collect_system_fingerprint(&cwd);
             let mut envelope =
@@ -268,14 +335,13 @@ fn main() -> ExitCode {
                 allow_unverified: allow_unverified_download,
                 manifest: verified_manifest.as_ref(),
                 need_fio: !skip_disk && !preflight.skip_disk && !force_native_disk,
-                need_iperf3: net && !rtt_only,
+                need_iperf3: effective_net && !rtt_only,
             });
             envelope.external_tools.extend(resolved_tools.provenance.clone());
             preflight.notes.extend(resolved_tools.notes.clone());
-
             let preflight_ms = preflight_t0.elapsed().as_millis() as u64;
 
-            // Phase 2: CPU Benchmark (either official Geekbench 6/7 or built-in deterministic engine)
+            // Phase 2: CPU Benchmark
             let cpu_t0 = Instant::now();
             let (cpu_res, mut tel_report, score_scale) = if let Some(gb_ver) = gb {
                 progress(&format!(
@@ -313,16 +379,15 @@ fn main() -> ExitCode {
                     }
                 }
             } else {
-                let single_secs = (cpu_secs / 2).clamp(2, 8);
-                let total_cpu_s = single_secs + cpu_secs.max(2);
+                let total_cpu_s = effective_single_secs + effective_cpu_secs;
                 progress(&format!(
-                    "[2/4] Running deterministic CPU benchmark & 1Hz telemetry (~{total_cpu_s}s)..."
+                    "[2/4] [{profile_name}] Running deterministic CPU benchmark & 1Hz telemetry (~{total_cpu_s}s)..."
                 ));
                 let (res, tel) = run_cpu_benchmark(
                     &CpuBenchConfig {
                         seed,
-                        single_core_secs: single_secs,
-                        multi_core_secs: cpu_secs.max(2),
+                        single_core_secs: effective_single_secs,
+                        multi_core_secs: effective_cpu_secs,
                     },
                     &fp,
                     &preflight,
@@ -330,6 +395,7 @@ fn main() -> ExitCode {
                 );
                 (res, tel, ScoreScale::NativeIndex)
             };
+            let cpu_ms = cpu_t0.elapsed().as_millis() as u64;
 
             envelope.observer_cpu_overhead_pct =
                 (tel_report.observer_cpu_overhead_pct * 10_000.0).round() / 10_000.0;
@@ -347,8 +413,6 @@ fn main() -> ExitCode {
                         / 100.0,
                 })
                 .collect();
-
-            let cpu_ms = cpu_t0.elapsed().as_millis() as u64;
 
             // Phase 3: Disk I/O
             let disk_t0 = Instant::now();
@@ -370,19 +434,18 @@ fn main() -> ExitCode {
             } else {
                 let size_mb = disk_mb.unwrap_or(preflight.disk_test_size_mb);
                 progress(&format!(
-                    "[3/4] Running incompressible direct disk I/O ({size_mb} MiB: 4K / 64K / 512K / 1M)..."
+                    "[3/4] [{profile_name}] Running incompressible direct disk I/O ({size_mb} MiB, {effective_disk_secs}s/blk)..."
                 ));
                 run_disk_benchmark(&DiskBenchConfig {
                     workdir: cwd.clone(),
                     seed,
                     file_size_mb: size_mb,
                     iodepth: preflight.disk_iodepth,
-                    secs_per_block_size: 4,
+                    secs_per_block_size: effective_disk_secs,
                     force_native: force_native_disk,
                     fio_bin: resolved_tools.fio_bin.clone(),
                 })
             };
-
             let disk_ms = disk_t0.elapsed().as_millis() as u64;
 
             // Phase 4: Network
@@ -395,20 +458,23 @@ fn main() -> ExitCode {
                 IpFamily::Auto
             };
             if !offline_net {
+                let regions_lbl = if effective_reduce_net { "3 regions" } else { "5 regions" };
                 let msg = if rtt_only {
-                    "[4/4] Running concurrent regional TCP RTT failover probes..."
+                    format!("[4/4] [{profile_name}] Running dual-stack TCP RTT probes ({regions_lbl})...")
                 } else {
-                    "[4/4] Running regional failover probes + iperf3 throughput tests..."
+                    format!(
+                        "[4/4] [{profile_name}] Running failover probes + iperf3 ({regions_lbl}, {effective_iperf_secs}s)..."
+                    )
                 };
-                progress(msg);
+                progress(&msg);
             }
             let net_res = run_network_benchmark(&NetBenchConfig {
                 offline: offline_net,
-                reduced: reduce_net,
+                reduced: effective_reduce_net,
                 rtt_only,
                 ip_family,
                 probe_timeout_ms: 800,
-                iperf_secs: 5,
+                iperf_secs: effective_iperf_secs,
                 iperf3_bin: resolved_tools.iperf3_bin.clone(),
             });
             let network_ms = net_t0.elapsed().as_millis() as u64;
@@ -441,6 +507,7 @@ fn main() -> ExitCode {
                 net_failed_nodes,
                 net_total_nodes: net_res.nodes.len(),
             });
+
             let total_ms = run_t0.elapsed().as_millis() as u64;
 
             let mut report = FullRunReport {
@@ -468,35 +535,51 @@ fn main() -> ExitCode {
 
             let mut artifacts: Vec<(&str, String)> = Vec::new();
             let json_payload = serde_json::to_string_pretty(&report).unwrap();
+            let stamp = report.envelope.timestamp_utc.replace([':', '-'], "");
 
-            if let Some(path) = &json_out {
-                if path.as_os_str() != "-" {
-                    if let Err(e) = fs::write(path, &json_payload) {
-                        eprintln!("\nfailed to write JSON report to {:?}: {e}", path);
-                        return ExitCode::FAILURE;
-                    }
-                    artifacts.push(("JSON Provenance", path.display().to_string()));
+            // Zero-litter default in --quick: only emit JSON if explicitly requested OR in --full (unless --no-json)
+            let effective_json_path = if let Some(explicit) = &json_out {
+                if explicit.as_os_str() == "-" {
+                    None
+                } else {
+                    Some(explicit.clone())
                 }
+            } else if full && !no_json && !pure_json_stdout {
+                Some(cwd.join(format!("yabs-ng-{stamp}.json")))
+            } else {
+                None
+            };
+
+            if let Some(jpath) = effective_json_path {
+                if let Err(e) = fs::write(&jpath, &json_payload) {
+                    eprintln!("\nfailed to write JSON report to {:?}: {e}", jpath);
+                    return ExitCode::FAILURE;
+                }
+                artifacts.push(("JSON Provenance", jpath.display().to_string()));
             }
 
+            // Zero-litter default in --quick: only emit HTML if --html / --html-out OR in --full (unless --no-html)
             let effective_html_path = if let Some(explicit) = html_out {
                 Some(explicit)
-            } else if !no_html && !pure_json_stdout {
-                let stamp = report.envelope.timestamp_utc.replace([':', '-'], "");
+            } else if (html || full) && !no_html && !pure_json_stdout {
                 Some(cwd.join(format!("yabs-ng-{stamp}.html")))
             } else {
                 None
             };
 
             if let Some(hpath) = effective_html_path {
-                let html = render_html(&report);
-                if let Err(e) = fs::write(&hpath, &html) {
+                let html_body = render_html(&report);
+                if let Err(e) = fs::write(&hpath, &html_body) {
                     eprintln!("\nfailed to write HTML report to {:?}: {e}", hpath);
                     return ExitCode::FAILURE;
                 }
                 artifacts.push((
                     "Audit HTML/SVG",
-                    format!("{} ({} KB, self-contained)", hpath.display(), html.len() / 1024),
+                    format!(
+                        "{} ({} KB, self-contained)",
+                        hpath.display(),
+                        html_body.len() / 1024
+                    ),
                 ));
             }
 
@@ -508,7 +591,8 @@ fn main() -> ExitCode {
             if pure_json_stdout {
                 println!("{json_payload}");
             } else {
-                print!("{}", render_terminal(&report, &artifacts));
+                let render_opts = RenderOptions::detect(color.into());
+                print!("{}", render_terminal_with_options(&report, &artifacts, render_opts));
             }
 
             if fail_on_downgrade && report.verdict.downgraded {
