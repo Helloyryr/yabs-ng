@@ -95,7 +95,7 @@ pub fn unix_secs_to_rfc3339(secs: u64) -> String {
 /// 纯本地采集主机标识（绝不发起任何外网请求），供 yabs-privacy 默认脱敏或审计使用
 pub fn collect_host_identity() -> yabs_core::model::HostIdentity {
     let hostname = read_hostname();
-    let primary_ip = detect_local_route_ip();
+    let (primary_ip, secondary_ip, ipv4_nat) = detect_local_route_ips();
     let product_uuid = read_trimmed("/sys/class/dmi/id/product_uuid");
     let bios_serial = read_trimmed("/sys/class/dmi/id/product_serial")
         .or_else(|| read_trimmed("/sys/class/dmi/id/board_serial"));
@@ -103,6 +103,8 @@ pub fn collect_host_identity() -> yabs_core::model::HostIdentity {
     yabs_core::model::HostIdentity {
         hostname,
         primary_ip,
+        secondary_ip,
+        ipv4_nat,
         product_uuid,
         bios_serial,
     }
@@ -135,23 +137,48 @@ fn read_hostname() -> String {
     "unknown-host".to_string()
 }
 
-/// 仅通过内核路由表查询默认出站网卡 IP（UDP connect 不发送任何网络数据包，离线安全；支持纯 IPv6-only 回退）
-fn detect_local_route_ip() -> Option<String> {
-    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
-        if sock.connect("192.0.2.1:80").is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                return Some(addr.ip().to_string());
-            }
-        }
+pub fn is_nat_or_private_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_private()
+        || ip.is_link_local()
+        || (o[0] == 100 && (o[1] & 0b1100_0000) == 64) // RFC 6598 CGNAT 100.64.0.0/10
+}
+
+fn is_usable_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    let seg0 = ip.segments()[0];
+    let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+    !ip.is_loopback() && !ip.is_unspecified() && !is_link_local
+}
+
+/// 仅通过内核路由表查询默认出站网卡双栈 IP（UDP connect 不发送任何网络数据包，离线安全）
+/// 返回 (primary_ip, secondary_ip, ipv4_nat)
+fn detect_local_route_ips() -> (Option<String>, Option<String>, bool) {
+    let v4 = std::net::UdpSocket::bind("0.0.0.0:0")
+        .ok()
+        .and_then(|s| s.connect("192.0.2.1:80").ok().and_then(|_| s.local_addr().ok()))
+        .and_then(|a| match a.ip() {
+            std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
+            _ => None,
+        });
+
+    let v6 = std::net::UdpSocket::bind("[::]:0")
+        .ok()
+        .and_then(|s| s.connect("[2001:db8::1]:80").ok().and_then(|_| s.local_addr().ok()))
+        .and_then(|a| match a.ip() {
+            std::net::IpAddr::V6(ip) if is_usable_ipv6(ip) => Some(ip),
+            _ => None,
+        });
+
+    match (v4, v6) {
+        (Some(ip4), Some(ip6)) => (
+            Some(ip4.to_string()),
+            Some(ip6.to_string()),
+            is_nat_or_private_ipv4(ip4),
+        ),
+        (Some(ip4), None) => (Some(ip4.to_string()), None, is_nat_or_private_ipv4(ip4)),
+        (None, Some(ip6)) => (Some(ip6.to_string()), None, false),
+        (None, None) => (None, None, false),
     }
-    if let Ok(sock) = std::net::UdpSocket::bind("[::]:0") {
-        if sock.connect("[2001:db8::1]:80").is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                return Some(addr.ip().to_string());
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -162,6 +189,17 @@ mod tests {
     fn rfc3339_known_epochs() {
         assert_eq!(unix_secs_to_rfc3339(0), "1970-01-01T00:00:00Z");
         assert_eq!(unix_secs_to_rfc3339(1_767_225_600), "2026-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn classifies_nat_and_cgnat_ipv4() {
+        use std::net::Ipv4Addr;
+        assert!(is_nat_or_private_ipv4(Ipv4Addr::new(10, 0, 0, 5)));
+        assert!(is_nat_or_private_ipv4(Ipv4Addr::new(172, 16, 1, 2)));
+        assert!(is_nat_or_private_ipv4(Ipv4Addr::new(192, 168, 31, 9)));
+        assert!(is_nat_or_private_ipv4(Ipv4Addr::new(100, 75, 200, 12)));
+        assert!(!is_nat_or_private_ipv4(Ipv4Addr::new(100, 128, 0, 1)));
+        assert!(!is_nat_or_private_ipv4(Ipv4Addr::new(104, 168, 87, 10)));
     }
 
     #[test]

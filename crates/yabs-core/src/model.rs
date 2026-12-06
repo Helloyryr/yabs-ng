@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 pub struct HostIdentity {
     pub hostname: String,
     pub primary_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_ip: Option<String>,
+    #[serde(default)]
+    pub ipv4_nat: bool,
     pub product_uuid: Option<String>,
     pub bios_serial: Option<String>,
 }

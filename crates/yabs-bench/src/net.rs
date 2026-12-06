@@ -122,7 +122,7 @@ pub fn default_regional_mirrors(reduced: bool) -> Vec<Vec<RegionalMirror>> {
 
 /// 两段式网络测试：
 /// Phase 1: 并发 TCP 健康探针（支持 IPv4/IPv6 自动双栈）并记录实际连通地址族与 RTT；
-/// Phase 2: 串行运行 iperf3 双向测速，若触发备选 Failover 则同步重测备选节点的真实 RTT。
+/// Phase 2: 串行运行 iperf3 双向测速；遇超时立刻止损切换同区备选，优先保留完整双向结果。
 pub fn run_network_benchmark(cfg: &NetBenchConfig) -> NetworkBenchResult {
     if cfg.offline {
         return NetworkBenchResult {
@@ -216,8 +216,13 @@ pub fn run_network_benchmark(cfg: &NetBenchConfig) -> NetworkBenchResult {
         }
 
         let mut tested = None;
+        let mut partial_fallback = None;
+        let remaining = group.len().saturating_sub(healthy_idx);
+
         for (offset, cand) in group[healthy_idx..].iter().enumerate() {
             let idx = healthy_idx + offset;
+            let has_fallback_mirror = offset + 1 < remaining;
+
             // 若发生 Failover 切换到备选镜像，必须测量备选镜像自己的真实 RTT 和协议族
             let (cand_rtt_ms, cand_is_v6) = if offset == 0 {
                 (primary_rtt_ms, primary_is_v6)
@@ -233,11 +238,13 @@ pub fn run_network_benchmark(cfg: &NetBenchConfig) -> NetworkBenchResult {
                 cand,
                 cfg.iperf_secs.max(3),
                 cand_is_v6,
+                has_fallback_mirror,
             );
             if send.is_some() || recv.is_some() {
                 let total_retr = combine_retransmits(send_retr, recv_retr);
                 let proto = if cand_is_v6 { "v6" } else { "v4" };
-                let st = if send.is_some() && recv.is_some() {
+                let full_ok = send.is_some() && recv.is_some();
+                let st = if full_ok {
                     if idx > 0 {
                         format!("ok/{proto} (fo)")
                     } else {
@@ -246,7 +253,7 @@ pub fn run_network_benchmark(cfg: &NetBenchConfig) -> NetworkBenchResult {
                 } else {
                     format!("partial/{proto}")
                 };
-                tested = Some(NetworkNodeProbe {
+                let probe = NetworkNodeProbe {
                     region: cand.region.to_string(),
                     provider: cand.provider.to_string(),
                     host: cand.host.to_string(),
@@ -260,12 +267,17 @@ pub fn run_network_benchmark(cfg: &NetBenchConfig) -> NetworkBenchResult {
                     recv_retransmits: recv_retr,
                     failover_used: idx > 0,
                     status: st,
-                });
-                break;
+                };
+                if full_ok {
+                    tested = Some(probe);
+                    break;
+                } else if partial_fallback.is_none() {
+                    partial_fallback = Some(probe);
+                }
             }
         }
 
-        nodes.push(tested.unwrap_or_else(|| NetworkNodeProbe {
+        nodes.push(tested.or(partial_fallback).unwrap_or_else(|| NetworkNodeProbe {
             region: mirror.region.to_string(),
             provider: mirror.provider.to_string(),
             host: mirror.host.to_string(),
@@ -309,38 +321,72 @@ pub fn combine_retransmits(send: Option<u64>, recv: Option<u64>) -> Option<u64> 
     }
 }
 
+/// 仅对端口繁忙/拒连等瞬时快速失败换端口重试；遇到超时直接止损，避免在死节点上空耗几十秒
+pub fn should_retry_iperf3_port(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    if low.contains("timeout") || low.contains("timed out") {
+        return false;
+    }
+    low.contains("busy")
+        || low.contains("refused")
+        || low.contains("reset")
+        || low.contains("interrupt")
+}
+
 fn run_iperf3_pair(
     iperf3_cmd: &str,
     m: &RegionalMirror,
     secs: u64,
     use_ipv6: bool,
+    has_fallback_mirror: bool,
 ) -> (Option<f64>, Option<f64>, Option<u64>, Option<u64>, u16) {
     let span = m.port_max.saturating_sub(m.port_min).max(1);
     let mut used_port = m.port_min;
     let mut send_mbps = None;
     let mut send_retr = None;
+    let mut send_timed_out = false;
 
     for attempt in 0..3u16 {
         let port = m.port_min + ((attempt * 3) % (span + 1));
-        if let Ok((mbps, retr)) = run_iperf3_single(iperf3_cmd, m.host, port, secs, false, use_ipv6)
-        {
-            send_mbps = Some(mbps);
-            send_retr = retr;
-            used_port = port;
-            break;
+        match run_iperf3_single(iperf3_cmd, m.host, port, secs, false, use_ipv6) {
+            Ok((mbps, retr)) => {
+                send_mbps = Some(mbps);
+                send_retr = retr;
+                used_port = port;
+                break;
+            }
+            Err(err) => {
+                if err.to_ascii_lowercase().contains("timeout") {
+                    send_timed_out = true;
+                }
+                if !should_retry_iperf3_port(&err) {
+                    break;
+                }
+            }
         }
+    }
+
+    // 若上行已经超时且同区有备选镜像，直接熔断切备，不再在卡死节点上空跑下行
+    if send_mbps.is_none() && send_timed_out && has_fallback_mirror {
+        return (None, None, None, None, used_port);
     }
 
     let mut recv_mbps = None;
     let mut recv_retr = None;
     for attempt in 0..3u16 {
         let port = m.port_min + (((attempt + 1) * 3) % (span + 1));
-        if let Ok((mbps, retr)) = run_iperf3_single(iperf3_cmd, m.host, port, secs, true, use_ipv6)
-        {
-            recv_mbps = Some(mbps);
-            recv_retr = retr;
-            used_port = port;
-            break;
+        match run_iperf3_single(iperf3_cmd, m.host, port, secs, true, use_ipv6) {
+            Ok((mbps, retr)) => {
+                recv_mbps = Some(mbps);
+                recv_retr = retr;
+                used_port = port;
+                break;
+            }
+            Err(err) => {
+                if !should_retry_iperf3_port(&err) {
+                    break;
+                }
+            }
         }
     }
 
@@ -366,7 +412,7 @@ pub fn build_iperf3_args<'a>(
         "-t",
         secs_s,
         "--connect-timeout",
-        "3000",
+        "2500",
         "-J",
     ];
     if reverse {
@@ -387,7 +433,7 @@ fn run_iperf3_single(
     let secs_s = secs.to_string();
     let args = build_iperf3_args(host, &port_s, &secs_s, reverse, use_ipv6);
 
-    let out = run_with_timeout(iperf3_cmd, &args, Duration::from_secs(secs + 8))
+    let out = run_with_timeout(iperf3_cmd, &args, Duration::from_secs(secs + 5))
         .map_err(|e| e.to_string())?;
     if out.timed_out {
         return Err("timeout".to_string());
@@ -495,6 +541,14 @@ mod tests {
 
         assert_eq!(combine_retransmits(Some(120), Some(80)), Some(200));
         assert_eq!(combine_retransmits(None, Some(50)), Some(50));
+    }
+
+    #[test]
+    fn classifies_iperf3_port_retry_errors() {
+        assert!(should_retry_iperf3_port("the server is busy running a test"));
+        assert!(should_retry_iperf3_port("unable to connect to server: Connection refused"));
+        assert!(!should_retry_iperf3_port("timeout"));
+        assert!(!should_retry_iperf3_port("Connection timed out"));
     }
 
     #[test]

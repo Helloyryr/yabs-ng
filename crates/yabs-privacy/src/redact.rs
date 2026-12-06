@@ -65,6 +65,7 @@ pub fn redact_cgroup_path(path: &str) -> String {
 pub fn redact_system_fingerprint(fp: &mut SystemFingerprint) {
     fp.host.hostname = "[REDACTED_HOST]".to_string();
     fp.host.primary_ip = fp.host.primary_ip.as_deref().map(redact_ip);
+    fp.host.secondary_ip = fp.host.secondary_ip.as_deref().map(redact_ip);
     fp.host.product_uuid = fp
         .host
         .product_uuid

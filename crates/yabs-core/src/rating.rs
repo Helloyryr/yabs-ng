@@ -120,6 +120,7 @@ pub struct RatingContext<'a> {
     pub is_shared_low_core: bool,
     pub cpu_cores: usize,
     pub mem_avail_gib: f64,
+    pub mem_threads: usize,
     pub mem_copy_gbps: Option<f64>,
     pub mem_dram_lat_ns: Option<f64>,
     pub total_disk_gib: f64,
@@ -295,11 +296,24 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         detail: format!("SC {:.0}", ctx.single_score),
     };
 
-    // 2. Memory Sub-Score
+    // 2. Memory Sub-Score（区分单核 1T 与多核总带宽标尺，避免单核现代 DDR4 被多核标尺误压到 D 档）
     let mut mem_warn = false;
     let mem_sub = if let (Some(copy_gbps), Some(dram_ns)) = (ctx.mem_copy_gbps, ctx.mem_dram_lat_ns)
     {
-        let mut pts: i32 = if copy_gbps < 15.0 {
+        let single_thread = ctx.mem_threads <= 1;
+        let mut pts: i32 = if single_thread {
+            if copy_gbps < 6.0 {
+                1
+            } else if copy_gbps < 10.5 {
+                2
+            } else if copy_gbps < 18.0 {
+                3
+            } else if copy_gbps < 32.0 {
+                4
+            } else {
+                5
+            }
+        } else if copy_gbps < 15.0 {
             1
         } else if copy_gbps < 35.0 {
             2
@@ -310,9 +324,12 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         } else {
             5
         };
+
         if dram_ns > 130.0 {
             pts = (pts - 1).max(1);
-        } else if dram_ns <= 55.0 && copy_gbps >= 40.0 {
+        } else if dram_ns <= 55.0
+            && ((single_thread && copy_gbps >= 14.0) || (!single_thread && copy_gbps >= 40.0))
+        {
             pts = (pts + 1).min(5);
         }
         let grade = rank_to_grade(pts as u8);
@@ -368,7 +385,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         }
     };
 
-    // 3. Disk Sub-Score
+    // 3. Disk Sub-Score（PSI I/O 必须与真实 P99 尾延迟联动确认，避免单核压满极速 NVMe 时误判 I/O Stalled）
     let mut disk_warn = false;
     let disk_sub = if ctx.disk_skipped || ctx.disk_4k_iops.is_none() {
         SubScore {
@@ -403,7 +420,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
 
         let max_p99 = ctx.disk_max_p99_ms.unwrap_or(0.0);
         let mut disk_watch = false;
-        if disk_psi > 20.0 || max_p99 > 500.0 {
+        if max_p99 > 500.0 || (disk_psi > 20.0 && max_p99 > 100.0) {
             flags.push("I/O Stalled");
             disk_warn = true;
             warnings.push(format!(
@@ -411,7 +428,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
                 fmt_opt_pct(ctx.disk_psi_io_pct),
                 max_p99
             ));
-        } else if disk_psi > 10.0 || max_p99 > 150.0 {
+        } else if max_p99 > 150.0 || (disk_psi > 10.0 && max_p99 > 50.0) {
             disk_watch = true;
             watches.push(format!(
                 "Elevated storage tail latency or I/O pressure (PSI I/O {}, max P99 {:.1} ms)",
@@ -710,6 +727,7 @@ mod tests {
             is_shared_low_core: false,
             cpu_cores: 4,
             mem_avail_gib: 8.0,
+            mem_threads: 4,
             mem_copy_gbps: Some(85.0),
             mem_dram_lat_ns: Some(68.0),
             total_disk_gib: 80.0,
@@ -767,8 +785,38 @@ mod tests {
         ctx.is_shared_low_core = true;
         ctx.cpu_cores = 2;
         let v = evaluate(&ctx);
-        assert!(!v.downgraded, "clean 2-core self-induced CPU PSI must not trigger red Contention");
+        assert!(
+            !v.downgraded,
+            "clean 2-core self-induced CPU PSI must not trigger red Contention"
+        );
         assert_eq!(v.scorecard.cpu.health, HealthStatus::Pass);
+    }
+
+    #[test]
+    fn fast_nvme_with_high_self_induced_psi_io_and_low_p99_stays_pass() {
+        let tel = StabilityTelemetry::default();
+        let mut ctx = base_ctx(&tel);
+        ctx.scale = ScoreScale::NativeIndex;
+        ctx.single_score = 1555.0;
+        ctx.is_shared_low_core = true;
+        ctx.cpu_cores = 1;
+        ctx.mem_threads = 1;
+        ctx.mem_copy_gbps = Some(11.22);
+        ctx.mem_dram_lat_ns = Some(107.7);
+        ctx.disk_4k_iops = Some(95_200.0);
+        ctx.disk_4k_p99_ms = Some(0.39);
+        ctx.disk_1m_bw_mbps = Some(2_030.0);
+        ctx.disk_psi_io_pct = Some(43.9);
+        ctx.disk_max_p99_ms = Some(9.76);
+        let v = evaluate(&ctx);
+        assert!(
+            !v.downgraded,
+            "sub-10ms NVMe must not be downgraded to I/O Stalled by PSI I/O alone"
+        );
+        assert_eq!(v.scorecard.disk.grade, Grade::S);
+        assert_eq!(v.scorecard.disk.health, HealthStatus::Pass);
+        assert_eq!(v.scorecard.memory.grade, Grade::B);
+        assert_eq!(v.scorecard.memory.health, HealthStatus::Pass);
     }
 
     #[test]

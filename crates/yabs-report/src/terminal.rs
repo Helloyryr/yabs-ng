@@ -1,6 +1,6 @@
 use crate::format::{
     format_bw_mbps, format_bytes, format_duration_ms, format_iops, format_lat_ms, format_net_mbps,
-    format_retransmits, render_sparkline_buckets, short_hash,
+    format_host_ip_display, format_retransmits, render_sparkline_buckets, short_hash,
 };
 use crate::style::{
     detect_color_enabled, detect_terminal_width, visible_width, ColorMode, Styler,
@@ -831,7 +831,7 @@ pub fn render_terminal_with_options(
         Some(b) => format_bytes(b),
         None => "unlimited".to_string(),
     };
-    let ip_display = sys.host.primary_ip.as_deref().unwrap_or("offline/none");
+    let ip_display = format_host_ip_display(&sys.host);
     let mit_display = if sys.cpu.mitigations_summary.is_empty() {
         env.cpu_mitigations_hash.as_str()
     } else {
@@ -911,7 +911,7 @@ pub fn render_terminal_with_options(
 
     let mut host_segs = vec![
         st.dim(&sys.host.hostname),
-        st.magenta(ip_display),
+        st.magenta(&ip_display),
         sys.virt.hypervisor.clone(),
     ];
     if !sys.virt.oversell_signals.is_empty() {

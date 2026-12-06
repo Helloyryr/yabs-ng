@@ -138,6 +138,39 @@ pub fn escape_html(raw: &str) -> String {
     out
 }
 
+pub fn format_host_ip_display(host: &yabs_core::model::HostIdentity) -> String {
+    fn strip_redacted(s: &str) -> (&str, bool) {
+        match s.strip_suffix(" (redacted)") {
+            Some(core) => (core, true),
+            None => (s, false),
+        }
+    }
+
+    match (&host.primary_ip, &host.secondary_ip) {
+        (Some(p), Some(s)) => {
+            let (p_core, p_red) = strip_redacted(p);
+            let (s_core, s_red) = strip_redacted(s);
+            let nat_tag = if host.ipv4_nat { " (NAT)" } else { "" };
+            if p_red || s_red {
+                format!("{p_core}{nat_tag} + {s_core} (redacted)")
+            } else {
+                format!("{p_core}{nat_tag} + {s_core}")
+            }
+        }
+        (Some(p), None) => {
+            let (p_core, p_red) = strip_redacted(p);
+            match (host.ipv4_nat, p_red) {
+                (true, true) => format!("{p_core} (NAT, redacted)"),
+                (true, false) => format!("{p_core} (NAT)"),
+                (false, true) => format!("{p_core} (redacted)"),
+                (false, false) => p_core.to_string(),
+            }
+        }
+        (None, Some(s)) => s.clone(),
+        (None, None) => "offline/none".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +202,37 @@ mod tests {
         let spark = render_sparkline(&samples, 16);
         assert_eq!(spark.chars().count(), 16);
         assert!(spark.contains('█'), "max-pooling must preserve the steal spike");
+    }
+
+    #[test]
+    fn formats_dual_stack_nat_and_ipv6_display_cleanly() {
+        use yabs_core::model::HostIdentity;
+
+        let nat_v6 = HostIdentity {
+            primary_ip: Some("100.75.200.0/24 (redacted)".to_string()),
+            secondary_ip: Some("2a01:4f8:c17::/48 (redacted)".to_string()),
+            ipv4_nat: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_host_ip_display(&nat_v6),
+            "100.75.200.0/24 (NAT) + 2a01:4f8:c17::/48 (redacted)"
+        );
+
+        let nat_only = HostIdentity {
+            primary_ip: Some("192.168.31.0/24 (redacted)".to_string()),
+            ipv4_nat: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_host_ip_display(&nat_only),
+            "192.168.31.0/24 (NAT, redacted)"
+        );
+
+        let pub_v4 = HostIdentity {
+            primary_ip: Some("104.168.87.0/24 (redacted)".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(format_host_ip_display(&pub_v4), "104.168.87.0/24 (redacted)");
     }
 }
