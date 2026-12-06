@@ -1,6 +1,7 @@
 use crate::format::{
     format_bw_mbps, format_bytes, format_duration_ms, format_iops, format_lat_ms, format_net_mbps,
-    format_host_ip_display, format_retransmits, render_sparkline_buckets, short_hash,
+    format_host_ip_display, format_retransmits, format_utc_banner_time, render_sparkline_buckets,
+    resolve_run_profile, short_hash,
 };
 use crate::style::{
     detect_color_enabled, detect_terminal_width, visible_width, ColorMode, Styler,
@@ -195,6 +196,63 @@ fn wrap_ansi_text(text: &str, first_avail: usize, cont_avail: usize) -> Vec<Stri
     }
     lines.push(cur);
     lines
+}
+
+fn style_profile_badge(st: Styler, profile: &str) -> String {
+    let raw = format!("[{profile}]");
+    if profile.starts_with("Full") {
+        st.bold_yellow(&raw)
+    } else if profile.starts_with("Custom") {
+        st.bold_cyan(&raw)
+    } else {
+        st.bold_green(&raw)
+    }
+}
+
+fn build_banner_title_line(
+    inner_width: usize,
+    st: Styler,
+    version: &str,
+    profile: &str,
+    ts_utc: &str,
+) -> String {
+    let badge = style_profile_badge(st, profile);
+    let left_base = format!(
+        "  {} {} {}",
+        st.bold_cyan("YABS-NG"),
+        st.bold(&format!("v{version}")),
+        badge
+    );
+    let right_ts = if ts_utc.is_empty() {
+        String::new()
+    } else {
+        format!("{}  ", st.dim(ts_utc))
+    };
+    let right_w = visible_width(&right_ts);
+
+    let full_sub = st.dim(" · Deterministic Linux Performance Instrument");
+    let short_sub = st.dim(" · Linux Performance Instrument");
+
+    let left =
+        if visible_width(&left_base) + visible_width(&full_sub) + 2 + right_w <= inner_width {
+            format!("{left_base}{full_sub}")
+        } else if visible_width(&left_base) + visible_width(&short_sub) + 2 + right_w <= inner_width
+        {
+            format!("{left_base}{short_sub}")
+        } else {
+            left_base
+        };
+
+    if right_ts.is_empty() {
+        return left;
+    }
+    let left_w = visible_width(&left);
+    if left_w + 1 + right_w <= inner_width {
+        let gap = inner_width - left_w - right_w;
+        format!("{left}{}{right_ts}", " ".repeat(gap))
+    } else {
+        left
+    }
 }
 
 fn write_banner_line(out: &mut String, width: usize, st: Styler, styled_content: &str) {
@@ -729,16 +787,32 @@ pub fn render_terminal_with_options(
     };
     let privacy_str = if env.redacted { "Redacted" } else { "Unredacted" };
 
+    let run_profile = resolve_run_profile(report);
+    let ts_banner = format_utc_banner_time(&env.timestamp_utc);
+
     // TOP BANNER (standard closed box vs narrow compact header)
     if compact {
         let rule = st.dim(&"─".repeat(width));
         let _ = writeln!(out, "{rule}");
-        let hdr = format!(
-            "{} {}",
-            st.bold_cyan("YABS-NG"),
-            st.bold(&format!("v{}", env.tool_version))
-        );
-        let _ = writeln!(out, "{hdr}");
+        let badge = style_profile_badge(st, &run_profile);
+        let hdr = if ts_banner.is_empty() {
+            format!(
+                "{} {} {badge}",
+                st.bold_cyan("YABS-NG"),
+                st.bold(&format!("v{}", env.tool_version))
+            )
+        } else {
+            format!(
+                "{} {} {badge} {} {}",
+                st.bold_cyan("YABS-NG"),
+                st.bold(&format!("v{}", env.tool_version)),
+                st.dim("·"),
+                st.dim(&ts_banner)
+            )
+        };
+        for line in wrap_ansi_text(&hdr, width, width) {
+            let _ = writeln!(out, "{line}");
+        }
         let mode_styled = if uploaded {
             st.yellow(mode_str)
         } else {
@@ -767,11 +841,12 @@ pub fn render_terminal_with_options(
     } else {
         let border = "─".repeat(width - 2);
         let _ = writeln!(out, "{}", st.dim(&format!("╭{border}╮")));
-        let title_line = format!(
-            "  {} {} · {}",
-            st.bold_cyan("YABS-NG"),
-            st.bold(&format!("v{:<6}", env.tool_version)),
-            st.dim("Deterministic Linux Performance Instrument")
+        let title_line = build_banner_title_line(
+            width - 2,
+            st,
+            &env.tool_version,
+            &run_profile,
+            &ts_banner,
         );
         write_banner_line(&mut out, width, st, &title_line);
 
@@ -1572,12 +1647,14 @@ mod tests {
                 let mut s = String::new();
                 let border = "─".repeat(width - 2);
                 let _ = writeln!(s, "{}", st.dim(&format!("╭{border}╮")));
-                write_banner_line(
-                    &mut s,
-                    width,
+                let title = build_banner_title_line(
+                    width - 2,
                     st,
-                    &format!("  {} · 性能测试 Instrument", st.bold_cyan("YABS-NG v0.6.1")),
+                    "0.6.3",
+                    "Full·GB6",
+                    "2026-12-06 14:10 UTC",
                 );
+                write_banner_line(&mut s, width, st, &title);
                 let _ = writeln!(s, "{}", st.dim(&format!("╰{border}╯")));
 
                 let box_b = "─".repeat(width - 4);

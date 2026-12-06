@@ -47,22 +47,22 @@ curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh 
 
 ```bash
 # Ubuntu 22.04–26.04 / Debian 11–13
-curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.6.2/yabs-ng_0.6.2_amd64.deb
-sudo dpkg -i yabs-ng_0.6.2_amd64.deb
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.6.3/yabs-ng_0.6.3_amd64.deb
+sudo dpkg -i yabs-ng_0.6.3_amd64.deb
 yabs-ng run --net
 
 # Rocky Linux 8/9/10 (RHEL 系)
-curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.6.2/yabs-ng-0.6.2-1.x86_64.rpm
-sudo rpm -ivh --nosignature yabs-ng-0.6.2-1.x86_64.rpm
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.6.3/yabs-ng-0.6.3-1.x86_64.rpm
+sudo rpm -ivh --nosignature yabs-ng-0.6.3-1.x86_64.rpm
 yabs-ng run --net
 
 # Alpine Linux (musl / BusyBox)
-curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.6.2/yabs-ng_0.6.2_x86_64.apk
-sudo apk add --allow-untrusted ./yabs-ng_0.6.2_x86_64.apk
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.6.3/yabs-ng_0.6.3_x86_64.apk
+sudo apk add --allow-untrusted ./yabs-ng_0.6.3_x86_64.apk
 
 # Arch Linux
-curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.6.2/yabs-ng-0.6.2-1-x86_64.pkg.tar.zst
-sudo pacman -U --noconfirm ./yabs-ng-0.6.2-1-x86_64.pkg.tar.zst
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.6.3/yabs-ng-0.6.3-1-x86_64.pkg.tar.zst
+sudo pacman -U --noconfirm ./yabs-ng-0.6.3-1-x86_64.pkg.tar.zst
 ```
 
 或使用引导脚本直接安装二进制至 `/usr/local/bin/yabs-ng`：
@@ -75,7 +75,7 @@ curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh 
 
 ## 与原版 YABS 的能力对比
 
-| 维度 | 经典 YABS | `yabs-ng` (v0.6.2) |
+| 维度 | 经典 YABS | `yabs-ng` (v0.6.3) |
 | :--- | :--- | :--- |
 | **实现形态** | Bash 脚本 + 外部依赖 | 单静态 Rust `musl` 二进制（`1.4–1.8 MB`，提供 `.deb`/`.rpm`） |
 | **CPU 与超售审计** | Geekbench 单次短跑 | 内置确定性压测 / 可选官方 Geekbench 6/7 + 全程 1Hz 隔离遥测（`%Steal` / PSI / cgroup / 降频 / Burst 衰减） |

@@ -25,6 +25,8 @@ pub struct ToolProvenance {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeasurementEnvelope {
     pub tool_version: String,
+    #[serde(default)]
+    pub run_profile: String,
     pub binary_sha256: String,
     pub prng_seed: u64,
     pub timestamp_utc: String,
@@ -70,6 +72,9 @@ pub fn diff_envelopes(
     check("binary_sha256", base.binary_sha256.clone(), curr.binary_sha256.clone(), "BREAKING");
     check("prng_seed", format!("{:#x}", base.prng_seed), format!("{:#x}", curr.prng_seed), "BREAKING");
     check("cgroup_cpu_quota", format!("{:?}", base.cgroup_cpu_quota), format!("{:?}", curr.cgroup_cpu_quota), "BREAKING");
+    if !base.run_profile.is_empty() && !curr.run_profile.is_empty() {
+        check("run_profile", base.run_profile.clone(), curr.run_profile.clone(), "WARN");
+    }
     check("scaling_governor", base.scaling_governor.clone(), curr.scaling_governor.clone(), "WARN");
     check("kernel_release", base.kernel_release.clone(), curr.kernel_release.clone(), "WARN");
     check("cpu_mitigations", base.cpu_mitigations_hash.clone(), curr.cpu_mitigations_hash.clone(), "WARN");

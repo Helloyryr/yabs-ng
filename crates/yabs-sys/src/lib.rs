@@ -57,6 +57,7 @@ pub fn build_envelope(
 ) -> MeasurementEnvelope {
     let isolation_mode = affinity::plan_isolation(&fp.cpu.available_cpus);
     MeasurementEnvelope {
+        run_profile: String::new(),
         tool_version: tool_version.to_string(),
         binary_sha256: identity::self_binary_sha256(),
         prng_seed,

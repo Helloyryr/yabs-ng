@@ -1,6 +1,6 @@
 use crate::format::{
     escape_html, format_bw_mbps, format_bytes, format_duration_ms, format_iops, format_lat_ms,
-    format_net_mbps, short_hash,
+    format_net_mbps, resolve_run_profile, short_hash,
 };
 use std::fmt::Write;
 use yabs_core::bench_model::{FullRunReport, TelemetryPoint};
@@ -107,8 +107,11 @@ pub fn render_html(report: &FullRunReport) -> String {
         report.disk.engine, report.disk.queue_depth, psi_io_str
     );
 
+    let profile_badge = resolve_run_profile(report);
+
     REPORT_TEMPLATE
         .replace("{{TITLE_SUFFIX}}", &escape_html(&env.timestamp_utc))
+        .replace("{{PROFILE_BADGE}}", &escape_html(&profile_badge))
         .replace("{{TOOL_VERSION}}", &escape_html(&env.tool_version))
         .replace("{{TIMESTAMP_UTC}}", &escape_html(&env.timestamp_utc))
         .replace("{{PRNG_SEED}}", &format!("{:#010x}", env.prng_seed))

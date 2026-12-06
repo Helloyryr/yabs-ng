@@ -171,6 +171,40 @@ pub fn format_host_ip_display(host: &yabs_core::model::HostIdentity) -> String {
     }
 }
 
+/// 将 RFC-3339 时间戳格式化为论坛友好型紧凑 UTC（YYYY-MM-DD HH:MM UTC）
+pub fn format_utc_banner_time(rfc3339: &str) -> String {
+    let s = rfc3339.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    if s.len() >= 16 && s.as_bytes()[10] == b'T' {
+        return format!("{} {} UTC", &s[..10], &s[11..16]);
+    }
+    s.to_string()
+}
+
+/// 优先读取信封中记录的 run_profile；兼容旧 JSON 报告时按时长与评分口径自动推断
+pub fn resolve_run_profile(report: &yabs_core::bench_model::FullRunReport) -> String {
+    let explicit = report.envelope.run_profile.trim();
+    if !explicit.is_empty() {
+        return explicit.to_string();
+    }
+    let base = if report.cpu.duration_secs >= 25 {
+        "Full"
+    } else {
+        "Quick"
+    };
+    if report.cpu.score_label.starts_with("Geekbench 7") {
+        format!("{base}·GB7")
+    } else if report.cpu.score_label.starts_with("Geekbench 6") {
+        format!("{base}·GB6")
+    } else if report.cpu.score_label.starts_with("Geekbench 5") {
+        format!("{base}·GB5")
+    } else {
+        base.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,5 +268,14 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(format_host_ip_display(&pub_v4), "104.168.87.0/24 (redacted)");
+    }
+
+    #[test]
+    fn formats_compact_utc_banner_timestamp() {
+        assert_eq!(
+            format_utc_banner_time("2026-12-06T14:10:59Z"),
+            "2026-12-06 14:10 UTC"
+        );
+        assert_eq!(format_utc_banner_time(""), "");
     }
 }

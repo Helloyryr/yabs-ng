@@ -332,6 +332,7 @@ fn main() -> ExitCode {
             let fp = yabs_sys::collect_system_fingerprint(&cwd);
             let mut envelope =
                 yabs_sys::build_envelope(env!("CARGO_PKG_VERSION"), seed, redact_enabled, &fp);
+            envelope.run_profile = format_run_profile(full, gb, cpu_secs.is_some() || disk_mb.is_some());
             let mut preflight = yabs_sys::preflight::build_preflight_plan(&fp);
 
             let resolved_tools = resolve_external_tools(&ToolResolveConfig {
@@ -920,6 +921,20 @@ fn parse_seed(raw: &str) -> Result<u64, String> {
     }
 }
 
+fn format_run_profile(full: bool, gb: Option<u8>, custom_overrides: bool) -> String {
+    let base = if custom_overrides {
+        "Custom"
+    } else if full {
+        "Full"
+    } else {
+        "Quick"
+    };
+    match gb {
+        Some(v) => format!("{base}·GB{v}"),
+        None => base.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -933,5 +948,14 @@ mod tests {
         assert_eq!(parse_gb_version("6").unwrap(), 6);
         assert_eq!(parse_gb_version("7").unwrap(), 7);
         assert!(parse_gb_version("4").is_err());
+    }
+
+    #[test]
+    fn formats_run_profile_labels() {
+        assert_eq!(format_run_profile(false, None, false), "Quick");
+        assert_eq!(format_run_profile(true, None, false), "Full");
+        assert_eq!(format_run_profile(false, Some(6), false), "Quick·GB6");
+        assert_eq!(format_run_profile(true, Some(7), false), "Full·GB7");
+        assert_eq!(format_run_profile(false, None, true), "Custom");
     }
 }
