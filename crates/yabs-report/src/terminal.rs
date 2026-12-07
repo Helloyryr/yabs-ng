@@ -1026,19 +1026,32 @@ pub fn render_terminal_with_options(
             }
         });
 
-        let mut host_segs = vec![
-            st.dim(&sys.host.hostname),
-            st.magenta(&ip_display),
-            sys.virt.hypervisor.clone(),
-        ];
-        if !sys.virt.oversell_signals.is_empty() {
-            let sig = format!("[{}]", sys.virt.oversell_signals.join(", "));
-            host_segs.push(if mem_pressure_active {
+        let virt_display = if sys.virt.oversell_signals.is_empty() {
+            sys.virt.hypervisor.clone()
+        } else {
+            let compact_sigs: Vec<&str> = sys
+                .virt
+                .oversell_signals
+                .iter()
+                .map(|s| match s.as_str() {
+                    "virtio_balloon active" => "balloon",
+                    "KSM enabled" => "KSM",
+                    other => other,
+                })
+                .collect();
+            let sig = format!("[{}]", compact_sigs.join(", "));
+            let sig_styled = if mem_pressure_active {
                 st.yellow(&sig)
             } else {
                 st.dim(&sig)
-            });
-        }
+            };
+            format!("{} {sig_styled}", sys.virt.hypervisor)
+        };
+        let host_segs = vec![
+            st.dim(&sys.host.hostname),
+            st.magenta(&ip_display),
+            virt_display,
+        ];
         write_kv_segments(&mut out, width, compact, st, "Host / Virt  ", &host_segs, &sep);
 
         if !env.external_tools.is_empty() {
@@ -1327,10 +1340,19 @@ pub fn render_terminal_with_options(
                 "Mem PSI {}",
                 color_opt_metric(st, tel.psi_mem_some_pct, 2.0, 5.0, "%")
             ),
-            format!(
-                "Freq drop {}",
-                color_metric(st, tel.freq_drop_pct, 10.0, 15.0, "%")
-            ),
+            format!("Freq drop {}", {
+                let raw = format!("{:.1}%", tel.freq_drop_pct);
+                if tel.freq_drop_pct >= 30.0
+                    || (tel.freq_drop_pct >= 15.0
+                        && report.verdict.scorecard.cpu.health == HealthStatus::Warn)
+                {
+                    st.bold_red(&raw)
+                } else if tel.freq_drop_pct >= 10.0 {
+                    st.yellow(&raw)
+                } else {
+                    st.green(&raw)
+                }
+            }),
         ],
         &sep,
     );
@@ -1759,11 +1781,11 @@ pub fn render_terminal_with_options(
             write_section_header(&mut out, width, compact, st, "▸ EXECUTION TIMING");
             let timing_segs = vec![
                 format!("Total {}", st.bold(&format_duration_ms(t.total_ms))),
-                format!("Preflight {}", st.dim(&format_duration_ms(t.preflight_ms))),
+                format!("Pre {}", st.dim(&format_duration_ms(t.preflight_ms))),
                 format!("CPU {}", st.cyan(&format_duration_ms(t.cpu_ms))),
-                format!("Mem {}", if mem_plain == "skip" { st.dim("skipped") } else { st.cyan(&mem_plain) }),
-                format!("Disk {}", if disk_plain == "skip" { st.dim("skipped") } else { st.cyan(&disk_plain) }),
-                format!("Net {}", if net_plain == "skip" { st.dim("skipped") } else { st.cyan(&net_plain) }),
+                format!("Mem {}", if mem_plain == "skip" { st.dim("skip") } else { st.cyan(&mem_plain) }),
+                format!("Disk {}", if disk_plain == "skip" { st.dim("skip") } else { st.cyan(&disk_plain) }),
+                format!("Net {}", if net_plain == "skip" { st.dim("skip") } else { st.cyan(&net_plain) }),
             ];
             write_kv_segments(
                 &mut out,

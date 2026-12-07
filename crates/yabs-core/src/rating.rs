@@ -242,9 +242,17 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
                 || tel.sustained_p95_floor_drop_pct > 20.0)
     };
 
+    // 现代多核满载睿频低于标称单核峰值较常见：仅在极端降频（>=30%）或伴随吞吐/争抢佐证时判红
+    let freq_drop_severe = tel.freq_drop_pct >= 30.0
+        || (tel.freq_drop_pct >= 15.0
+            && (tel.burst_to_sustained_decay_pct > 8.0
+                || tel.sustained_p95_floor_drop_pct > 15.0
+                || tel.avg_steal_pct > 2.0
+                || tel.cgroup_throttled_pct > 2.0));
+
     if tel.cgroup_throttled_pct > 5.0
         || cpu_psi_severe
-        || tel.freq_drop_pct >= 15.0
+        || freq_drop_severe
         || tel.burst_to_sustained_decay_pct > 20.0
     {
         flags.push("Contention");
@@ -272,10 +280,17 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
 
     if !cpu_warn && tel.freq_drop_pct >= 10.0 {
         cpu_watch = true;
-        watches.push(format!(
-            "Moderate CPU frequency drop observed (Freq drop {:.1}%)",
-            tel.freq_drop_pct
-        ));
+        if tel.freq_drop_pct >= 15.0 {
+            watches.push(format!(
+                "CPU frequency ran {:.1}% below peak without throughput decay (all-core turbo or power cap)",
+                tel.freq_drop_pct
+            ));
+        } else {
+            watches.push(format!(
+                "Moderate CPU frequency drop observed (Freq drop {:.1}%)",
+                tel.freq_drop_pct
+            ));
+        }
     }
 
     let jitter_confirmed = if ctx.is_shared_low_core {
@@ -802,15 +817,32 @@ fn build_advice(
     };
 
     if net_warn {
-        format!("{base} (note: heavy TCP retransmissions/loss detected; verify WAN peering before latency-sensitive network workloads)")
+        append_advice_note(
+            base,
+            "note: heavy TCP retransmissions/loss detected; verify WAN peering before latency-sensitive network workloads",
+        )
     } else if disk_weak && matches!(tier, Tier::MidRange | Tier::HighEnd | Tier::Flagship) {
-        format!("{base} (note: 4K random I/O is modest; avoid write-heavy databases)")
+        append_advice_note(base, "note: 4K random I/O is modest; avoid write-heavy databases")
     } else if !has_avx2 && matches!(tier, Tier::MidRange | Tier::HighEnd) {
-        format!("{base} (note: CPU lacks AVX2, limiting modern media/ML/crypto acceleration)")
+        append_advice_note(
+            base,
+            "note: CPU lacks AVX2, limiting modern media/ML/crypto acceleration",
+        )
     } else if has_watches {
-        format!("{base} (review Watch items above before deploying latency-critical production workloads)")
+        append_advice_note(
+            base,
+            "review Watch items above before deploying latency-critical production workloads",
+        )
     } else {
         base.to_string()
+    }
+}
+
+fn append_advice_note(base: &str, note: &str) -> String {
+    if let Some(stem) = base.strip_suffix(')') {
+        format!("{stem}; {note})")
+    } else {
+        format!("{base} ({note})")
     }
 }
 
@@ -1142,5 +1174,58 @@ mod tests {
         assert_eq!(v.archetype, "CPU-Only");
         assert!(!v.recommended_uses.contains("heavy databases"));
         assert!(v.recommended_uses.contains("memory/disk skipped"));
+    }
+
+    #[test]
+    fn all_core_turbo_freq_drop_without_decay_watches_instead_of_warn() {
+        let tel_clean = StabilityTelemetry {
+            freq_drop_pct: 18.5,
+            burst_to_sustained_decay_pct: 0.0,
+            sustained_p95_floor_drop_pct: 0.0,
+            ..Default::default()
+        };
+        let v_clean = evaluate(&base_ctx(&tel_clean));
+        assert!(!v_clean.downgraded);
+        assert_eq!(v_clean.scorecard.cpu.health, HealthStatus::Watch);
+        assert!(v_clean.watches.iter().any(|w| w.contains("18.5%")));
+
+        let tel_decay = StabilityTelemetry {
+            freq_drop_pct: 18.5,
+            burst_to_sustained_decay_pct: 11.5,
+            ..Default::default()
+        };
+        let v_decay = evaluate(&base_ctx(&tel_decay));
+        assert!(v_decay.downgraded);
+        assert_eq!(v_decay.scorecard.cpu.health, HealthStatus::Warn);
+
+        let tel_extreme = StabilityTelemetry {
+            freq_drop_pct: 32.0,
+            ..Default::default()
+        };
+        let v_ext = evaluate(&base_ctx(&tel_extreme));
+        assert!(v_ext.downgraded);
+        assert_eq!(v_ext.scorecard.cpu.health, HealthStatus::Warn);
+    }
+
+    #[test]
+    fn advice_merges_parenthetical_notes_without_double_parens() {
+        let tel = StabilityTelemetry {
+            psi_cpu_some_pct: Some(24.1),
+            ..Default::default()
+        };
+        let mut ctx = base_ctx(&tel);
+        ctx.single_score = 4010.0;
+        ctx.mem_copy_gbps = None;
+        ctx.mem_dram_lat_ns = None;
+        ctx.disk_skipped = true;
+        ctx.disk_4k_iops = None;
+        let v = evaluate(&ctx);
+        assert_eq!(v.archetype, "CPU-Only");
+        assert!(
+            !v.recommended_uses.contains(") ("),
+            "unexpected consecutive parens in advice: {}",
+            v.recommended_uses
+        );
+        assert!(v.recommended_uses.contains("(memory/disk skipped; review Watch"));
     }
 }

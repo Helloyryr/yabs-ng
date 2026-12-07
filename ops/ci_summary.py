@@ -120,7 +120,7 @@ def extract_row(entry: dict[str, Any]) -> dict[str, Any]:
     timings = rep.get("timings", {})
 
     grade = sc_cpu.get("grade", "-")
-    health = sc_cpu.get("health", "-")
+    health = str(sc_cpu.get("health", "-")).upper()
     short_label = verdict.get("short_label", "")
     archetype = verdict.get("archetype", "")
     verdict_short = f"CPU [{grade} · {health}] · {short_label} ({archetype})"
