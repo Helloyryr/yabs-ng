@@ -188,12 +188,19 @@ pub fn parse_proc_cpuinfo(content: &str, arch: &str) -> ParsedCpuinfo {
 }
 
 pub fn collect_cpu_info(cpuset_override: Option<&str>) -> CpuInfo {
-    let arch = std::env::consts::ARCH;
+    collect_cpu_info_from_root(Path::new("/"), std::env::consts::ARCH, cpuset_override)
+}
+
+pub fn collect_cpu_info_from_root(
+    root: &Path,
+    arch: &str,
+    cpuset_override: Option<&str>,
+) -> CpuInfo {
     let logical_fallback = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
 
-    let parsed = fs::read_to_string("/proc/cpuinfo")
+    let parsed = fs::read_to_string(root.join("proc/cpuinfo"))
         .map(|c| parse_proc_cpuinfo(&c, arch))
         .unwrap_or_else(|_| ParsedCpuinfo {
             model_name: format!("Host {arch} CPU (non-Linux dev environment)"),
@@ -217,7 +224,7 @@ pub fn collect_cpu_info(cpuset_override: Option<&str>) -> CpuInfo {
         .map(parse_id_list)
         .filter(|v| !v.is_empty())
         .or_else(|| {
-            fs::read_to_string("/sys/devices/system/cpu/online")
+            fs::read_to_string(root.join("sys/devices/system/cpu/online"))
                 .ok()
                 .map(|s| parse_id_list(&s))
                 .filter(|v| !v.is_empty())
@@ -225,26 +232,26 @@ pub fn collect_cpu_info(cpuset_override: Option<&str>) -> CpuInfo {
         .unwrap_or_else(|| (0..logical_cores).collect());
 
     let first_cpu = available_cpus.first().copied().unwrap_or(0);
-    let cpufreq_base = format!("/sys/devices/system/cpu/cpu{first_cpu}/cpufreq");
-    let max_freq_mhz = fs::read_to_string(format!("{cpufreq_base}/cpuinfo_max_freq"))
+    let cpufreq_base = root.join(format!("sys/devices/system/cpu/cpu{first_cpu}/cpufreq"));
+    let max_freq_mhz = fs::read_to_string(cpufreq_base.join("cpuinfo_max_freq"))
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .map(|khz| (khz / 1000) as u32);
 
-    let scaling_governor =
-        fs::read_to_string(format!("{cpufreq_base}/scaling_governor"))
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "unknown".to_string());
+    let scaling_governor = fs::read_to_string(cpufreq_base.join("scaling_governor"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
 
-    let numa_nodes = fs::read_to_string("/sys/devices/system/node/online")
+    let numa_nodes = fs::read_to_string(root.join("sys/devices/system/node/online"))
         .ok()
         .map(|s| parse_id_list(&s).into_iter().map(|n| n as u32).collect::<Vec<_>>())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| vec![0]);
 
-    let (mitigations_summary, mitigations_hash) = compute_mitigations_info(Path::new("/sys/devices/system/cpu/vulnerabilities"));
+    let (mitigations_summary, mitigations_hash) =
+        compute_mitigations_info(&root.join("sys/devices/system/cpu/vulnerabilities"));
 
     CpuInfo {
         model_name: parsed.model_name,

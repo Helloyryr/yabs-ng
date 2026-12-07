@@ -94,10 +94,14 @@ pub fn detect_virt_from_signals(
 }
 
 pub fn collect_virt_info() -> VirtInfo {
-    let is_openvz = (Path::new("/proc/user_beancounters").exists() || Path::new("/proc/vz").exists())
-        && !Path::new("/proc/bc").exists();
+    collect_virt_info_from_root(Path::new("/"))
+}
 
-    let cgroup_container = fs::read_to_string("/proc/1/cgroup")
+pub fn collect_virt_info_from_root(root: &Path) -> VirtInfo {
+    let is_openvz = (root.join("proc/user_beancounters").exists() || root.join("proc/vz").exists())
+        && !root.join("proc/bc").exists();
+
+    let cgroup_container = fs::read_to_string(root.join("proc/1/cgroup"))
         .map(|c| {
             c.contains("docker")
                 || c.contains("kubepods")
@@ -107,10 +111,10 @@ pub fn collect_virt_info() -> VirtInfo {
         .unwrap_or(false);
 
     let is_container = is_openvz
-        || Path::new("/.dockerenv").exists()
-        || Path::new("/run/.containerenv").exists()
+        || root.join(".dockerenv").exists()
+        || root.join("run/.containerenv").exists()
         || cgroup_container
-        || fs::read_to_string("/proc/1/environ")
+        || fs::read_to_string(root.join("proc/1/environ"))
             .map(|e| {
                 e.contains("container=lxc")
                     || e.contains("container=podman")
@@ -118,15 +122,15 @@ pub fn collect_virt_info() -> VirtInfo {
             })
             .unwrap_or(false);
 
-    let product = fs::read_to_string("/sys/class/dmi/id/product_name").unwrap_or_default();
-    let vendor = fs::read_to_string("/sys/class/dmi/id/sys_vendor")
+    let product = fs::read_to_string(root.join("sys/class/dmi/id/product_name")).unwrap_or_default();
+    let vendor = fs::read_to_string(root.join("sys/class/dmi/id/sys_vendor"))
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| fs::read_to_string("/sys/class/dmi/id/bios_vendor").ok())
+        .or_else(|| fs::read_to_string(root.join("sys/class/dmi/id/bios_vendor")).ok())
         .unwrap_or_default();
-    let dt_compat = fs::read_to_string("/proc/device-tree/compatible").ok();
-    let sys_hv = fs::read_to_string("/sys/hypervisor/type").ok();
-    let cpuinfo = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let dt_compat = fs::read_to_string(root.join("proc/device-tree/compatible")).ok();
+    let sys_hv = fs::read_to_string(root.join("sys/hypervisor/type")).ok();
+    let cpuinfo = fs::read_to_string(root.join("proc/cpuinfo")).unwrap_or_default();
 
     let (hypervisor, detected_container) = detect_virt_from_signals(
         is_openvz,
@@ -138,8 +142,8 @@ pub fn collect_virt_info() -> VirtInfo {
         &cpuinfo,
     );
 
-    let virtio_balloon_present = Path::new("/sys/bus/virtio/drivers/virtio_balloon").exists();
-    let ksm_enabled = fs::read_to_string("/sys/kernel/mm/ksm/run")
+    let virtio_balloon_present = root.join("sys/bus/virtio/drivers/virtio_balloon").exists();
+    let ksm_enabled = fs::read_to_string(root.join("sys/kernel/mm/ksm/run"))
         .map(|s| s.trim() == "1")
         .unwrap_or(false);
 

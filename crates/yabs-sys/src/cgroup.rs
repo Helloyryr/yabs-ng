@@ -104,11 +104,15 @@ fn extract_meminfo_kib(line: &str, prefix: &str) -> Option<u64> {
 }
 
 pub fn resolve_cgroup_v2_dir() -> Option<PathBuf> {
-    let root = PathBuf::from("/sys/fs/cgroup");
+    resolve_cgroup_v2_dir_from_root(Path::new("/"))
+}
+
+pub fn resolve_cgroup_v2_dir_from_root(fs_root: &Path) -> Option<PathBuf> {
+    let root = fs_root.join("sys/fs/cgroup");
     if !root.join("cgroup.controllers").exists() {
         return None;
     }
-    if let Ok(raw) = fs::read_to_string("/proc/self/cgroup") {
+    if let Ok(raw) = fs::read_to_string(fs_root.join("proc/self/cgroup")) {
         if let Some(rel) = parse_proc_self_cgroup_v2(&raw) {
             let trimmed = rel.trim_start_matches('/');
             if !trimmed.is_empty() {
@@ -123,12 +127,13 @@ pub fn resolve_cgroup_v2_dir() -> Option<PathBuf> {
 }
 
 fn resolve_cgroup_v1_controller_dir(
+    fs_root: &Path,
     proc_cgroup: &str,
     controller: &str,
     mount_candidates: &[&str],
     probe_file: &str,
 ) -> Option<PathBuf> {
-    let root = Path::new("/sys/fs/cgroup");
+    let root = fs_root.join("sys/fs/cgroup");
     let rel = parse_proc_self_cgroup_v1(proc_cgroup, controller);
 
     for mount_name in mount_candidates {
@@ -153,8 +158,8 @@ fn resolve_cgroup_v1_controller_dir(
     None
 }
 
-fn collect_cgroup_v2_snapshot(dir: PathBuf) -> CgroupSnapshot {
-    let root = Path::new("/sys/fs/cgroup");
+fn collect_cgroup_v2_snapshot(fs_root: &Path, dir: PathBuf) -> CgroupSnapshot {
+    let cg_root = fs_root.join("sys/fs/cgroup");
     let mut cpu_quota_cores: Option<f64> = None;
     let mut mem_limit_bytes: Option<u64> = None;
 
@@ -180,7 +185,7 @@ fn collect_cgroup_v2_snapshot(dir: PathBuf) -> CgroupSnapshot {
                 }
             }
         }
-        if curr == root {
+        if curr == cg_root {
             break;
         }
         cursor = curr.parent();
@@ -204,11 +209,12 @@ fn collect_cgroup_v2_snapshot(dir: PathBuf) -> CgroupSnapshot {
     }
 }
 
-fn collect_cgroup_v1_snapshot() -> CgroupSnapshot {
+fn collect_cgroup_v1_snapshot(fs_root: &Path) -> CgroupSnapshot {
     let mut snap = CgroupSnapshot::default();
-    let proc_cg = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let proc_cg = fs::read_to_string(fs_root.join("proc/self/cgroup")).unwrap_or_default();
 
     if let Some(cpu_dir) = resolve_cgroup_v1_controller_dir(
+        fs_root,
         &proc_cg,
         "cpu",
         &["cpu,cpuacct", "cpuacct,cpu", "cpu"],
@@ -226,6 +232,7 @@ fn collect_cgroup_v1_snapshot() -> CgroupSnapshot {
     }
 
     if let Some(mem_dir) = resolve_cgroup_v1_controller_dir(
+        fs_root,
         &proc_cg,
         "memory",
         &["memory"],
@@ -239,9 +246,13 @@ fn collect_cgroup_v1_snapshot() -> CgroupSnapshot {
             .and_then(|s| s.trim().parse::<u64>().ok());
     }
 
-    if let Some(cpuset_dir) =
-        resolve_cgroup_v1_controller_dir(&proc_cg, "cpuset", &["cpuset"], "cpuset.cpus")
-    {
+    if let Some(cpuset_dir) = resolve_cgroup_v1_controller_dir(
+        fs_root,
+        &proc_cg,
+        "cpuset",
+        &["cpuset"],
+        "cpuset.cpus",
+    ) {
         snap.cpuset_effective = fs::read_to_string(cpuset_dir.join("cpuset.effective_cpus"))
             .or_else(|_| fs::read_to_string(cpuset_dir.join("cpuset.cpus")))
             .ok()
@@ -253,17 +264,26 @@ fn collect_cgroup_v1_snapshot() -> CgroupSnapshot {
 }
 
 pub fn collect_cgroup_snapshot() -> CgroupSnapshot {
-    if let Some(dir) = resolve_cgroup_v2_dir() {
-        collect_cgroup_v2_snapshot(dir)
+    collect_cgroup_snapshot_from_root(Path::new("/"))
+}
+
+pub fn collect_cgroup_snapshot_from_root(fs_root: &Path) -> CgroupSnapshot {
+    if let Some(dir) = resolve_cgroup_v2_dir_from_root(fs_root) {
+        collect_cgroup_v2_snapshot(fs_root, dir)
     } else {
-        collect_cgroup_v1_snapshot()
+        collect_cgroup_v1_snapshot(fs_root)
     }
 }
 
 pub fn collect_memory_info(cg: &CgroupSnapshot) -> MemoryInfo {
-    let (total_bytes, available_bytes, swap_total_bytes) = fs::read_to_string("/proc/meminfo")
-        .map(|c| parse_proc_meminfo(&c))
-        .unwrap_or((0, 0, 0));
+    collect_memory_info_from_root(Path::new("/"), cg)
+}
+
+pub fn collect_memory_info_from_root(fs_root: &Path, cg: &CgroupSnapshot) -> MemoryInfo {
+    let (total_bytes, available_bytes, swap_total_bytes) =
+        fs::read_to_string(fs_root.join("proc/meminfo"))
+            .map(|c| parse_proc_meminfo(&c))
+            .unwrap_or((0, 0, 0));
 
     let cg_remaining = match (cg.mem_limit_bytes, cg.mem_current_bytes) {
         (Some(lim), Some(cur)) => Some(lim.saturating_sub(cur)),

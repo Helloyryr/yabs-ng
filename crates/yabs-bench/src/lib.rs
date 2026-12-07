@@ -5,6 +5,7 @@ pub mod geekbench;
 pub mod hist;
 pub mod mem;
 pub mod net;
+pub mod net_mirrors;
 pub mod prng;
 pub mod tools;
 pub mod uring;

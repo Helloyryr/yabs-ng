@@ -121,11 +121,12 @@ sha256sum -c SHA256SUMS --ignore-missing
 
 ## Workspace 架构
 
-- `yabs-core`：统一数据模型、测量信封（`MeasurementEnvelope`）与多维动态降级评级引擎
-- `yabs-sys`：硬件指纹、`cgroup v1/v2`、CPU 亲和性隔离与资源预检
+- `yabs-core`：轻量契约层（统一数据模型、测量信封 `MeasurementEnvelope` 与评分 DTO/枚举）
+- `yabs-rating`：独立多维评级与动态稳定性降级引擎（`thresholds` / `rules` / `archetype`）
+- `yabs-sys`：硬件指纹、`cgroup v1/v2`、CPU 亲和性隔离与资源预检（支持虚拟 `/proc` `/sys` 根离线测试）
 - `yabs-telemetry`：零堆分配热路径 1Hz 采样器与稳态统计
-- `yabs-bench`：确定性 CPU、内存带宽/延迟、`io_uring`/多线程/`fio` 磁盘、双栈熔断网络与 Geekbench 调度
+- `yabs-bench`：确定性 CPU、内存带宽/延迟、`io_uring`/多线程/`fio` 磁盘、双栈熔断网络（含独立镜像表 `net_mirrors`）与 Geekbench 调度
 - `yabs-privacy`：主机名、IP 前缀保留、UUID/序列号与容器 ID 脱敏
 - `yabs-supplychain`：SHA256 校验即销毁与 Ed25519 清单验签
-- `yabs-report`：语义化 ANSI 真彩色自适应终端渲染与离线自包含 HTML/SVG 报告
-- `yabs-cli`：双模式 CLI 入口与 CI 回归门禁
+- `yabs-report`：模块化自适应终端渲染（`terminal/`，配 50/88 列 Golden Snapshot）与离线自包含 HTML/SVG 报告
+- `yabs-cli`：模块化双模式 CLI 入口（`cli` / `runner` / `output` / `commands`）与 CI 回归门禁
