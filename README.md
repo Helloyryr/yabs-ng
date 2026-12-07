@@ -6,6 +6,4 @@ View the most recent run directly in [`latest.md`](latest.md).
 | Run ID | Version | Ref | Commit | Date (UTC) | Distros Passed | Artifacts |
 | :--- | :---: | :--- | :---: | :--- | :---: | :--- |
 | `v0.7.3` | `v0.7.3` | `v0.7.3` | `84f30f0` | `2026-12-07 03:18 UTC` | `19/19` | [Summary](runs/v0.7.3/summary.md) · [JSON](runs/v0.7.3/results.json) · [Actions](https://github.com/Helloyryr/yabs-ng/actions/runs/47740998515) |
-| `v0.7.3-main-84f30f0` | `v0.7.3` | `main` | `84f30f0` | `2026-12-07 03:18 UTC` | `19/19` | [Summary](runs/v0.7.3-main-84f30f0/summary.md) · [JSON](runs/v0.7.3-main-84f30f0/results.json) · [Actions](https://github.com/Helloyryr/yabs-ng/actions/runs/47740990008) |
-| `v0.7.2-main-1b20dd3` | `v0.7.2` | `main` | `1b20dd3` | `2026-12-07 03:04 UTC` | `19/19` | [Summary](runs/v0.7.2-main-1b20dd3/summary.md) · [JSON](runs/v0.7.2-main-1b20dd3/results.json) · [Actions](https://github.com/Helloyryr/yabs-ng/actions/runs/47739317863) |
 | `v0.7.2` | `v0.7.2` | `v0.7.2` | `1b20dd3` | `2026-12-07 03:04 UTC` | `19/19` | [Summary](runs/v0.7.2/summary.md) · [JSON](runs/v0.7.2/results.json) · [Actions](https://github.com/Helloyryr/yabs-ng/actions/runs/47739326842) |

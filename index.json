@@ -10,26 +10,6 @@
     "run_url": "https://github.com/Helloyryr/yabs-ng/actions/runs/47740998515"
   },
   {
-    "run_slug": "v0.7.3-main-84f30f0",
-    "version": "0.7.3",
-    "ref_name": "main",
-    "sha": "84f30f0",
-    "timestamp_utc": "2026-12-07 03:18 UTC",
-    "passed": 19,
-    "total": 19,
-    "run_url": "https://github.com/Helloyryr/yabs-ng/actions/runs/47740990008"
-  },
-  {
-    "run_slug": "v0.7.2-main-1b20dd3",
-    "version": "0.7.2",
-    "ref_name": "main",
-    "sha": "1b20dd3",
-    "timestamp_utc": "2026-12-07 03:04 UTC",
-    "passed": 19,
-    "total": 19,
-    "run_url": "https://github.com/Helloyryr/yabs-ng/actions/runs/47739317863"
-  },
-  {
     "run_slug": "v0.7.2",
     "version": "0.7.2",
     "ref_name": "v0.7.2",
