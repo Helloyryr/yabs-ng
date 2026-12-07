@@ -25,7 +25,7 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
             cpu_threads = cpu_threads.min(2);
             let disk_mb = 256u64;
             notes.push(format!(
-                "Effective available RAM/cgroup quota ({eff_mem_mib} MiB) < {LITE_MEM_THRESHOLD_MIB} MiB; degraded to lite mode (threads={cpu_threads}, disk={disk_mb} MiB)"
+                "Low RAM ({eff_mem_mib} MiB < 1.5 GiB) -> lite mode ({cpu_threads}T, {disk_mb} MiB disk)"
             ));
             ("native_lite".to_string(), disk_mb, 16usize)
         } else {
@@ -46,12 +46,12 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
             skip_disk = true;
             degraded = true;
             notes.push(format!(
-                "Available disk space ({avail_disk_mib} MiB) < {MIN_DISK_AVAIL_MIB} MiB; skipping disk benchmark"
+                "Low disk space ({avail_disk_mib} MiB < {MIN_DISK_AVAIL_MIB} MiB) -> skipping disk test"
             ));
         } else if avail_disk_mib < required_with_headroom {
             let shrunk = (avail_disk_mib - 256).clamp(128, disk_test_size_mb);
             notes.push(format!(
-                "Available disk space ({avail_disk_mib} MiB) limited; shrinking disk test file from {disk_test_size_mb} MiB to {shrunk} MiB"
+                "Limited disk space ({avail_disk_mib} MiB) -> shrinking test file to {shrunk} MiB"
             ));
             disk_test_size_mb = shrunk;
         }
@@ -62,7 +62,7 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
             let avail_gb = fp.storage.workdir_avail_bytes / (1024 * 1024 * 1024);
             if avail_gb < min_gb {
                 notes.push(format!(
-                    "ZFS detected with free space ({avail_gb} GiB) below spa_asize_inflation threshold ({min_gb} GiB); disk scores may be inaccurate"
+                    "ZFS free space ({avail_gb} GiB < {min_gb} GiB) -> disk scores may vary"
                 ));
             }
         }
@@ -101,6 +101,9 @@ mod tests {
                 virt_extensions: false,
                 avx2_supported: arch == "x86_64",
                 avx512_supported: false,
+                neon_supported: false,
+                sve_supported: false,
+                crc32_supported: false,
                 numa_nodes: vec![0],
                 mitigations_summary: "0 vuln".to_string(),
                 mitigations_hash: "sha256:0000".to_string(),

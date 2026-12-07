@@ -50,12 +50,49 @@ pub fn parse_sysfs_cache_size(raw: &str) -> Option<usize> {
     num_str.trim().parse::<usize>().ok()?.checked_mul(mult)
 }
 
-/// 从 /sys/devices/system/cpu/cpu0/cache/index* 动态读取真实 L1d / L2 / L3 缓存容量
-pub fn detect_cache_sizes_bytes() -> (Option<usize>, Option<usize>, Option<usize>) {
-    let base = Path::new("/sys/devices/system/cpu/cpu0/cache");
-    if !base.is_dir() {
-        return (None, None, None);
+/// 解析 /proc/self/status 中的 Cpus_allowed_list 首个允许的 CPU 编号（如 "4-7" -> 4）
+pub fn parse_first_allowed_cpu(proc_status: &str) -> Option<usize> {
+    for line in proc_status.lines() {
+        if let Some(rest) = line.strip_prefix("Cpus_allowed_list:") {
+            let first = rest.trim().split(',').next()?.trim();
+            let head = first.split('-').next()?.trim();
+            return head.parse::<usize>().ok();
+        }
     }
+    None
+}
+
+fn find_active_cpu_cache_dir() -> Option<std::path::PathBuf> {
+    if let Ok(status) = fs::read_to_string("/proc/self/status") {
+        if let Some(cpu_id) = parse_first_allowed_cpu(&status) {
+            let p = Path::new("/sys/devices/system/cpu")
+                .join(format!("cpu{cpu_id}"))
+                .join("cache");
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+    }
+    let cpu0 = Path::new("/sys/devices/system/cpu/cpu0/cache");
+    if cpu0.is_dir() {
+        return Some(cpu0.to_path_buf());
+    }
+    for id in 1..256usize {
+        let p = Path::new("/sys/devices/system/cpu")
+            .join(format!("cpu{id}"))
+            .join("cache");
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// 从当前进程可用 CPU 的 sysfs cache 目录动态读取真实 L1d / L2 / L3 缓存容量（兼容非 cpu0 容器 cpuset）
+pub fn detect_cache_sizes_bytes() -> (Option<usize>, Option<usize>, Option<usize>) {
+    let Some(base) = find_active_cpu_cache_dir() else {
+        return (None, None, None);
+    };
     let (mut l1d, mut l2, mut l3) = (None, None, None);
     for idx in 0..8 {
         let dir = base.join(format!("index{idx}"));
@@ -377,6 +414,9 @@ pub fn run_memory_benchmark(cfg: &MemBenchConfig) -> MemoryBenchResult {
         l2_lat_ns,
         l3_lat_ns,
         dram_lat_ns,
+        l3_bypassed: l3
+            .map(|l3_bytes| ws.bw_mb.saturating_mul(1024 * 1024) >= l3_bytes.saturating_mul(2))
+            .or_else(|| if cfg.lite_mode && ws.bw_mb <= 16 { Some(false) } else { None }),
         skipped_reason: None,
     }
 }
@@ -447,5 +487,13 @@ mod tests {
         assert!(res.seq_copy_gbps > 0.0);
         assert!(res.l1_lat_ns > 0.0);
         assert!(res.dram_lat_ns > 0.0);
+    }
+
+    #[test]
+    fn parses_first_allowed_cpu_from_proc_status() {
+        let sample = "Name:\tyabs-ng\nCpus_allowed_list:\t4-7,12\n";
+        assert_eq!(parse_first_allowed_cpu(sample), Some(4));
+        assert_eq!(parse_first_allowed_cpu("Cpus_allowed_list: 9\n"), Some(9));
+        assert_eq!(parse_first_allowed_cpu("Name: x\n"), None);
     }
 }

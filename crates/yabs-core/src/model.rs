@@ -23,6 +23,12 @@ pub struct CpuInfo {
     pub virt_extensions: bool,
     pub avx2_supported: bool,
     pub avx512_supported: bool,
+    #[serde(default)]
+    pub neon_supported: bool,
+    #[serde(default)]
+    pub sve_supported: bool,
+    #[serde(default)]
+    pub crc32_supported: bool,
     pub numa_nodes: Vec<u32>,
     #[serde(default)]
     pub mitigations_summary: String,

@@ -1,12 +1,127 @@
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use yabs_core::model::StorageInfo;
 
 const LOCAL_FS_TYPES: &[&str] = &[
     "simfs", "ext2", "ext3", "ext4", "btrfs", "xfs", "vfat", "exfat", "ntfs", "zfs",
 ];
+
+// Linux statfs.f_type 魔数（统一用 u64 避免不同 musl 架构下 i64/u64 符号差异）
+const TMPFS_MAGIC: u64 = 0x0102_1994;
+const RAMFS_MAGIC: u64 = 0x8584_58f6;
+const NFS_SUPER_MAGIC: u64 = 0x0000_6969;
+const CIFS_MAGIC_NUMBER: u64 = 0xff53_4d42;
+const SMB2_MAGIC_NUMBER: u64 = 0xfe53_4d42;
+
+/// 识别不适合做真实磁盘基准的内存盘或网络文件系统魔数
+pub fn classify_non_local_fs_magic(magic: u64) -> Option<&'static str> {
+    match magic {
+        TMPFS_MAGIC => Some("tmpfs (in-memory)"),
+        RAMFS_MAGIC => Some("ramfs (in-memory)"),
+        NFS_SUPER_MAGIC => Some("NFS (network)"),
+        CIFS_MAGIC_NUMBER | SMB2_MAGIC_NUMBER => Some("CIFS/SMB (network)"),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn detect_non_local_fs(path: &Path) -> Option<&'static str> {
+    let cpath = CString::new(path.to_string_lossy().as_bytes()).ok()?;
+    // SAFETY: statfs struct is zero-initialized and filled by Linux statfs(2)
+    unsafe {
+        let mut st: libc::statfs = std::mem::zeroed();
+        if libc::statfs(cpath.as_ptr(), &mut st) != 0 {
+            return None;
+        }
+        classify_non_local_fs_magic(st.f_type as u64)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn detect_non_local_fs(_path: &Path) -> Option<&'static str> {
+    None
+}
+
+fn dir_is_writable(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let probe = dir.join(format!(".yabs-ng-rw-probe-{}", std::process::id()));
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// 为磁盘压测选择真实的本地可写目录：
+/// - 显式传 --disk-dir 时尊重用户指定路径，若在 tmpfs/NFS 上则附带告警说明；
+/// - 否则若当前目录在 tmpfs/ramfs/NFS 或只读目录，自动尝试回退到 /var/tmp 或 $HOME。
+pub fn select_disk_workdir(explicit: Option<&Path>, cwd: &Path) -> (PathBuf, Option<String>) {
+    if let Some(dir) = explicit {
+        if let Some(kind) = detect_non_local_fs(dir) {
+            return (
+                dir.to_path_buf(),
+                Some(format!(
+                    "--disk-dir {} is on {kind}; results may not reflect local disk",
+                    dir.display()
+                )),
+            );
+        }
+        return (dir.to_path_buf(), None);
+    }
+
+    let cwd_issue = detect_non_local_fs(cwd).or_else(|| {
+        if dir_is_writable(cwd) {
+            None
+        } else {
+            Some("read-only/unwritable")
+        }
+    });
+    let Some(reason) = cwd_issue else {
+        return (cwd.to_path_buf(), None);
+    };
+
+    let mut candidates = vec![PathBuf::from("/var/tmp")];
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            candidates.push(PathBuf::from(home));
+        }
+    }
+    candidates.push(PathBuf::from("/tmp"));
+
+    for cand in candidates {
+        if cand == cwd {
+            continue;
+        }
+        if detect_non_local_fs(&cand).is_none() && dir_is_writable(&cand) {
+            return (
+                cand.clone(),
+                Some(format!(
+                    "Working dir {} is {reason}; switched disk test to {}",
+                    cwd.display(),
+                    cand.display()
+                )),
+            );
+        }
+    }
+
+    (
+        cwd.to_path_buf(),
+        Some(format!(
+            "Working dir {} is {reason}; no local writable disk fallback found",
+            cwd.display()
+        )),
+    )
+}
 
 /// 解码 /proc/mounts 中的八进制转义（例如 "\040" -> 空格）
 pub fn unescape_mount_path(raw: &str) -> String {
@@ -114,5 +229,13 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].1, "/");
         assert_eq!(parsed[1].1, "/data vol");
+    }
+
+    #[test]
+    fn classifies_tmpfs_ramfs_and_network_fs_magics() {
+        assert_eq!(classify_non_local_fs_magic(TMPFS_MAGIC), Some("tmpfs (in-memory)"));
+        assert_eq!(classify_non_local_fs_magic(RAMFS_MAGIC), Some("ramfs (in-memory)"));
+        assert_eq!(classify_non_local_fs_magic(NFS_SUPER_MAGIC), Some("NFS (network)"));
+        assert_eq!(classify_non_local_fs_magic(0xef53), None); // ext4
     }
 }

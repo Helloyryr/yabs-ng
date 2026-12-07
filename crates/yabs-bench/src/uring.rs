@@ -1,4 +1,30 @@
 #![allow(dead_code)]
+/// 在触发 SYS_IO_URING_SETUP 前先检查 sysctl 与容器 seccomp，避免加固镜像/严格 seccomp 下触发 SIGSYS
+pub fn should_skip_uring_probe(
+    io_uring_disabled: Option<&str>,
+    in_container: bool,
+    proc_self_status: Option<&str>,
+) -> bool {
+    if let Some(raw) = io_uring_disabled {
+        if raw.trim().parse::<u32>().map(|v| v > 0).unwrap_or(false) {
+            return true;
+        }
+    }
+    if in_container {
+        if let Some(status) = proc_self_status {
+            for line in status.lines() {
+                if let Some(val) = line.strip_prefix("Seccomp:") {
+                    let mode = val.trim();
+                    if mode == "1" || mode == "2" {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 
 #[repr(C)]
 #[derive(Default)]
@@ -279,8 +305,30 @@ mod linux_impl {
         }
     }
 
-    /// 检测当前 Linux 内核及容器 seccomp 是否允许创建 io_uring 实例
+    fn in_container_env() -> bool {
+        std::path::Path::new("/.dockerenv").exists()
+            || std::path::Path::new("/run/.containerenv").exists()
+            || std::fs::read_to_string("/proc/1/cgroup")
+                .map(|c| {
+                    c.contains("docker")
+                        || c.contains("kubepods")
+                        || c.contains("containerd")
+                        || c.contains("/lxc/")
+                })
+                .unwrap_or(false)
+    }
+
+    /// 检测当前 Linux 内核及容器 seccomp 是否允许创建 io_uring 实例（先读 sysctl/Seccomp 防 SIGSYS）
     pub fn probe_supported() -> bool {
+        let disabled = std::fs::read_to_string("/proc/sys/kernel/io_uring_disabled").ok();
+        let status = std::fs::read_to_string("/proc/self/status").ok();
+        if super::should_skip_uring_probe(
+            disabled.as_deref(),
+            in_container_env(),
+            status.as_deref(),
+        ) {
+            return false;
+        }
         NativeIoUring::new(8).is_ok()
     }
 
@@ -528,5 +576,14 @@ mod tests {
         assert_eq!(std::mem::size_of::<IoUringParams>(), 120);
         assert_eq!(std::mem::size_of::<IoUringSqe>(), 64);
         assert_eq!(std::mem::size_of::<IoUringCqe>(), 16);
+    }
+
+    #[test]
+    fn skips_uring_probe_when_sysctl_disabled_or_container_seccomp_active() {
+        assert!(should_skip_uring_probe(Some("2\n"), false, None));
+        assert!(should_skip_uring_probe(Some("1"), false, None));
+        assert!(!should_skip_uring_probe(Some("0\n"), false, Some("Seccomp:\t2\n")));
+        assert!(should_skip_uring_probe(Some("0\n"), true, Some("Seccomp:\t2\n")));
+        assert!(!should_skip_uring_probe(None, true, Some("Seccomp:\t0\n")));
     }
 }

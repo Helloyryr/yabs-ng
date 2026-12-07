@@ -31,19 +31,20 @@ pub struct JitterProbeResult {
 
 struct Scratchpad {
     crypto_block: [u8; 4096],
-    /// 1 MiB table in full mode overflows legacy 256 KiB L2 caches into L3; 128 KiB in lite mode
+    /// Unified 1 MiB table across full and lite modes so single-core scores share one identical scale
     cache_table: Vec<u64>,
     fp_a: [f64; 512],
     fp_b: [f64; 512],
 }
 
 impl Scratchpad {
-    fn new(seed: u64, thread_id: u64, lite_mode: bool) -> Self {
+    fn new(seed: u64, thread_id: u64, _lite_mode: bool) -> Self {
         let mut rng = ChaCha8Rng::new(seed, 0xC0DE_0002 ^ thread_id);
         let mut crypto_block = [0u8; 4096];
         rng.fill_bytes(&mut crypto_block);
 
-        let table_len = if lite_mode { 16_384 } else { 131_072 };
+        // Keep 1 MiB per-thread working set even in lite mode (1–2 MiB total) to preserve score parity
+        let table_len = 131_072;
         let mut cache_table = Vec::with_capacity(table_len);
         for _ in 0..table_len {
             cache_table.push(rng.next_u64());

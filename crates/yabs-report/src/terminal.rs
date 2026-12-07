@@ -1,7 +1,7 @@
 use crate::format::{
-    format_bw_mbps, format_bytes, format_duration_ms, format_iops, format_lat_ms, format_net_mbps,
-    format_host_ip_display, format_retransmits, format_utc_banner_time, render_sparkline_buckets,
-    resolve_run_profile, short_hash,
+    format_bw_mbps, format_bytes, format_duration_ms, format_host_ip_display, format_iops,
+    format_lat_ms, format_net_mbps, format_retransmits, format_utc_banner_time,
+    render_sparkline_buckets, resolve_run_profile, short_hash,
 };
 use crate::style::{
     detect_color_enabled, detect_terminal_width, visible_width, ColorMode, Styler,
@@ -29,7 +29,7 @@ impl RenderOptions {
 
     pub fn plain_default() -> Self {
         Self {
-            width: MIN_RENDER_WIDTH,
+            width: MAX_RENDER_WIDTH,
             color: false,
         }
     }
@@ -39,6 +39,14 @@ impl RenderOptions {
 enum Align {
     Left,
     Right,
+}
+
+fn compact_spaces(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn is_full_audit_layout(run_profile: &str, artifacts_present: bool) -> bool {
+    run_profile.starts_with("Full") || artifacts_present
 }
 
 fn wrap_plain_text(text: &str, first_avail: usize, cont_avail: usize) -> Vec<String> {
@@ -519,11 +527,13 @@ fn render_colored_sparkline(values: &[f32], max_width: usize, st: Styler) -> Str
     out
 }
 
+/// 渲染自适应列宽表格；提供 target_width 时按列权重舒展对齐右边界，消除“头尾宽、中间窄”的割裂感
 fn render_table(
     out: &mut String,
     st: Styler,
     headers: &[(&str, Align, usize)],
     rows: &[Vec<String>],
+    target_width: Option<usize>,
 ) {
     let mut col_w: Vec<usize> = headers
         .iter()
@@ -534,6 +544,33 @@ fn render_table(
         for (j, cell) in row.iter().enumerate() {
             if j < col_w.len() {
                 col_w[j] = col_w[j].max(visible_width(cell));
+            }
+        }
+    }
+
+    if let Some(tw) = target_width {
+        let inner_target = tw.saturating_sub(2);
+        let sep_total = headers.len().saturating_sub(1) * 3;
+        let natural_inner: usize = col_w.iter().sum::<usize>() + sep_total;
+        if natural_inner < inner_target && headers.len() > 1 {
+            let extra = inner_target - natural_inner;
+            let weights: Vec<usize> = (1..headers.len())
+                .map(|j| if headers[j].1 == Align::Left { 2 } else { 1 })
+                .collect();
+            let total_w: usize = weights.iter().sum::<usize>().max(1);
+            for (idx, &w) in weights.iter().enumerate() {
+                col_w[idx + 1] += (extra * w) / total_w;
+            }
+            let new_inner: usize = col_w.iter().sum::<usize>() + sep_total;
+            let mut rem = inner_target.saturating_sub(new_inner);
+            let mut pos = 1usize;
+            while rem > 0 {
+                col_w[pos] += 1;
+                rem -= 1;
+                pos += 1;
+                if pos >= col_w.len() {
+                    pos = 1;
+                }
             }
         }
     }
@@ -788,6 +825,7 @@ pub fn render_terminal_with_options(
     let privacy_str = if env.redacted { "Redacted" } else { "Unredacted" };
 
     let run_profile = resolve_run_profile(report);
+    let full_audit = is_full_audit_layout(&run_profile, !artifacts.is_empty());
     let ts_banner = format_utc_banner_time(&env.timestamp_utc);
 
     // TOP BANNER (standard closed box vs narrow compact header)
@@ -876,147 +914,213 @@ pub fn render_terminal_with_options(
         let _ = writeln!(out);
     }
 
-    // 1. MEASUREMENT ENVELOPE
-    write_section_header(
-        &mut out,
-        width,
-        compact,
-        st,
-        "▸ MEASUREMENT ENVELOPE (Reproducibility Proof)",
-    );
-    let iso_desc = match &env.isolation_mode {
-        IsolationMode::StrictPinned {
-            harness_cpu,
-            workload_cpus,
-        } => format!(
-            "StrictPinned (Harness CPU {}, Workload {} cores)",
-            harness_cpu,
-            workload_cpus.len()
-        ),
-        IsolationMode::LogicalSeparated { harness_cpu } => {
-            format!("LogicalSeparated (Harness CPU {})", harness_cpu)
-        }
-        IsolationMode::SharedCoreBestEffort { .. } => "SharedCoreBestEffort (1 vCPU)".to_string(),
-    };
-    let quota_str = match env.cgroup_cpu_quota {
-        Some(q) => format!("{:.2} vCPU", q),
-        None => "unlimited".to_string(),
-    };
-    let mem_lim = match env.cgroup_mem_limit_bytes {
-        Some(b) => format_bytes(b),
-        None => "unlimited".to_string(),
-    };
+    // 1. SYSTEM SUMMARY (Quick) vs FULL MEASUREMENT ENVELOPE (Full)
     let ip_display = format_host_ip_display(&sys.host);
     let mit_display = if sys.cpu.mitigations_summary.is_empty() {
         env.cpu_mitigations_hash.as_str()
     } else {
         sys.cpu.mitigations_summary.as_str()
     };
+    let mem_pressure_active = tel.psi_mem_some_pct.unwrap_or(0.0) > 2.0
+        || report.verdict.scorecard.memory.health == HealthStatus::Warn;
 
-    write_kv_plain(
-        &mut out,
-        width,
-        compact,
-        st,
-        "Binary SHA256",
-        &format!("{} (Runtime Self-Hashed)", short_hash(&env.binary_sha256)),
-        |s| st.dim(s),
-    );
-    write_kv_segments(
-        &mut out,
-        width,
-        compact,
-        st,
-        "Isolation    ",
-        &[
-            iso_desc,
-            format!(
-                "Overhead: {}",
-                st.cyan(&format!("{:.4}%", env.observer_cpu_overhead_pct))
+    if full_audit {
+        write_section_header(
+            &mut out,
+            width,
+            compact,
+            st,
+            "▸ MEASUREMENT ENVELOPE (Reproducibility Proof)",
+        );
+        let iso_desc = match &env.isolation_mode {
+            IsolationMode::StrictPinned {
+                harness_cpu,
+                workload_cpus,
+            } => format!(
+                "StrictPinned (Harness CPU {}, Workload {} cores)",
+                harness_cpu,
+                workload_cpus.len()
             ),
-        ],
-        &sep,
-    );
-    write_kv_segments(
-        &mut out,
-        width,
-        compact,
-        st,
-        "Kernel / OS  ",
-        &[
-            format!("{} ({})", sys.kernel_release, sys.arch),
-            sys.distro.clone(),
-        ],
-        &sep,
-    );
-    write_kv_segments(
-        &mut out,
-        width,
-        compact,
-        st,
-        "Cgroup Quota ",
-        &[
-            format!("CPU {} (cpuset {})", quota_str, env.cpuset_effective),
-            format!(
-                "Mem {} (Avail {})",
-                mem_lim,
-                st.cyan(&format_bytes(sys.memory.effective_available_bytes))
-            ),
-        ],
-        &sep,
-    );
-    write_kv_segments(
-        &mut out,
-        width,
-        compact,
-        st,
-        "Governor/NUMA",
-        &[env.scaling_governor.clone(), format!("NUMA {:?}", env.numa_nodes)],
-        &sep,
-    );
-    write_kv_plain(&mut out, width, compact, st, "Mitigations  ", mit_display, |s| {
-        if s.contains("0 vuln") {
-            st.green(s)
-        } else if s.contains("vuln") {
-            st.yellow(s)
-        } else {
-            st.dim(s)
-        }
-    });
+            IsolationMode::LogicalSeparated { harness_cpu } => {
+                format!("LogicalSeparated (Harness CPU {})", harness_cpu)
+            }
+            IsolationMode::SharedCoreBestEffort { .. } => "SharedCoreBestEffort (1 vCPU)".to_string(),
+        };
+        let quota_str = match env.cgroup_cpu_quota {
+            Some(q) => format!("{:.2} vCPU", q),
+            None => "unlimited".to_string(),
+        };
+        let mem_lim = match env.cgroup_mem_limit_bytes {
+            Some(b) => format_bytes(b),
+            None => "unlimited".to_string(),
+        };
 
-    let mut host_segs = vec![
-        st.dim(&sys.host.hostname),
-        st.magenta(&ip_display),
-        sys.virt.hypervisor.clone(),
-    ];
-    if !sys.virt.oversell_signals.is_empty() {
-        host_segs.push(st.yellow(&format!("[{}]", sys.virt.oversell_signals.join(", "))));
-    }
-    write_kv_segments(&mut out, width, compact, st, "Host / Virt  ", &host_segs, &sep);
-
-    if !env.external_tools.is_empty() {
-        let tools_segs: Vec<String> = env
-            .external_tools
-            .iter()
-            .map(|t| {
-                let tag = if t.verified {
-                    st.green("verified")
-                } else {
-                    st.yellow("unpinned")
-                };
-                format!("{} ({tag}, {})", t.name, st.dim(&short_hash(&t.sha256)))
-            })
-            .collect();
+        write_kv_plain(
+            &mut out,
+            width,
+            compact,
+            st,
+            "Binary SHA256",
+            &format!("{} (Runtime Self-Hashed)", short_hash(&env.binary_sha256)),
+            |s| st.dim(s),
+        );
         write_kv_segments(
             &mut out,
             width,
             compact,
             st,
-            "External Bins",
-            &tools_segs,
+            "Isolation    ",
+            &[
+                iso_desc,
+                format!(
+                    "Overhead: {}",
+                    st.cyan(&format!("{:.4}%", env.observer_cpu_overhead_pct))
+                ),
+            ],
             &sep,
         );
+        write_kv_segments(
+            &mut out,
+            width,
+            compact,
+            st,
+            "Kernel / OS  ",
+            &[
+                format!("{} ({})", sys.kernel_release, sys.arch),
+                sys.distro.clone(),
+            ],
+            &sep,
+        );
+        write_kv_segments(
+            &mut out,
+            width,
+            compact,
+            st,
+            "Cgroup Quota ",
+            &[
+                format!("CPU {} (cpuset {})", quota_str, env.cpuset_effective),
+                format!(
+                    "Mem {} (Avail {})",
+                    mem_lim,
+                    st.cyan(&format_bytes(sys.memory.effective_available_bytes))
+                ),
+            ],
+            &sep,
+        );
+        write_kv_segments(
+            &mut out,
+            width,
+            compact,
+            st,
+            "Governor/NUMA",
+            &[env.scaling_governor.clone(), format!("NUMA {:?}", env.numa_nodes)],
+            &sep,
+        );
+        write_kv_plain(&mut out, width, compact, st, "Mitigations  ", mit_display, |s| {
+            if s.contains("0 vuln") {
+                st.green(s)
+            } else if s.contains("vuln") {
+                st.yellow(s)
+            } else {
+                st.dim(s)
+            }
+        });
+
+        let mut host_segs = vec![
+            st.dim(&sys.host.hostname),
+            st.magenta(&ip_display),
+            sys.virt.hypervisor.clone(),
+        ];
+        if !sys.virt.oversell_signals.is_empty() {
+            let sig = format!("[{}]", sys.virt.oversell_signals.join(", "));
+            host_segs.push(if mem_pressure_active {
+                st.yellow(&sig)
+            } else {
+                st.dim(&sig)
+            });
+        }
+        write_kv_segments(&mut out, width, compact, st, "Host / Virt  ", &host_segs, &sep);
+
+        if !env.external_tools.is_empty() {
+            let tools_segs: Vec<String> = env
+                .external_tools
+                .iter()
+                .map(|t| {
+                    let tag = if t.verified {
+                        st.green("verified")
+                    } else {
+                        st.yellow("unpinned")
+                    };
+                    format!("{} ({tag}, {})", t.name, st.dim(&short_hash(&t.sha256)))
+                })
+                .collect();
+            write_kv_segments(
+                &mut out,
+                width,
+                compact,
+                st,
+                "External Bins",
+                &tools_segs,
+                &sep,
+            );
+        }
+    } else {
+        // Quick mode: crisp 3–4 line SYSTEM overview so the whole report fits in one screenshot
+        write_section_header(&mut out, width, compact, st, "▸ SYSTEM");
+        write_kv_segments(
+            &mut out,
+            width,
+            compact,
+            st,
+            "OS / Kernel  ",
+            &[
+                sys.distro.clone(),
+                format!("{} ({})", sys.kernel_release, sys.arch),
+            ],
+            &sep,
+        );
+
+        let mut host_segs = vec![st.magenta(&ip_display), sys.virt.hypervisor.clone()];
+        if !sys.virt.oversell_signals.is_empty() && mem_pressure_active {
+            host_segs.push(st.yellow(&format!("[{}]", sys.virt.oversell_signals.join(", "))));
+        }
+        write_kv_segments(&mut out, width, compact, st, "Host / Virt  ", &host_segs, &sep);
+
+        let iso_short = match &env.isolation_mode {
+            IsolationMode::StrictPinned { .. } => "StrictPinned",
+            IsolationMode::LogicalSeparated { .. } => "LogicalSep",
+            IsolationMode::SharedCoreBestEffort { .. } => "Shared-1vCPU",
+        };
+        let mut res_segs = Vec::new();
+        if let Some(q) = env.cgroup_cpu_quota {
+            res_segs.push(format!("Quota {:.2} vCPU", q));
+        }
+        let ram_avail = format_bytes(sys.memory.effective_available_bytes);
+        let ram_str = if let Some(lim) = env.cgroup_mem_limit_bytes {
+            format!("RAM {} / {}", st.cyan(&ram_avail), format_bytes(lim))
+        } else if sys.memory.total_bytes > 0 {
+            format!(
+                "RAM {} avail / {}",
+                st.cyan(&ram_avail),
+                format_bytes(sys.memory.total_bytes)
+            )
+        } else {
+            format!("RAM {} avail", st.cyan(&ram_avail))
+        };
+        res_segs.push(ram_str);
+        if sys.storage.total_local_disk_bytes > 0 {
+            res_segs.push(format!("Disk {}", format_bytes(sys.storage.total_local_disk_bytes)));
+        }
+        res_segs.push(st.dim(iso_short));
+        write_kv_segments(&mut out, width, compact, st, "Resources    ", &res_segs, &sep);
+
+        if mit_display.contains("vuln") && !mit_display.contains("0 vuln") {
+            write_kv_plain(&mut out, width, compact, st, "Mitigations  ", mit_display, |s| {
+                st.yellow(s)
+            });
+        }
     }
+
     for note in &report.preflight.notes {
         write_kv_plain(
             &mut out,
@@ -1052,6 +1156,32 @@ pub fn render_terminal_with_options(
             suite_desc
         ),
     );
+
+    // Group ISA flags into one cohesive segment to prevent single-flag widow wrapping
+    let clean_model = compact_spaces(&sys.cpu.model_name);
+    let dot = st.dim(" · ");
+    let flags_group = if sys.arch == "aarch64" || sys.arch == "arm64" {
+        format!(
+            "AES {}{dot}NEON {}{dot}SVE {}{dot}CRC32 {}",
+            flag_mark(sys.cpu.aes_supported),
+            flag_mark(sys.cpu.neon_supported),
+            flag_mark(sys.cpu.sve_supported),
+            flag_mark(sys.cpu.crc32_supported),
+        )
+    } else if sys.arch.starts_with("riscv") {
+        format!(
+            "AES {}{dot}Virt {}",
+            flag_mark(sys.cpu.aes_supported),
+            flag_mark(sys.cpu.virt_extensions),
+        )
+    } else {
+        format!(
+            "AES {}{dot}AVX2 {}{dot}AVX-512 {}",
+            flag_mark(sys.cpu.aes_supported),
+            flag_mark(sys.cpu.avx2_supported),
+            flag_mark(sys.cpu.avx512_supported),
+        )
+    };
     write_kv_segments(
         &mut out,
         width,
@@ -1059,17 +1189,12 @@ pub fn render_terminal_with_options(
         st,
         "Processor    ",
         &[
-            format!(
-                "{} ({} logical)",
-                st.bold(&sys.cpu.model_name),
-                sys.cpu.logical_cores
-            ),
-            format!("AES {}", flag_mark(sys.cpu.aes_supported)),
-            format!("AVX2 {}", flag_mark(sys.cpu.avx2_supported)),
-            format!("AVX-512 {}", flag_mark(sys.cpu.avx512_supported)),
+            format!("{} ({} logical)", st.bold(&clean_model), sys.cpu.logical_cores),
+            flags_group,
         ],
         &sep,
     );
+
     write_kv_segments(
         &mut out,
         width,
@@ -1207,8 +1332,8 @@ pub fn render_terminal_with_options(
             &format!("▸ MEMORY BANDWIDTH & CACHE LATENCY ({})", mem.engine),
         );
         if let Some(reason) = &mem.skipped_reason {
-            write_kv_plain(&mut out, width, compact, st, "Skipped", reason, |s| {
-                st.yellow(s)
+            write_kv_plain(&mut out, width, compact, st, "Skipped      ", reason, |s| {
+                st.dim(s)
             });
         } else {
             write_kv_segments(
@@ -1224,9 +1349,14 @@ pub fn render_terminal_with_options(
                         st.cyan(&format!("{:.2} GB/s", mem.seq_write_gbps))
                     ),
                     format!(
-                        "Copy {} {}",
+                        "Copy {} {}{}",
                         st.bold_cyan(&format!("{:.2} GB/s", mem.seq_copy_gbps)),
-                        st.dim(&format!("({}T, {} MiB)", mem.threads_used, mem.buffer_mb))
+                        st.dim(&format!("({}T, {} MiB)", mem.threads_used, mem.buffer_mb)),
+                        if mem.l3_bypassed == Some(false) {
+                            format!(" {}", st.yellow("[L3-bounded]"))
+                        } else {
+                            String::new()
+                        }
                     ),
                 ],
                 &sep,
@@ -1258,99 +1388,111 @@ pub fn render_terminal_with_options(
     }
 
     // 4. DISK I/O
-    let direct_label = if report.disk.direct_io_effective {
-        st.green("Direct-IO ON")
-    } else {
-        st.yellow("Buffered fallback")
-    };
-    let max_disk_p99 = report
-        .disk
-        .blocks
-        .iter()
-        .map(|b| b.latency_p99_ms)
-        .fold(0.0f64, f64::max);
-    let psi_io_styled = match report.disk.psi_io_some_pct {
-        Some(v) => {
-            let raw = format!("{v:.1}%");
-            if max_disk_p99 > 500.0 || (v > 20.0 && max_disk_p99 > 100.0) {
-                st.bold_red(&raw)
-            } else if max_disk_p99 > 150.0 || (v > 10.0 && max_disk_p99 > 50.0) {
-                st.yellow(&raw)
-            } else {
-                st.green(&raw)
-            }
-        }
-        None => st.dim("N/A"),
-    };
-    write_section_header(
-        &mut out,
-        width,
-        compact,
-        st,
-        &format!("▸ DISK I/O ({})", report.disk.engine),
-    );
-    write_kv_segments(
-        &mut out,
-        width,
-        compact,
-        st,
-        "Profile      ",
-        &[
-            report.disk.queue_depth.clone(),
-            format!("{} MiB", report.disk.test_file_size_mb),
-            direct_label,
-            format!("PSI I/O {psi_io_styled}"),
-        ],
-        &sep,
-    );
     if let Some(reason) = &report.disk.skipped_reason {
-        write_kv_plain(&mut out, width, compact, st, "Skipped", reason, |s| {
-            st.yellow(s)
-        });
-    } else if report.disk.blocks.is_empty() {
-        let _ = writeln!(out, "  {}", st.dim("No disk results recorded."));
-    } else if compact {
-        render_disk_compact_cards(&mut out, width, st, &report.disk.blocks);
+        let line = format!(
+            "{} {}",
+            st.bold_cyan("▸ DISK I/O"),
+            st.dim(&format!("({reason})"))
+        );
+        if compact {
+            for wrapped in wrap_ansi_text(&line, width, width.saturating_sub(2)) {
+                let _ = writeln!(out, "{wrapped}");
+            }
+        } else {
+            let _ = writeln!(out, "{line}");
+        }
     } else {
-        let rows: Vec<Vec<String>> = report
+        let direct_label = if report.disk.direct_io_effective {
+            st.green("Direct-IO ON")
+        } else {
+            st.yellow("Direct-IO OFF (Page Cache)")
+        };
+        let max_disk_p99 = report
             .disk
             .blocks
             .iter()
-            .map(|b| {
-                let r_bw = format!(
-                    "{} {}",
-                    st.cyan(&format_bw_mbps(b.read_bw_mbps)),
-                    st.dim(&format!("({})", format_iops(b.read_iops)))
-                );
-                let w_bw = format!(
-                    "{} {}",
-                    st.cyan(&format_bw_mbps(b.write_bw_mbps)),
-                    st.dim(&format!("({})", format_iops(b.write_iops)))
-                );
-                let p50 = format_lat_ms(b.latency_p50_ms);
-                let p99_raw = format_lat_ms(b.latency_p99_ms);
-                let p99 = if b.latency_p99_ms > 500.0 {
-                    st.bold_red(&p99_raw)
-                } else if b.latency_p99_ms > 150.0 {
-                    st.yellow(&p99_raw)
+            .map(|b| b.latency_p99_ms)
+            .fold(0.0f64, f64::max);
+        let psi_io_styled = match report.disk.psi_io_some_pct {
+            Some(v) => {
+                let raw = format!("{v:.1}%");
+                if max_disk_p99 > 500.0 || (v > 20.0 && max_disk_p99 > 100.0) {
+                    st.bold_red(&raw)
+                } else if max_disk_p99 > 150.0 || (v > 10.0 && max_disk_p99 > 50.0) {
+                    st.yellow(&raw)
                 } else {
-                    st.green(&p99_raw)
-                };
-                vec![st.bold(&b.block_size), r_bw, w_bw, p50, p99]
-            })
-            .collect();
-        render_table(
+                    st.green(&raw)
+                }
+            }
+            None => st.dim("N/A"),
+        };
+        write_section_header(
             &mut out,
+            width,
+            compact,
             st,
-            &[
-                ("Block", Align::Left, 5),
-                ("Read BW (IOPS)", Align::Left, 18),
-                ("Write BW (IOPS)", Align::Left, 18),
-                ("P50 Lat", Align::Right, 8),
-                ("P99 Lat", Align::Right, 8),
-            ],
-            &rows,
+            &format!("▸ DISK I/O ({})", report.disk.engine),
         );
+        write_kv_segments(
+            &mut out,
+            width,
+            compact,
+            st,
+            "Profile      ",
+            &[
+                report.disk.queue_depth.clone(),
+                format!("{} MiB", report.disk.test_file_size_mb),
+                direct_label,
+                format!("PSI I/O {psi_io_styled}"),
+            ],
+            &sep,
+        );
+        if report.disk.blocks.is_empty() {
+            let _ = writeln!(out, "  {}", st.dim("No disk results recorded."));
+        } else if compact {
+            render_disk_compact_cards(&mut out, width, st, &report.disk.blocks);
+        } else {
+            let rows: Vec<Vec<String>> = report
+                .disk
+                .blocks
+                .iter()
+                .map(|b| {
+                    let r_bw = format!(
+                        "{} {}",
+                        st.cyan(&format_bw_mbps(b.read_bw_mbps)),
+                        st.dim(&format!("({})", format_iops(b.read_iops)))
+                    );
+                    let w_bw = format!(
+                        "{} {}",
+                        st.cyan(&format_bw_mbps(b.write_bw_mbps)),
+                        st.dim(&format!("({})", format_iops(b.write_iops)))
+                    );
+                    let p50 = format_lat_ms(b.latency_p50_ms);
+                    let p99_raw = format_lat_ms(b.latency_p99_ms);
+                    let p99 = if b.latency_p99_ms > 500.0 {
+                        st.bold_red(&p99_raw)
+                    } else if b.latency_p99_ms > 150.0 {
+                        st.yellow(&p99_raw)
+                    } else {
+                        st.green(&p99_raw)
+                    };
+                    vec![st.bold(&b.block_size), r_bw, w_bw, p50, p99]
+                })
+                .collect();
+            render_table(
+                &mut out,
+                st,
+                &[
+                    ("Block", Align::Left, 5),
+                    ("Read BW (IOPS)", Align::Left, 18),
+                    ("Write BW (IOPS)", Align::Left, 18),
+                    ("P50 Lat", Align::Right, 8),
+                    ("P99 Lat", Align::Right, 8),
+                ],
+                &rows,
+                Some(width),
+            );
+        }
     }
     let _ = writeln!(out);
 
@@ -1419,6 +1561,7 @@ pub fn render_terminal_with_options(
                     ("Status", Align::Left, 6),
                 ],
                 &rows,
+                Some(width),
             );
         }
     } else {
@@ -1466,6 +1609,7 @@ pub fn render_terminal_with_options(
                     ("Status", Align::Left, 8),
                 ],
                 &rows,
+                Some(width),
             );
         }
     }
@@ -1564,42 +1708,54 @@ pub fn render_terminal_with_options(
         let _ = writeln!(out, "  {}", box_style_fn(&st, &format!("╰{box_border}╯")));
     }
 
-    // 7. EXECUTION TIMING
+    // 7. EXECUTION TIMING (1-line dim footer in Quick mode vs full section in Full mode)
     if report.timings.total_ms > 0 {
         let t = &report.timings;
-        let mem_t = match &report.memory {
-            Some(m) if m.skipped_reason.is_none() => st.cyan(&format_duration_ms(t.memory_ms)),
-            _ => st.dim("skipped"),
+        let mem_plain = match &report.memory {
+            Some(m) if m.skipped_reason.is_none() => format_duration_ms(t.memory_ms),
+            _ => "skip".to_string(),
         };
-        let disk_t = if report.disk.skipped_reason.is_some() {
-            st.dim("skipped")
+        let disk_plain = if report.disk.skipped_reason.is_some() {
+            "skip".to_string()
         } else {
-            st.cyan(&format_duration_ms(t.disk_ms))
+            format_duration_ms(t.disk_ms)
         };
-        let net_t = if report.network.offline_skipped {
-            st.dim("skipped")
+        let net_plain = if report.network.offline_skipped {
+            "skip".to_string()
         } else {
-            st.cyan(&format_duration_ms(t.network_ms))
+            format_duration_ms(t.network_ms)
         };
-        let _ = writeln!(out);
-        write_section_header(&mut out, width, compact, st, "▸ EXECUTION TIMING");
-        let timing_segs = vec![
-            format!("Total {}", st.bold(&format_duration_ms(t.total_ms))),
-            format!("Preflight {}", st.dim(&format_duration_ms(t.preflight_ms))),
-            format!("CPU {}", st.cyan(&format_duration_ms(t.cpu_ms))),
-            format!("Mem {mem_t}"),
-            format!("Disk {disk_t}"),
-            format!("Net {net_t}"),
-        ];
-        write_kv_segments(
-            &mut out,
-            width,
-            compact,
-            st,
-            "Elapsed      ",
-            &timing_segs,
-            &sep,
-        );
+
+        if full_audit {
+            let _ = writeln!(out);
+            write_section_header(&mut out, width, compact, st, "▸ EXECUTION TIMING");
+            let timing_segs = vec![
+                format!("Total {}", st.bold(&format_duration_ms(t.total_ms))),
+                format!("Preflight {}", st.dim(&format_duration_ms(t.preflight_ms))),
+                format!("CPU {}", st.cyan(&format_duration_ms(t.cpu_ms))),
+                format!("Mem {}", if mem_plain == "skip" { st.dim("skipped") } else { st.cyan(&mem_plain) }),
+                format!("Disk {}", if disk_plain == "skip" { st.dim("skipped") } else { st.cyan(&disk_plain) }),
+                format!("Net {}", if net_plain == "skip" { st.dim("skipped") } else { st.cyan(&net_plain) }),
+            ];
+            write_kv_segments(
+                &mut out,
+                width,
+                compact,
+                st,
+                "Elapsed      ",
+                &timing_segs,
+                &sep,
+            );
+        } else {
+            let footer = format!(
+                "Elapsed {} (CPU {} · Mem {mem_plain} · Disk {disk_plain} · Net {net_plain}) · pass --full for audit",
+                format_duration_ms(t.total_ms),
+                format_duration_ms(t.cpu_ms),
+            );
+            for line in wrap_plain_text(&footer, width.saturating_sub(2), width.saturating_sub(4)) {
+                let _ = writeln!(out, "  {}", st.dim(&line));
+            }
+        }
     }
 
     if !artifacts.is_empty() {
@@ -1659,7 +1815,7 @@ mod tests {
 
     #[test]
     fn banner_and_closed_verdict_box_align_at_any_adaptive_width() {
-        for width in [78usize, 96usize] {
+        for width in [78usize, 88usize] {
             for color in [false, true] {
                 let st = Styler::new(color);
                 let mut s = String::new();
@@ -1668,7 +1824,7 @@ mod tests {
                 let title = build_banner_title_line(
                     width - 2,
                     st,
-                    "0.6.3",
+                    "0.7.0",
                     "Full·GB6",
                     "2026-12-06 14:10 UTC",
                 );
@@ -1709,8 +1865,8 @@ mod tests {
                         st,
                         "NET",
                         &SubScore {
-                            grade: Grade::A,
-                            health: HealthStatus::Warn,
+                            grade: Grade::Rtt,
+                            health: HealthStatus::Pass,
                             detail: String::new(),
                         },
                     ),
@@ -1776,13 +1932,23 @@ mod tests {
                 ("Retr", Align::Right, 5),
             ],
             &rows,
+            Some(88),
         );
         let widths: Vec<usize> = out.lines().map(visible_width).collect();
         assert_eq!(widths.len(), 4);
         assert!(
-            widths.iter().all(|&w| w == widths[0]),
-            "table row widths diverged: {widths:?}\n{out}"
+            widths.iter().all(|&w| w == 88),
+            "fitted table row widths diverged from 88: {widths:?}\n{out}"
         );
+    }
+
+    #[test]
+    fn quick_vs_full_layout_detection_works() {
+        assert!(!is_full_audit_layout("Quick", false));
+        assert!(!is_full_audit_layout("Custom", false));
+        assert!(is_full_audit_layout("Full", false));
+        assert!(is_full_audit_layout("Full·GB6", false));
+        assert!(is_full_audit_layout("Quick", true));
     }
 
     #[test]

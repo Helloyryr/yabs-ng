@@ -62,6 +62,37 @@ pub struct ParsedCpuinfo {
     pub virt: bool,
     pub avx2: bool,
     pub avx512: bool,
+    pub neon: bool,
+    pub sve: bool,
+    pub crc32: bool,
+}
+
+/// 将 Linux ARM64 /proc/cpuinfo 的 CPU implementer + CPU part 映射为主流云主机与服务器型号
+pub fn map_arm64_midr_model(implementer: &str, part: &str) -> Option<&'static str> {
+    let imp = u32::from_str_radix(implementer.trim().trim_start_matches("0x").trim_start_matches("0X"), 16).ok()?;
+    let pt = u32::from_str_radix(part.trim().trim_start_matches("0x").trim_start_matches("0X"), 16).ok()?;
+    match (imp, pt) {
+        (0x41, 0xd03) => Some("ARM Cortex-A53"),
+        (0x41, 0xd05) => Some("ARM Cortex-A55"),
+        (0x41, 0xd08) => Some("ARM Cortex-A72"),
+        (0x41, 0xd0b) => Some("ARM Cortex-A76"),
+        (0x41, 0xd0c) => Some("ARM Neoverse N1 (Graviton2 / Altra)"),
+        (0x41, 0xd0d) => Some("ARM Cortex-A77"),
+        (0x41, 0xd40) => Some("ARM Neoverse V1 (Graviton3)"),
+        (0x41, 0xd41) => Some("ARM Cortex-A78"),
+        (0x41, 0xd44) => Some("ARM Cortex-X1"),
+        (0x41, 0xd46) => Some("ARM Cortex-A510"),
+        (0x41, 0xd47) => Some("ARM Cortex-A710"),
+        (0x41, 0xd49) => Some("ARM Neoverse N2 (Hetzner CAX / Cobalt)"),
+        (0x41, 0xd4e) => Some("ARM Cortex-X3"),
+        (0x41, 0xd4f) => Some("ARM Neoverse V2 (Graviton4 / Grace)"),
+        (0xc0, 0xac3) => Some("AmpereOne (Ampere-1)"),
+        (0xc0, 0xac4) => Some("AmpereOne (Ampere-1A)"),
+        (0x48, 0xd01) => Some("HiSilicon TaiShan v110 (Kunpeng 920)"),
+        (0x61, _) => Some("Apple Silicon (ARM64)"),
+        (0x51, _) => Some("Qualcomm ARM64 Processor"),
+        _ => None,
+    }
 }
 
 /// 纯函数解析 /proc/cpuinfo，同时兼容 x86_64、ARM64 与 RISC-V
@@ -69,11 +100,16 @@ pub fn parse_proc_cpuinfo(content: &str, arch: &str) -> ParsedCpuinfo {
     let mut model = String::new();
     let mut uarch = String::new();
     let mut isa = String::new();
+    let mut arm_impl = String::new();
+    let mut arm_part = String::new();
     let mut cores = 0usize;
     let mut aes = false;
     let mut virt = false;
     let mut avx2 = false;
     let mut avx512 = false;
+    let mut neon = false;
+    let mut sve = false;
+    let mut crc32 = false;
 
     for line in content.lines() {
         let Some((k, v)) = line.split_once(':') else {
@@ -86,6 +122,8 @@ pub fn parse_proc_cpuinfo(content: &str, arch: &str) -> ParsedCpuinfo {
             "model name" | "Model" if model.is_empty() => model = val.to_string(),
             "uarch" if uarch.is_empty() => uarch = val.to_string(),
             "isa" if isa.is_empty() => isa = val.to_string(),
+            "CPU implementer" if arm_impl.is_empty() => arm_impl = val.to_string(),
+            "CPU part" if arm_part.is_empty() => arm_part = val.to_string(),
             "flags" | "Features" => {
                 for flag in val.split_whitespace() {
                     match flag {
@@ -93,11 +131,22 @@ pub fn parse_proc_cpuinfo(content: &str, arch: &str) -> ParsedCpuinfo {
                         "vmx" | "svm" => virt = true,
                         "avx2" => avx2 = true,
                         "avx512f" => avx512 = true,
+                        "asimd" | "neon" => neon = true,
+                        "sve" | "sve2" => sve = true,
+                        "crc32" => crc32 = true,
                         _ => {}
                     }
                 }
             }
             _ => {}
+        }
+    }
+
+    if model.is_empty() && (arch == "aarch64" || arch == "arm64") && !arm_impl.is_empty() && !arm_part.is_empty() {
+        if let Some(mapped) = map_arm64_midr_model(&arm_impl, &arm_part) {
+            model = mapped.to_string();
+        } else {
+            model = format!("ARM64 ({arm_impl}:{arm_part})");
         }
     }
 
@@ -132,6 +181,9 @@ pub fn parse_proc_cpuinfo(content: &str, arch: &str) -> ParsedCpuinfo {
         virt,
         avx2,
         avx512,
+        neon,
+        sve,
+        crc32,
     }
 }
 
@@ -150,6 +202,9 @@ pub fn collect_cpu_info(cpuset_override: Option<&str>) -> CpuInfo {
             virt: false,
             avx2: false,
             avx512: false,
+            neon: arch == "aarch64",
+            sve: false,
+            crc32: false,
         });
 
     let logical_cores = if parsed.logical_cores > 0 {
@@ -169,13 +224,15 @@ pub fn collect_cpu_info(cpuset_override: Option<&str>) -> CpuInfo {
         })
         .unwrap_or_else(|| (0..logical_cores).collect());
 
-    let max_freq_mhz = fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
+    let first_cpu = available_cpus.first().copied().unwrap_or(0);
+    let cpufreq_base = format!("/sys/devices/system/cpu/cpu{first_cpu}/cpufreq");
+    let max_freq_mhz = fs::read_to_string(format!("{cpufreq_base}/cpuinfo_max_freq"))
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .map(|khz| (khz / 1000) as u32);
 
     let scaling_governor =
-        fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+        fs::read_to_string(format!("{cpufreq_base}/scaling_governor"))
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -199,6 +256,9 @@ pub fn collect_cpu_info(cpuset_override: Option<&str>) -> CpuInfo {
         virt_extensions: parsed.virt,
         avx2_supported: parsed.avx2,
         avx512_supported: parsed.avx512,
+        neon_supported: parsed.neon,
+        sve_supported: parsed.sve,
+        crc32_supported: parsed.crc32,
         numa_nodes,
         mitigations_summary,
         mitigations_hash,
@@ -285,5 +345,25 @@ mod tests {
         let pr = parse_proc_cpuinfo(rv, "riscv64");
         assert!(pr.aes && pr.virt);
         assert!(pr.model_name.contains("sifive,u74-mc"));
+    }
+
+    #[test]
+    fn parses_arm64_midr_model_and_features() {
+        let arm_cpuinfo = "processor\t: 0
+BogoMIPS\t: 200.00
+Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 sve
+CPU implementer\t: 0x41
+CPU architecture: 8
+CPU variant\t: 0x0
+CPU part\t: 0xd49
+CPU revision\t: 0
+";
+        let parsed = parse_proc_cpuinfo(arm_cpuinfo, "aarch64");
+        assert_eq!(parsed.model_name, "ARM Neoverse N2 (Hetzner CAX / Cobalt)");
+        assert!(parsed.aes);
+        assert!(parsed.neon);
+        assert!(parsed.sve);
+        assert!(parsed.crc32);
+        assert!(!parsed.avx2);
     }
 }

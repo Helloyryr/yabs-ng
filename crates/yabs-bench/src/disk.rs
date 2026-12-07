@@ -215,6 +215,12 @@ fn run_fio_benchmark(cfg: &DiskBenchConfig, fio_cmd: &str) -> Option<DiskBenchRe
     Some(DiskBenchResult {
         engine: "fio (YABS-compat, incompressible)".to_string(),
         queue_depth: qd_desc,
+        effective_iodepth: if async_qd { total_qd } else { 2 },
+        engine_tier: if async_qd {
+            yabs_core::bench_model::DiskEngineTier::FioAsync
+        } else {
+            yabs_core::bench_model::DiskEngineTier::FioPsync
+        },
         test_file_size_mb: file_size_mb,
         direct_io_requested: true,
         direct_io_effective: true,
@@ -324,6 +330,8 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
         return DiskBenchResult {
             engine: "native-direct-mt".to_string(),
             queue_depth: "error".to_string(),
+            effective_iodepth: 0,
+            engine_tier: yabs_core::bench_model::DiskEngineTier::Unknown,
             test_file_size_mb: file_size_mb,
             direct_io_requested: true,
             direct_io_effective: false,
@@ -339,6 +347,8 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
             return DiskBenchResult {
                 engine: "native-direct-mt".to_string(),
                 queue_depth: "error".to_string(),
+                effective_iodepth: 0,
+                engine_tier: yabs_core::bench_model::DiskEngineTier::Unknown,
                 test_file_size_mb: file_size_mb,
                 direct_io_requested: true,
                 direct_io_effective: false,
@@ -409,21 +419,28 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
     let wall_us = wall_start.elapsed().as_micros().max(1) as f64;
     let psi_io_pct = compute_psi_io_pct(psi_start, read_psi_io_some_total_us(), wall_us);
 
-    let (engine, queue_depth) = if use_uring {
+    let (engine, queue_depth, effective_iodepth, engine_tier) = if use_uring {
+        let qd = cfg.iodepth.clamp(4, 64);
         (
             "native-io_uring (incompressible-chacha8)".to_string(),
-            format!("QD={} async (native io_uring)", cfg.iodepth.clamp(4, 64)),
+            format!("QD={qd} async (native io_uring)"),
+            qd,
+            yabs_core::bench_model::DiskEngineTier::NativeUring,
         )
     } else {
         (
             "native-direct-mt (incompressible-chacha8)".to_string(),
             format!("QD={mt_threads} sync-mt ({mt_threads} threads)"),
+            mt_threads,
+            yabs_core::bench_model::DiskEngineTier::NativeMt,
         )
     };
 
     DiskBenchResult {
         engine,
         queue_depth,
+        effective_iodepth,
+        engine_tier,
         test_file_size_mb: file_size_mb,
         direct_io_requested: true,
         direct_io_effective: direct_effective,

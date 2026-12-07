@@ -2,7 +2,7 @@ use unicode_width::UnicodeWidthChar;
 
 pub const NARROW_MIN_WIDTH: usize = 40;
 pub const MIN_RENDER_WIDTH: usize = 78;
-pub const MAX_RENDER_WIDTH: usize = 104;
+pub const MAX_RENDER_WIDTH: usize = 88;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorMode {
@@ -95,8 +95,8 @@ pub fn detect_color_enabled(mode: ColorMode) -> bool {
     }
 }
 
-/// 读取当前终端列宽并限制在 40..=104 列（< 78 自动切窄屏紧凑卡片）；
-/// 优先支持 YABS_WIDTH 显式指定，其次交互式 TIOCGWINSZ，其次 COLUMNS，非 TTY 默认 78 列
+/// 读取当前终端列宽并限制在 40..=88 列（< 78 自动切窄屏紧凑卡片，桌面收敛至 78..=88 黄金阅读宽度）；
+/// 优先支持 YABS_WIDTH 显式指定，其次交互式 TIOCGWINSZ，其次 COLUMNS，非 TTY 默认 88 列
 pub fn detect_terminal_width() -> usize {
     if let Ok(cols) = std::env::var("YABS_WIDTH")
         .and_then(|s| s.parse::<usize>().map_err(|_| std::env::VarError::NotPresent))
@@ -123,7 +123,7 @@ pub fn detect_terminal_width() -> usize {
             return cols.clamp(NARROW_MIN_WIDTH, MAX_RENDER_WIDTH);
         }
     }
-    MIN_RENDER_WIDTH
+    MAX_RENDER_WIDTH
 }
 
 /// 精确计算去除 CSI ANSI 转义序列后的终端可见列宽（兼容 CJK 双宽字符与组合字符）

@@ -126,6 +126,9 @@ enum Commands {
         /// Override disk test file size in MiB (default determined by preflight guard)
         #[arg(long)]
         disk_mb: Option<u64>,
+        /// Directory for temporary disk benchmark file (auto-avoids tmpfs/NFS by default)
+        #[arg(long)]
+        disk_dir: Option<PathBuf>,
         /// Force built-in native io_uring / multi-thread O_DIRECT disk engine even if fio is available
         #[arg(long, default_value_t = false)]
         force_native_disk: bool,
@@ -264,6 +267,7 @@ fn main() -> ExitCode {
             seed,
             cpu_secs,
             disk_mb,
+            disk_dir,
             force_native_disk,
             skip_mem,
             skip_disk,
@@ -329,11 +333,19 @@ fn main() -> ExitCode {
                 "[1/5] [{profile_name}] Probing hardware ABI, cgroup quotas & isolation plan..."
             ));
             let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            let fp = yabs_sys::collect_system_fingerprint(&cwd);
+            let (disk_workdir, disk_dir_note) = if skip_disk {
+                (cwd.clone(), None)
+            } else {
+                yabs_sys::storage::select_disk_workdir(disk_dir.as_deref(), &cwd)
+            };
+            let fp = yabs_sys::collect_system_fingerprint(&disk_workdir);
             let mut envelope =
                 yabs_sys::build_envelope(env!("CARGO_PKG_VERSION"), seed, redact_enabled, &fp);
             envelope.run_profile = format_run_profile(full, gb, cpu_secs.is_some() || disk_mb.is_some());
             let mut preflight = yabs_sys::preflight::build_preflight_plan(&fp);
+            if let Some(note) = disk_dir_note {
+                preflight.notes.push(note);
+            }
 
             let resolved_tools = resolve_external_tools(&ToolResolveConfig {
                 fetch_missing: fetch_tools,
@@ -474,6 +486,8 @@ fn main() -> ExitCode {
                 DiskBenchResult {
                     engine: "native-direct-rw".to_string(),
                     queue_depth: "skipped".to_string(),
+                    effective_iodepth: 0,
+                    engine_tier: yabs_core::bench_model::DiskEngineTier::Unknown,
                     test_file_size_mb: 0,
                     direct_io_requested: true,
                     direct_io_effective: false,
@@ -491,7 +505,7 @@ fn main() -> ExitCode {
                     "[4/5] [{profile_name}] Running incompressible direct disk I/O ({size_mb} MiB, {effective_disk_secs}s/blk)..."
                 ));
                 run_disk_benchmark(&DiskBenchConfig {
-                    workdir: cwd.clone(),
+                    workdir: disk_workdir.clone(),
                     seed,
                     file_size_mb: size_mb,
                     iodepth: preflight.disk_iodepth,
@@ -549,6 +563,24 @@ fn main() -> ExitCode {
             let net_max_retransmits = net_res.nodes.iter().filter_map(|n| n.retransmits).max();
             let (net_failed_nodes, net_partial_nodes) =
                 count_net_node_issues(&net_res.nodes, net_res.iperf3_used);
+            let net_median_mbps = compute_median_f64(
+                net_res
+                    .nodes
+                    .iter()
+                    .filter_map(|n| match (n.send_mbps, n.recv_mbps) {
+                        (Some(a), Some(b)) => Some((a + b) / 2.0),
+                        (Some(a), None) | (None, Some(a)) => Some(a * 0.5),
+                        (None, None) => None,
+                    })
+                    .collect(),
+            );
+            let net_median_rtt_ms = compute_median_f64(
+                net_res
+                    .nodes
+                    .iter()
+                    .filter_map(|n| if n.reachable { n.rtt_ms } else { None })
+                    .collect(),
+            );
             let net_peak_mbps = net_res
                 .nodes
                 .iter()
@@ -577,13 +609,16 @@ fn main() -> ExitCode {
                 disk_4k_iops: disk_4k.map(|b| b.read_iops + b.write_iops),
                 disk_4k_p99_ms: disk_4k.map(|b| b.latency_p99_ms),
                 disk_1m_bw_mbps,
-                disk_is_high_qd: !disk_res.queue_depth.contains("QD=1"),
+                disk_effective_iodepth: disk_res.effective_iodepth,
+                disk_direct_io_effective: disk_res.direct_io_effective,
                 disk_psi_io_pct: disk_res.psi_io_some_pct,
                 disk_max_p99_ms,
                 disk_skipped: disk_res.skipped_reason.is_some(),
                 net_offline: net_res.offline_skipped,
                 net_iperf3_used: net_res.iperf3_used,
                 net_peak_mbps,
+                net_median_mbps,
+                net_median_rtt_ms,
                 net_max_retransmits,
                 net_failed_nodes,
                 net_partial_nodes,
@@ -873,13 +908,16 @@ fn main() -> ExitCode {
                 disk_4k_iops: Some(25_000.0),
                 disk_4k_p99_ms: Some(1.2),
                 disk_1m_bw_mbps: Some(900.0),
-                disk_is_high_qd: true,
+                disk_effective_iodepth: 64,
+                disk_direct_io_effective: true,
                 disk_psi_io_pct: Some(0.4),
                 disk_max_p99_ms: Some(8.5),
                 disk_skipped: false,
                 net_offline: true,
                 net_iperf3_used: false,
                 net_peak_mbps: None,
+                net_median_mbps: None,
+                net_median_rtt_ms: None,
                 net_max_retransmits: None,
                 net_failed_nodes: 0,
                 net_partial_nodes: 0,
@@ -925,16 +963,28 @@ fn parse_seed(raw: &str) -> Result<u64, String> {
 }
 
 fn format_run_profile(full: bool, gb: Option<u8>, custom_overrides: bool) -> String {
-    let base = if custom_overrides {
-        "Custom"
-    } else if full {
-        "Full"
-    } else {
-        "Quick"
+    let base = match (full, custom_overrides) {
+        (true, false) => "Full",
+        (true, true) => "Full·Custom",
+        (false, false) => "Quick",
+        (false, true) => "Custom",
     };
     match gb {
         Some(v) => format!("{base}·GB{v}"),
         None => base.to_string(),
+    }
+}
+
+fn compute_median_f64(mut vals: Vec<f64>) -> Option<f64> {
+    if vals.is_empty() {
+        return None;
+    }
+    vals.sort_by(|a, b| a.total_cmp(b));
+    let mid = vals.len() / 2;
+    if vals.len() % 2 == 1 {
+        Some(vals[mid])
+    } else {
+        Some((vals[mid - 1] + vals[mid]) / 2.0)
     }
 }
 
@@ -981,6 +1031,8 @@ mod tests {
         assert_eq!(format_run_profile(false, Some(6), false), "Quick·GB6");
         assert_eq!(format_run_profile(true, Some(7), false), "Full·GB7");
         assert_eq!(format_run_profile(false, None, true), "Custom");
+        assert_eq!(format_run_profile(true, None, true), "Full·Custom");
+        assert_eq!(format_run_profile(true, Some(6), true), "Full·Custom·GB6");
     }
 
     #[test]

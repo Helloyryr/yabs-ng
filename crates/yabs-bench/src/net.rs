@@ -298,7 +298,7 @@ pub fn run_network_benchmark(cfg: &NetBenchConfig) -> NetworkBenchResult {
         Some("RTT-only mode enabled (--rtt-only)".to_string())
     } else if !has_iperf3 {
         Some(
-            "iperf3 not installed locally; showing TCP RTT probes only (install iperf3 or pass --fetch-tools for Mbps)"
+            "iperf3 not installed locally; showing TCP RTT probes only (install iperf3 or pass --fetch-tools for throughput)"
                 .to_string(),
         )
     } else {

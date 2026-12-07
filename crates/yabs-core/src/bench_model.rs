@@ -57,7 +57,19 @@ pub struct MemoryBenchResult {
     pub l2_lat_ns: f64,
     pub l3_lat_ns: f64,
     pub dram_lat_ns: f64,
+    #[serde(default)]
+    pub l3_bypassed: Option<bool>,
     pub skipped_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum DiskEngineTier {
+    FioAsync,
+    NativeUring,
+    NativeMt,
+    FioPsync,
+    #[default]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,6 +87,10 @@ pub struct DiskBlockResult {
 pub struct DiskBenchResult {
     pub engine: String,
     pub queue_depth: String,
+    #[serde(default)]
+    pub effective_iodepth: usize,
+    #[serde(default)]
+    pub engine_tier: DiskEngineTier,
     pub test_file_size_mb: u64,
     pub direct_io_requested: bool,
     pub direct_io_effective: bool,

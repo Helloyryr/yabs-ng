@@ -10,6 +10,10 @@ else
   BASE_URL="https://github.com/${REPO}/releases/latest/download"
 fi
 
+if [ -n "${YABS_MIRROR:-}" ]; then
+  BASE_URL="${YABS_MIRROR%/}/${BASE_URL}"
+fi
+
 OS="$(uname -s)"
 if [ "$OS" != "Linux" ]; then
   echo "Error: yabs-ng prebuilt binaries target Linux (detected: ${OS})." >&2
@@ -37,9 +41,19 @@ fetch() {
   url="$1"
   dest="$2"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --connect-timeout 10 "$url" -o "$dest"
+    if ! curl -fsSL --connect-timeout 10 --retry 2 --retry-delay 1 "$url" -o "$dest"; then
+      echo "" >&2
+      echo "Error: failed to download ${url}" >&2
+      echo "Hint: check DNS / IPv4-IPv6 connectivity to github.com (IPv6-only hosts may need NAT64/DNS64 or YABS_MIRROR=<proxy-prefix>)." >&2
+      exit 1
+    fi
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$dest" -T 10 "$url"
+    if ! wget -qO "$dest" -T 10 "$url"; then
+      echo "" >&2
+      echo "Error: failed to download ${url}" >&2
+      echo "Hint: check DNS / IPv4-IPv6 connectivity to github.com or set YABS_MIRROR=<proxy-prefix>." >&2
+      exit 1
+    fi
   else
     echo "" >&2
     echo "Error: neither curl nor wget is available." >&2
@@ -102,12 +116,15 @@ verify_sha256() {
   elif command -v shasum >/dev/null 2>&1; then
     actual="$(shasum -a 256 "${TMPDIR}/${BIN}")"
     actual="${actual%% *}"
+  elif command -v busybox >/dev/null 2>&1 && busybox sha256sum /dev/null >/dev/null 2>&1; then
+    actual="$(busybox sha256sum "${TMPDIR}/${BIN}")"
+    actual="${actual%% *}"
   elif command -v openssl >/dev/null 2>&1; then
     actual="$(openssl dgst -sha256 "${TMPDIR}/${BIN}")"
     actual="${actual##* }"
   else
     echo "" >&2
-    echo "Error: sha256sum/shasum/openssl not found; refusing to execute unverified binary." >&2
+    echo "Error: sha256sum/shasum/busybox/openssl not found; refusing to execute unverified binary." >&2
     exit 1
   fi
 
