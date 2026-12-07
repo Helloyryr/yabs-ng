@@ -547,7 +547,16 @@ fn main() -> ExitCode {
                 .map(|b| b.latency_p99_ms)
                 .reduce(f64::max);
             let net_max_retransmits = net_res.nodes.iter().filter_map(|n| n.retransmits).max();
-            let net_failed_nodes = net_res.nodes.iter().filter(|n| !n.reachable).count();
+            let net_failed_nodes = net_res
+                .nodes
+                .iter()
+                .filter(|n| !n.reachable || (n.send_mbps.is_none() && n.recv_mbps.is_none()))
+                .count();
+            let net_partial_nodes = net_res
+                .nodes
+                .iter()
+                .filter(|n| n.reachable && (n.send_mbps.is_some() ^ n.recv_mbps.is_some()))
+                .count();
             let net_peak_mbps = net_res
                 .nodes
                 .iter()
@@ -585,6 +594,7 @@ fn main() -> ExitCode {
                 net_peak_mbps,
                 net_max_retransmits,
                 net_failed_nodes,
+                net_partial_nodes,
                 net_total_nodes: net_res.nodes.len(),
             });
 
@@ -880,6 +890,7 @@ fn main() -> ExitCode {
                 net_peak_mbps: None,
                 net_max_retransmits: None,
                 net_failed_nodes: 0,
+                net_partial_nodes: 0,
                 net_total_nodes: 0,
             });
             println!("{}", serde_json::to_string_pretty(&verdict).unwrap());

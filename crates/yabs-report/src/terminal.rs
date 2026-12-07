@@ -1263,7 +1263,25 @@ pub fn render_terminal_with_options(
     } else {
         st.yellow("Buffered fallback")
     };
-    let psi_io_styled = color_opt_metric(st, report.disk.psi_io_some_pct, 10.0, 20.0, "%");
+    let max_disk_p99 = report
+        .disk
+        .blocks
+        .iter()
+        .map(|b| b.latency_p99_ms)
+        .fold(0.0f64, f64::max);
+    let psi_io_styled = match report.disk.psi_io_some_pct {
+        Some(v) => {
+            let raw = format!("{v:.1}%");
+            if max_disk_p99 > 500.0 || (v > 20.0 && max_disk_p99 > 100.0) {
+                st.bold_red(&raw)
+            } else if max_disk_p99 > 150.0 || (v > 10.0 && max_disk_p99 > 50.0) {
+                st.yellow(&raw)
+            } else {
+                st.green(&raw)
+            }
+        }
+        None => st.dim("N/A"),
+    };
     write_section_header(
         &mut out,
         width,

@@ -136,6 +136,7 @@ pub struct RatingContext<'a> {
     pub net_peak_mbps: Option<f64>,
     pub net_max_retransmits: Option<u64>,
     pub net_failed_nodes: usize,
+    pub net_partial_nodes: usize,
     pub net_total_nodes: usize,
 }
 
@@ -296,7 +297,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         detail: format!("SC {:.0}", ctx.single_score),
     };
 
-    // 2. Memory Sub-Score（区分单核 1T 与多核总带宽标尺，避免单核现代 DDR4 被多核标尺误压到 D 档）
+    // 2. Memory Sub-Score（区分单核 1T 与多核总带宽标尺）
     let mut mem_warn = false;
     let mem_sub = if let (Some(copy_gbps), Some(dram_ns)) = (ctx.mem_copy_gbps, ctx.mem_dram_lat_ns)
     {
@@ -385,7 +386,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         }
     };
 
-    // 3. Disk Sub-Score（PSI I/O 必须与真实 P99 尾延迟联动确认，避免单核压满极速 NVMe 时误判 I/O Stalled）
+    // 3. Disk Sub-Score（PSI I/O 必须与真实 P99 尾延迟联动确认）
     let mut disk_warn = false;
     let disk_sub = if ctx.disk_skipped || ctx.disk_4k_iops.is_none() {
         SubScore {
@@ -450,7 +451,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         }
     };
 
-    // 4. Network Sub-Score
+    // 4. Network Sub-Score（部分单向或忙时节点参与降级/封顶判定，避免单向峰值虚高拿 A 档）
     let mut net_warn = false;
     let net_sub = if ctx.net_offline || ctx.net_total_nodes == 0 {
         SubScore {
@@ -493,7 +494,8 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         }
     } else {
         let peak_mbps = ctx.net_peak_mbps.unwrap_or(0.0);
-        let grade = if peak_mbps >= 2_000.0 {
+        let has_incomplete_region = ctx.net_failed_nodes > 0 || ctx.net_partial_nodes > 0;
+        let mut grade = if peak_mbps >= 2_000.0 {
             Grade::S
         } else if peak_mbps >= 800.0 {
             Grade::A
@@ -504,6 +506,9 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         } else {
             Grade::D
         };
+        if has_incomplete_region && grade.rank() > Grade::B.rank() {
+            grade = Grade::B;
+        }
 
         let mut net_watch = false;
         if let Some(max_retr) = ctx.net_max_retransmits {
@@ -529,12 +534,24 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
                 "{} of {} regional network endpoints failed or circuit-broke",
                 ctx.net_failed_nodes, ctx.net_total_nodes
             ));
-        } else if ctx.net_failed_nodes > 0 && !net_warn {
+        } else if has_incomplete_region && !net_warn {
             net_watch = true;
-            watches.push(format!(
-                "{} of {} regional network endpoints were unreachable or busy",
-                ctx.net_failed_nodes, ctx.net_total_nodes
-            ));
+            if ctx.net_failed_nodes > 0 && ctx.net_partial_nodes > 0 {
+                watches.push(format!(
+                    "{} regional endpoint(s) busy/unreachable and {} partial direction only",
+                    ctx.net_failed_nodes, ctx.net_partial_nodes
+                ));
+            } else if ctx.net_failed_nodes > 0 {
+                watches.push(format!(
+                    "{} of {} regional network endpoints were unreachable or iperf3 busy",
+                    ctx.net_failed_nodes, ctx.net_total_nodes
+                ));
+            } else {
+                watches.push(format!(
+                    "{} of {} regional endpoints completed single-direction iperf3 only",
+                    ctx.net_partial_nodes, ctx.net_total_nodes
+                ));
+            }
         }
 
         SubScore {
@@ -743,6 +760,7 @@ mod tests {
             net_peak_mbps: None,
             net_max_retransmits: None,
             net_failed_nodes: 0,
+            net_partial_nodes: 0,
             net_total_nodes: 0,
         }
     }
@@ -817,6 +835,23 @@ mod tests {
         assert_eq!(v.scorecard.disk.health, HealthStatus::Pass);
         assert_eq!(v.scorecard.memory.grade, Grade::B);
         assert_eq!(v.scorecard.memory.health, HealthStatus::Pass);
+    }
+
+    #[test]
+    fn partial_and_busy_iperf3_nodes_cap_grade_and_surface_watch() {
+        let tel = StabilityTelemetry::default();
+        let mut ctx = base_ctx(&tel);
+        ctx.net_offline = false;
+        ctx.net_iperf3_used = true;
+        ctx.net_peak_mbps = Some(826.0);
+        ctx.net_max_retransmits = Some(420);
+        ctx.net_failed_nodes = 1;
+        ctx.net_partial_nodes = 1;
+        ctx.net_total_nodes = 3;
+        let v = evaluate(&ctx);
+        assert_eq!(v.scorecard.network.grade, Grade::B);
+        assert_eq!(v.scorecard.network.health, HealthStatus::Watch);
+        assert!(!v.watches.is_empty());
     }
 
     #[test]
