@@ -271,8 +271,8 @@ jobs:
             ci-report/results.json
           retention-days: 90
 
-      - name: Archive multi-version results to ci-history orphan branch
-        if: github.event_name == 'push'
+      - name: Archive release tag results to ci-history orphan branch
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
