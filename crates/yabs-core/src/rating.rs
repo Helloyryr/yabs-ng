@@ -244,7 +244,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
 
     if tel.cgroup_throttled_pct > 5.0
         || cpu_psi_severe
-        || tel.freq_drop_pct > 15.0
+        || tel.freq_drop_pct >= 15.0
         || tel.burst_to_sustained_decay_pct > 20.0
     {
         flags.push("Contention");
@@ -267,6 +267,14 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
             fmt_opt_pct(tel.psi_cpu_some_pct),
             tel.cgroup_throttled_pct,
             tel.burst_to_sustained_decay_pct
+        ));
+    }
+
+    if !cpu_warn && tel.freq_drop_pct >= 10.0 {
+        cpu_watch = true;
+        watches.push(format!(
+            "Moderate CPU frequency drop observed (Freq drop {:.1}%)",
+            tel.freq_drop_pct
         ));
     }
 
@@ -714,6 +722,14 @@ fn classify_archetype(ctx: &RatingContext<'_>, tier: Tier, sc: &Scorecard, downg
     let disk_r = sc.disk.grade.rank();
     let net_r = sc.network.grade.rank();
 
+    if sc.disk.health == HealthStatus::Skip && sc.memory.health == HealthStatus::Skip {
+        return if tier == Tier::LowEnd && downgraded {
+            "Budget / Contended".to_string()
+        } else {
+            "CPU-Only".to_string()
+        };
+    }
+
     if ctx.total_disk_gib >= 500.0
         && cpu_r <= 2
         && ctx.disk_4k_iops.map(|i| i < 12_000.0).unwrap_or(true)
@@ -766,6 +782,12 @@ fn build_advice(
     }
 
     let base = match archetype {
+        "CPU-Only" => match tier {
+            Tier::LowEnd => "Static sites, cron jobs, and light compute (memory/disk skipped)",
+            Tier::MidRange => "Web apps, API workers, and moderate builds (memory/disk skipped)",
+            Tier::HighEnd => "High-concurrency APIs, CI/CD builds, and compute workers (memory/disk skipped)",
+            Tier::Flagship => "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)",
+        },
         "Storage / Archival" => "Cold backups, media/object storage, archival sync, and sequential bulk workloads (avoid random-I/O databases)",
         "Compute-Heavy" => "CPU-bound builds, encoding, batch compute, and API workers (watch storage/network bottlenecks)",
         "Memory-Optimized" => "In-memory caches (Redis/Valkey), JVM services, search indexes, and memory-heavy analytics",
@@ -1093,5 +1115,32 @@ mod tests {
         let v_slow = evaluate(&slow4k);
         assert_eq!(v_slow.scorecard.disk.grade, Grade::B);
         assert_eq!(v_slow.scorecard.disk.health, HealthStatus::Watch);
+    }
+
+    #[test]
+    fn moderate_freq_drop_triggers_cpu_watch() {
+        let tel = StabilityTelemetry {
+            freq_drop_pct: 14.5,
+            ..Default::default()
+        };
+        let v = evaluate(&base_ctx(&tel));
+        assert!(!v.downgraded);
+        assert_eq!(v.scorecard.cpu.health, HealthStatus::Watch);
+        assert!(v.watches.iter().any(|w| w.contains("Freq drop 14.5%")));
+    }
+
+    #[test]
+    fn cpu_only_skip_run_classifies_as_cpu_only_not_all_round() {
+        let tel = StabilityTelemetry::default();
+        let mut ctx = base_ctx(&tel);
+        ctx.single_score = 3800.0;
+        ctx.mem_copy_gbps = None;
+        ctx.mem_dram_lat_ns = None;
+        ctx.disk_skipped = true;
+        ctx.disk_4k_iops = None;
+        let v = evaluate(&ctx);
+        assert_eq!(v.archetype, "CPU-Only");
+        assert!(!v.recommended_uses.contains("heavy databases"));
+        assert!(v.recommended_uses.contains("memory/disk skipped"));
     }
 }

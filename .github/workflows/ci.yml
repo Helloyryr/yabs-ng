@@ -3,7 +3,11 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
+
+permissions:
+  contents: read
 
 env:
   SOURCE_DATE_EPOCH: "1764950400"
@@ -25,8 +29,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu nfpm
 
-      - name: Validate POSIX bootstrapper syntax
-        run: sh -n run.sh
+      - name: Validate POSIX bootstrapper and CI summary script syntax
+        run: |
+          sh -n run.sh
+          python3 -m py_compile ops/ci_summary.py
 
       - name: Run workspace unit tests
         run: cargo test --workspace --locked
@@ -150,10 +156,16 @@ jobs:
           path: dist
 
       - name: Smoke-test native package install & execution in ${{ matrix.image }}
+        id: smoke
         shell: bash
         run: |
           set -euo pipefail
-          case "${{ matrix.pkg }}" in
+          IMAGE="${{ matrix.image }}"
+          PKG="${{ matrix.pkg }}"
+          SLUG="$(printf '%s' "$IMAGE" | tr '/:' '--' | tr -cd 'a-zA-Z0-9._-')"
+          echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
+
+          case "$PKG" in
             deb)  INSTALL_CMD='dpkg -i /dist/yabs-ng*_amd64.deb' ;;
             rpm)  INSTALL_CMD='rpm -ivh --nosignature /dist/yabs-ng*.x86_64.rpm' ;;
             apk)  INSTALL_CMD='apk add --no-network --allow-untrusted /dist/yabs-ng*_x86_64.apk' ;;
@@ -161,13 +173,153 @@ jobs:
             *)    echo "Unknown pkg type"; exit 1 ;;
           esac
 
-          docker run --rm -v "${PWD}/dist:/dist:ro" "${{ matrix.image }}" sh -eu -c "
-            ${INSTALL_CMD}
-            yabs-ng --version
-            env_json=\"\$(yabs-ng inspect-env)\"
-            case \"\$env_json\" in
-              *'\"distro\"'*) ;;
-              *) echo 'inspect-env missing distro field' >&2; exit 1 ;;
-            esac
-            yabs-ng run --skip-disk --skip-mem --cpu-secs 2 --color never
-          "
+          mkdir -p ci-out
+          chmod 777 ci-out
+
+          set +e
+          docker run --rm \
+            -v "${PWD}/dist:/dist:ro" \
+            -v "${PWD}/ci-out:/out" \
+            "$IMAGE" sh -eu -c "
+              ${INSTALL_CMD}
+              yabs-ng --version
+              env_json=\"\$(yabs-ng inspect-env)\"
+              case \"\$env_json\" in
+                *'\"distro\"'*) ;;
+                *) echo 'inspect-env missing distro field' >&2; exit 1 ;;
+              esac
+              yabs-ng run --skip-disk --skip-mem --cpu-secs 2 --color never --json-out /out/report.json > /out/terminal.txt
+              chmod 644 /out/report.json /out/terminal.txt
+              cat /out/terminal.txt
+            "
+          rc=$?
+          set -e
+
+          python3 - "$IMAGE" "$PKG" "$SLUG" "$rc" <<'PY'
+          import json, sys
+          with open("ci-out/meta.json", "w", encoding="utf-8") as f:
+              json.dump(
+                  {
+                      "image": sys.argv[1],
+                      "pkg": sys.argv[2],
+                      "slug": sys.argv[3],
+                      "exit_code": int(sys.argv[4]),
+                  },
+                  f,
+                  indent=2,
+              )
+          PY
+          exit "$rc"
+
+      - name: Upload distro smoke-test result
+        if: always() && steps.smoke.outputs.slug != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-result-${{ steps.smoke.outputs.slug }}
+          path: ci-out/
+          retention-days: 1
+
+  ci-summary:
+    needs: [test-and-repro, distro-matrix]
+    if: always() && needs.test-and-repro.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all distro-matrix results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ci-result-*
+          path: ci-results
+          merge-multiple: false
+
+      - name: Generate unified CI Summary & JSON archive
+        id: gen
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)"
+          SHA_SHORT="${GITHUB_SHA:0:7}"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            RUN_SLUG="${GITHUB_REF_NAME}"
+          else
+            RUN_SLUG="v${VERSION}-${GITHUB_REF_NAME}-${SHA_SHORT}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "run_slug=${RUN_SLUG}" >> "$GITHUB_OUTPUT"
+
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          python3 ops/ci_summary.py \
+            --input-dir ci-results \
+            --out-dir ci-report \
+            --version "${VERSION}" \
+            --ref-name "${GITHUB_REF_NAME}" \
+            --sha "${GITHUB_SHA}" \
+            --run-url "${RUN_URL}" \
+            --run-slug "${RUN_SLUG}"
+
+          cat ci-report/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload consolidated 90-day CI report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yabs-ng-ci-summary-${{ steps.gen.outputs.run_slug }}
+          path: |
+            ci-report/summary.md
+            ci-report/results.json
+          retention-days: 90
+
+      - name: Archive multi-version results to ci-history orphan branch
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          HIST_DIR="/tmp/ci-history"
+          rm -rf "$HIST_DIR"
+          REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+          if git ls-remote --exit-code --heads "$REMOTE" ci-history >/dev/null 2>&1; then
+            git clone --depth 1 --branch ci-history "$REMOTE" "$HIST_DIR"
+          else
+            mkdir -p "$HIST_DIR"
+            git -C "$HIST_DIR" init
+            git -C "$HIST_DIR" checkout --orphan ci-history
+            git -C "$HIST_DIR" remote add origin "$REMOTE"
+          fi
+
+          git -C "$HIST_DIR" config user.name "github-actions[bot]"
+          git -C "$HIST_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          python3 ops/ci_summary.py \
+            --input-dir ci-results \
+            --out-dir ci-report \
+            --version "${{ steps.gen.outputs.version }}" \
+            --ref-name "${GITHUB_REF_NAME}" \
+            --sha "${GITHUB_SHA}" \
+            --run-url "${RUN_URL}" \
+            --history-dir "$HIST_DIR" \
+            --run-slug "${{ steps.gen.outputs.run_slug }}"
+
+          git -C "$HIST_DIR" add -A
+          if git -C "$HIST_DIR" diff --cached --quiet; then
+            echo "No changes to archive."
+            exit 0
+          fi
+          git -C "$HIST_DIR" commit -m "ci(history): archive ${{ steps.gen.outputs.run_slug }} (${GITHUB_REF_NAME})"
+
+          for attempt in 1 2 3; do
+            if git -C "$HIST_DIR" push origin HEAD:ci-history; then
+              exit 0
+            fi
+            echo "Push conflict on attempt ${attempt}, rebasing ci-history..."
+            git -C "$HIST_DIR" fetch origin ci-history
+            git -C "$HIST_DIR" rebase origin/ci-history
+            sleep 2
+          done
+          echo "Failed to push ci-history after 3 attempts" >&2
+          exit 1

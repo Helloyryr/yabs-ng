@@ -1329,7 +1329,7 @@ pub fn render_terminal_with_options(
             ),
             format!(
                 "Freq drop {}",
-                color_metric(st, tel.freq_drop_pct, 8.0, 15.0, "%")
+                color_metric(st, tel.freq_drop_pct, 10.0, 15.0, "%")
             ),
         ],
         &sep,

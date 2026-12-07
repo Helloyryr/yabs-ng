@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicU64;
@@ -279,7 +279,7 @@ fn main() -> ExitCode {
             color,
             fail_on_downgrade,
         } => {
-            let profile_name = if full { "full" } else { "quick" };
+            let profile_name = format_run_profile(full, gb, cpu_secs.is_some() || disk_mb.is_some());
             let effective_net = if offline {
                 false
             } else if full {
@@ -319,7 +319,7 @@ fn main() -> ExitCode {
                     }
                 };
 
-            let show_progress = !pure_json_stdout;
+            let show_progress = !pure_json_stdout && io::stderr().is_terminal();
             let progress = |msg: &str| {
                 if show_progress {
                     eprint!("\r\x1b[2K[yabs-ng] {msg}");
@@ -341,7 +341,7 @@ fn main() -> ExitCode {
             let fp = yabs_sys::collect_system_fingerprint(&disk_workdir);
             let mut envelope =
                 yabs_sys::build_envelope(env!("CARGO_PKG_VERSION"), seed, redact_enabled, &fp);
-            envelope.run_profile = format_run_profile(full, gb, cpu_secs.is_some() || disk_mb.is_some());
+            envelope.run_profile = profile_name.clone();
             let mut preflight = yabs_sys::preflight::build_preflight_plan(&fp);
             if let Some(note) = disk_dir_note {
                 preflight.notes.push(note);
