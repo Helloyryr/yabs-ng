@@ -207,9 +207,9 @@ fn run_fio_benchmark(cfg: &DiskBenchConfig, fio_cmd: &str) -> Option<DiskBenchRe
     let psi_io_pct = compute_psi_io_pct(psi_start, read_psi_io_some_total_us(), wall_us);
 
     let qd_desc = if async_qd {
-        format!("QD={per_job_qd} x 2 jobs (total {total_qd}, {ioengine})")
+        format!("QD={per_job_qd}x2 ({total_qd}, {ioengine})")
     } else {
-        format!("QD=1 x 2 jobs ({ioengine} fallback)")
+        format!("QD=1x2 ({ioengine} fallback)")
     };
 
     Some(DiskBenchResult {
@@ -423,14 +423,14 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
         let qd = cfg.iodepth.clamp(4, 64);
         (
             "native-io_uring (incompressible-chacha8)".to_string(),
-            format!("QD={qd} async (native io_uring)"),
+            format!("QD={qd} (native io_uring)"),
             qd,
             yabs_core::bench_model::DiskEngineTier::NativeUring,
         )
     } else {
         (
             "native-direct-mt (incompressible-chacha8)".to_string(),
-            format!("QD={mt_threads} sync-mt ({mt_threads} threads)"),
+            format!("QD={mt_threads} (sync-mt {mt_threads}T)"),
             mt_threads,
             yabs_core::bench_model::DiskEngineTier::NativeMt,
         )

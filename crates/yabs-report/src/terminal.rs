@@ -1294,6 +1294,23 @@ pub fn render_terminal_with_options(
         ],
         &sep,
     );
+    let is_low_core = matches!(
+        env.isolation_mode,
+        IsolationMode::SharedCoreBestEffort { .. } | IsolationMode::LogicalSeparated { .. }
+    ) || sys.cpu.available_cpus.len() <= 2;
+    let cpu_psi_styled = match tel.psi_cpu_some_pct {
+        Some(v) => {
+            let raw = format!("{v:.1}%");
+            if v > 15.0 && report.verdict.scorecard.cpu.health == HealthStatus::Warn {
+                st.bold_red(&raw)
+            } else if (!is_low_core && v > 10.0) || (is_low_core && v > 45.0) {
+                st.yellow(&raw)
+            } else {
+                st.green(&raw)
+            }
+        }
+        None => st.dim("N/A"),
+    };
     write_kv_segments(
         &mut out,
         width,
@@ -1305,10 +1322,7 @@ pub fn render_terminal_with_options(
                 "cgroup {}",
                 color_metric(st, tel.cgroup_throttled_pct, 2.0, 5.0, "%")
             ),
-            format!(
-                "CPU PSI {}",
-                color_opt_metric(st, tel.psi_cpu_some_pct, 5.0, 10.0, "%")
-            ),
+            format!("CPU PSI {cpu_psi_styled}"),
             format!(
                 "Mem PSI {}",
                 color_opt_metric(st, tel.psi_mem_some_pct, 2.0, 5.0, "%")
@@ -1349,13 +1363,17 @@ pub fn render_terminal_with_options(
                         st.cyan(&format!("{:.2} GB/s", mem.seq_write_gbps))
                     ),
                     format!(
-                        "Copy {} {}{}",
+                        "Copy {} {}",
                         st.bold_cyan(&format!("{:.2} GB/s", mem.seq_copy_gbps)),
-                        st.dim(&format!("({}T, {} MiB)", mem.threads_used, mem.buffer_mb)),
                         if mem.l3_bypassed == Some(false) {
-                            format!(" {}", st.yellow("[L3-bounded]"))
+                            format!(
+                                "{}{}{}",
+                                st.dim(&format!("({}T, {}M·", mem.threads_used, mem.buffer_mb)),
+                                st.yellow("L3-fit"),
+                                st.dim(")")
+                            )
                         } else {
-                            String::new()
+                            st.dim(&format!("({}T, {} MiB)", mem.threads_used, mem.buffer_mb))
                         }
                     ),
                 ],
@@ -1413,12 +1431,22 @@ pub fn render_terminal_with_options(
             .iter()
             .map(|b| b.latency_p99_ms)
             .fold(0.0f64, f64::max);
+        let disk_4k_p99 = report
+            .disk
+            .blocks
+            .iter()
+            .find(|b| b.block_size == "4K")
+            .map(|b| b.latency_p99_ms)
+            .unwrap_or(0.0);
         let psi_io_styled = match report.disk.psi_io_some_pct {
             Some(v) => {
                 let raw = format!("{v:.1}%");
                 if max_disk_p99 > 500.0 || (v > 20.0 && max_disk_p99 > 100.0) {
                     st.bold_red(&raw)
-                } else if max_disk_p99 > 150.0 || (v > 10.0 && max_disk_p99 > 50.0) {
+                } else if max_disk_p99 > 150.0
+                    || disk_4k_p99 > 25.0
+                    || (v > 15.0 && max_disk_p99 > 80.0)
+                {
                     st.yellow(&raw)
                 } else {
                     st.green(&raw)

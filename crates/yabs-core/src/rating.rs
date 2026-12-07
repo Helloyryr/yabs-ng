@@ -184,7 +184,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
     let (low_max, mid_max, high_max) = match ctx.scale {
         ScoreScale::Geekbench5 => (750.0, 1350.0, 2000.0),
         ScoreScale::Geekbench6 | ScoreScale::Geekbench7 => (950.0, 1650.0, 2500.0),
-        ScoreScale::NativeIndex => (900.0, 1650.0, 2600.0),
+        ScoreScale::NativeIndex => (700.0, 1650.0, 2500.0),
     };
     let (tier, tier_name, short_label) = if ctx.single_score < low_max {
         (Tier::LowEnd, "Low-End / Legacy", "Low-End")
@@ -458,7 +458,10 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
                 fmt_opt_pct(ctx.disk_psi_io_pct),
                 max_p99
             ));
-        } else if max_p99 > 150.0 || (disk_psi > 10.0 && max_p99 > 50.0) {
+        } else if max_p99 > 150.0
+            || ctx.disk_4k_p99_ms.unwrap_or(0.0) > 25.0
+            || (disk_psi > 15.0 && max_p99 > 80.0)
+        {
             disk_watch = true;
             watches.push(format!(
                 "Elevated storage tail latency or I/O pressure (PSI I/O {}, max P99 {:.1} ms)",
@@ -622,7 +625,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
 
     // 5. Machine Archetype Classification
     let downgraded = !flags.is_empty();
-    let archetype = classify_archetype(ctx, &scorecard, downgraded);
+    let archetype = classify_archetype(ctx, tier, &scorecard, downgraded);
 
     // 6. Final Title & Tailored Advice
     let final_title = if downgraded {
@@ -705,7 +708,7 @@ fn rank_to_grade(r: u8) -> Grade {
     }
 }
 
-fn classify_archetype(ctx: &RatingContext<'_>, sc: &Scorecard, downgraded: bool) -> String {
+fn classify_archetype(ctx: &RatingContext<'_>, tier: Tier, sc: &Scorecard, downgraded: bool) -> String {
     let cpu_r = sc.cpu.grade.rank();
     let mem_r = sc.memory.grade.rank();
     let disk_r = sc.disk.grade.rank();
@@ -736,11 +739,12 @@ fn classify_archetype(ctx: &RatingContext<'_>, sc: &Scorecard, downgraded: bool)
     {
         return "All-Round".to_string();
     }
-    if downgraded && cpu_r <= 2 {
-        return "Budget / Contended".to_string();
-    }
-    if cpu_r <= 2 {
-        return "Entry / Budget".to_string();
+    if tier == Tier::LowEnd {
+        return if downgraded {
+            "Budget / Contended".to_string()
+        } else {
+            "Entry / Budget".to_string()
+        };
     }
     "Balanced".to_string()
 }
@@ -1042,5 +1046,52 @@ mod tests {
         assert_eq!(v.scorecard.disk.grade, Grade::S);
         assert!(!v.downgraded);
         assert!(v.final_title.contains("Flagship (All-Round)"));
+    }
+
+    #[test]
+    fn mid_range_c_grade_is_balanced_never_entry_budget() {
+        let tel = StabilityTelemetry::default();
+        let mut ctx = base_ctx(&tel);
+        ctx.scale = ScoreScale::NativeIndex;
+        ctx.single_score = 997.0;
+        ctx.mem_threads = 2;
+        ctx.mem_copy_gbps = Some(14.28);
+        ctx.mem_dram_lat_ns = Some(98.8);
+        let v = evaluate(&ctx);
+        assert_eq!(v.tier, Tier::MidRange);
+        assert_eq!(v.scorecard.cpu.grade, Grade::C);
+        assert_eq!(v.archetype, "Balanced");
+
+        ctx.single_score = 756.0;
+        let v2 = evaluate(&ctx);
+        assert_eq!(v2.tier, Tier::MidRange);
+        assert_eq!(v2.scorecard.cpu.grade, Grade::C);
+        assert_eq!(v2.archetype, "Balanced");
+    }
+
+    #[test]
+    fn high_qd_nvme_with_fast_4k_and_69ms_1m_p99_stays_pass_while_slow_4k_watches() {
+        let tel = StabilityTelemetry::default();
+        let mut nvme = base_ctx(&tel);
+        nvme.disk_effective_iodepth = 64;
+        nvme.disk_4k_iops = Some(66_900.0);
+        nvme.disk_4k_p99_ms = Some(2.22);
+        nvme.disk_1m_bw_mbps = Some(1_270.0);
+        nvme.disk_psi_io_pct = Some(45.5);
+        nvme.disk_max_p99_ms = Some(69.12);
+        let v_nvme = evaluate(&nvme);
+        assert_eq!(v_nvme.scorecard.disk.grade, Grade::A);
+        assert_eq!(v_nvme.scorecard.disk.health, HealthStatus::Pass);
+
+        let mut slow4k = base_ctx(&tel);
+        slow4k.disk_effective_iodepth = 16;
+        slow4k.disk_4k_iops = Some(9_800.0);
+        slow4k.disk_4k_p99_ms = Some(52.17);
+        slow4k.disk_1m_bw_mbps = Some(1_050.0);
+        slow4k.disk_psi_io_pct = Some(26.5);
+        slow4k.disk_max_p99_ms = Some(52.17);
+        let v_slow = evaluate(&slow4k);
+        assert_eq!(v_slow.scorecard.disk.grade, Grade::B);
+        assert_eq!(v_slow.scorecard.disk.health, HealthStatus::Watch);
     }
 }
