@@ -547,16 +547,8 @@ fn main() -> ExitCode {
                 .map(|b| b.latency_p99_ms)
                 .reduce(f64::max);
             let net_max_retransmits = net_res.nodes.iter().filter_map(|n| n.retransmits).max();
-            let net_failed_nodes = net_res
-                .nodes
-                .iter()
-                .filter(|n| !n.reachable || (n.send_mbps.is_none() && n.recv_mbps.is_none()))
-                .count();
-            let net_partial_nodes = net_res
-                .nodes
-                .iter()
-                .filter(|n| n.reachable && (n.send_mbps.is_some() ^ n.recv_mbps.is_some()))
-                .count();
+            let (net_failed_nodes, net_partial_nodes) =
+                count_net_node_issues(&net_res.nodes, net_res.iperf3_used);
             let net_peak_mbps = net_res
                 .nodes
                 .iter()
@@ -946,6 +938,27 @@ fn format_run_profile(full: bool, gb: Option<u8>, custom_overrides: bool) -> Str
     }
 }
 
+fn count_net_node_issues(
+    nodes: &[yabs_core::bench_model::NetworkNodeProbe],
+    iperf3_used: bool,
+) -> (usize, usize) {
+    let failed = nodes
+        .iter()
+        .filter(|n| {
+            !n.reachable || (iperf3_used && n.send_mbps.is_none() && n.recv_mbps.is_none())
+        })
+        .count();
+    let partial = if iperf3_used {
+        nodes
+            .iter()
+            .filter(|n| n.reachable && (n.send_mbps.is_some() ^ n.recv_mbps.is_some()))
+            .count()
+    } else {
+        0
+    };
+    (failed, partial)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -968,5 +981,38 @@ mod tests {
         assert_eq!(format_run_profile(false, Some(6), false), "Quick·GB6");
         assert_eq!(format_run_profile(true, Some(7), false), "Full·GB7");
         assert_eq!(format_run_profile(false, None, true), "Custom");
+    }
+
+    #[test]
+    fn counts_net_node_issues_correctly_for_rtt_only_and_iperf3() {
+        let mk = |reachable: bool, send: Option<f64>, recv: Option<f64>| {
+            yabs_core::bench_model::NetworkNodeProbe {
+                region: "EU-West".to_string(),
+                provider: "Test".to_string(),
+                host: "example.com".to_string(),
+                port: 5201,
+                reachable,
+                rtt_ms: if reachable { Some(10.0) } else { None },
+                send_mbps: send,
+                recv_mbps: recv,
+                retransmits: None,
+                send_retransmits: None,
+                recv_retransmits: None,
+                failover_used: false,
+                status: "ok".to_string(),
+            }
+        };
+
+        // RTT-only 模式：可达节点吞吐为 None 不应计为失败
+        let rtt_nodes = vec![mk(true, None, None), mk(true, None, None), mk(false, None, None)];
+        assert_eq!(count_net_node_issues(&rtt_nodes, false), (1, 0));
+
+        // iperf3 模式：双空（busy）计为 failed，单向（partial）计为 partial
+        let iperf_nodes = vec![
+            mk(true, None, Some(826.0)),
+            mk(true, None, None),
+            mk(true, Some(303.0), Some(7.0)),
+        ];
+        assert_eq!(count_net_node_issues(&iperf_nodes, true), (1, 1));
     }
 }
