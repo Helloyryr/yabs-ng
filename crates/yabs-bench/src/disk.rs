@@ -540,7 +540,7 @@ fn run_mt_mixed_random_rw(
                 bar.wait();
                 let deadline = Instant::now() + duration;
 
-                while Instant::now() < deadline {
+                while Instant::now() < deadline && !crate::cmd::is_aborted() {
                     let r = rng.next_u64();
                     let blk_idx = r % num_blocks;
                     let offset = blk_idx * bs as u64;

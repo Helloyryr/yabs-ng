@@ -2,15 +2,86 @@ use flate2::read::GzDecoder;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tar::{Archive, EntryType};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+static ABORT_SIGNAL: AtomicI32 = AtomicI32::new(0);
+static ACTIVE_CHILD_PGID: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn handle_termination_signal(sig: libc::c_int) {
+    let prev = ABORT_SIGNAL.swap(sig, Ordering::SeqCst);
+    let pgid = ACTIVE_CHILD_PGID.load(Ordering::SeqCst);
+    if pgid > 0 {
+        // SAFETY: kill(-pgid, SIGKILL) is async-signal-safe per POSIX
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+    }
+    if prev != 0 {
+        // 二次 Ctrl+C / SIGTERM 直接强制退出
+        unsafe {
+            libc::_exit(128 + sig);
+        }
+    }
+}
+
+/// 安装零依赖 SIGINT/SIGTERM 处理器：首次中断触发优雅栈展开（执行所有 RAII Drop 清理临时文件），二次强制退出
+pub fn install_signal_handlers() {
+    // SAFETY: sigaction with async-signal-safe handler and zeroed sa_mask
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = handle_termination_signal as *const () as usize;
+        libc::sigemptyset(&mut sa.sa_mask);
+        sa.sa_flags = 0;
+        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+    }
+}
+
+pub fn abort_signal() -> Option<i32> {
+    let sig = ABORT_SIGNAL.load(Ordering::SeqCst);
+    if sig != 0 { Some(sig) } else { None }
+}
+
+pub fn is_aborted() -> bool {
+    ABORT_SIGNAL.load(Ordering::Relaxed) != 0
+}
+
+/// 可中断休眠：每 50ms 轮询中断标志，收到 SIGINT/SIGTERM 立刻返回 false 以便上层执行 Drop 清理
+pub fn interruptible_sleep(duration: Duration) -> bool {
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        if is_aborted() {
+            return false;
+        }
+        let rem = deadline.saturating_duration_since(Instant::now());
+        thread::sleep(rem.min(Duration::from_millis(50)));
+    }
+    !is_aborted()
+}
+
+fn kill_process_group(pgid: i32) {
+    if pgid > 0 {
+        // SAFETY: negative pid targets the isolated child process group created via process_group(0)
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+    }
+}
+
+struct ActivePgidGuard;
+impl Drop for ActivePgidGuard {
+    fn drop(&mut self) {
+        ACTIVE_CHILD_PGID.store(0, Ordering::SeqCst);
+    }
+}
 
 pub struct CmdOutput {
     pub success: bool,
@@ -171,11 +242,25 @@ pub fn run_with_timeout_streaming<F>(
 where
     F: FnMut(&str, u64),
 {
+    if is_aborted() {
+        return Ok(CmdOutput {
+            success: false,
+            timed_out: false,
+            stdout: String::new(),
+            stderr: "interrupted by signal".to_string(),
+            last_line: String::new(),
+        });
+    }
+
     let mut child = Command::new(program)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0)
         .spawn()?;
+    let child_pgid = child.id() as i32;
+    ACTIVE_CHILD_PGID.store(child_pgid, Ordering::SeqCst);
+    let _pgid_guard = ActivePgidGuard;
 
     let out_pipe = child.stdout.take();
     let mut err_pipe = child.stderr.take();
@@ -228,8 +313,15 @@ where
             last_tick_sec = elapsed_s;
             last_reported = current_line;
         }
+        if is_aborted() {
+            kill_process_group(child_pgid);
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
         if start.elapsed() >= timeout {
             timed_out = true;
+            kill_process_group(child_pgid);
             let _ = child.kill();
             let _ = child.wait();
             break None;
@@ -429,5 +521,28 @@ mod tests {
             strip_first_component_safe(Path::new("top/sub/bin")),
             Some(PathBuf::from("sub/bin"))
         );
+    }
+
+    #[test]
+    fn timeout_kills_entire_child_process_group_without_orphans() {
+        let marker = format!(
+            "/tmp/yabs-pgid-test-{}.pid",
+            std::process::id()
+        );
+        let _ = fs::remove_file(&marker);
+        let script = format!("sleep 30 & echo $! > {marker}; wait");
+        let out = run_with_timeout("sh", &["-c", &script], Duration::from_millis(350))
+            .expect("spawn sh");
+        assert!(out.timed_out, "expected child shell to time out");
+
+        if let Ok(pid_str) = fs::read_to_string(&marker) {
+            if let Ok(gpid) = pid_str.trim().parse::<i32>() {
+                // 给内核极短时间完成 SIGKILL 回收，随后验证孙进程已彻底消失
+                thread::sleep(Duration::from_millis(80));
+                let alive = unsafe { libc::kill(gpid, 0) } == 0;
+                assert!(!alive, "grandchild process {gpid} leaked after PGID kill");
+            }
+        }
+        let _ = fs::remove_file(&marker);
     }
 }

@@ -159,7 +159,7 @@ fn run_multicore_window(
                 // 所有工作线程就绪后统一热身 400ms，消除冷启动调度抖动导致的 Burst 倒挂
                 ready_c.wait();
                 let warmup_end = Instant::now() + Duration::from_millis(400);
-                while Instant::now() < warmup_end {
+                while Instant::now() < warmup_end && !crate::cmd::is_aborted() {
                     pad.run_one_op(&mut state);
                 }
                 start_c.wait();
@@ -195,7 +195,7 @@ fn run_multicore_window(
         Arc::clone(&ops_counter),
     );
 
-    thread::sleep(Duration::from_secs(multi_secs));
+    let _ = crate::cmd::interruptible_sleep(Duration::from_secs(multi_secs));
     let tel_report = sampler.stop_and_collect();
     let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
     let total_multi_ops = ops_counter.load(Ordering::Relaxed).saturating_sub(ops_start);
@@ -317,11 +317,11 @@ fn run_single_core_window(
             let total_deadline = Instant::now() + duration;
             let slice_len = Duration::from_millis(500);
             let mut slice_rates: Vec<f64> = Vec::new();
-            while Instant::now() < total_deadline {
+            while Instant::now() < total_deadline && !crate::cmd::is_aborted() {
                 let slice_start = Instant::now();
                 let slice_deadline = (slice_start + slice_len).min(total_deadline);
                 let mut ops = 0u64;
-                while Instant::now() < slice_deadline {
+                while Instant::now() < slice_deadline && !crate::cmd::is_aborted() {
                     for _ in 0..8 {
                         pad.run_one_op(&mut state);
                     }

@@ -97,6 +97,8 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         }
     };
 
+    yabs_bench::cmd::install_signal_handlers();
+
     let show_progress = !pure_json_stdout && io::stderr().is_terminal();
     let progress = |msg: &str| {
         if show_progress {
@@ -236,6 +238,15 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         })
         .collect();
 
+    if let Some(sig) = yabs_bench::cmd::abort_signal() {
+        if show_progress {
+            eprint!("\r\x1b[2K");
+            let _ = io::stderr().flush();
+        }
+        eprintln!("[yabs-ng] Interrupted by signal {sig}; temporary files cleaned up.");
+        return ExitCode::from((128 + sig) as u8);
+    }
+
     // Phase 3: Memory Bandwidth & Cache Latency
     let mem_t0 = Instant::now();
     let mem_res = if skip_mem {
@@ -252,6 +263,15 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         }))
     };
     let memory_ms = mem_t0.elapsed().as_millis() as u64;
+
+    if let Some(sig) = yabs_bench::cmd::abort_signal() {
+        if show_progress {
+            eprint!("\r\x1b[2K");
+            let _ = io::stderr().flush();
+        }
+        eprintln!("[yabs-ng] Interrupted by signal {sig}; temporary files cleaned up.");
+        return ExitCode::from((128 + sig) as u8);
+    }
 
     // Phase 4: Disk I/O
     let disk_t0 = Instant::now();
@@ -289,6 +309,15 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     };
     let disk_ms = disk_t0.elapsed().as_millis() as u64;
 
+    if let Some(sig) = yabs_bench::cmd::abort_signal() {
+        if show_progress {
+            eprint!("\r\x1b[2K");
+            let _ = io::stderr().flush();
+        }
+        eprintln!("[yabs-ng] Interrupted by signal {sig}; temporary files cleaned up.");
+        return ExitCode::from((128 + sig) as u8);
+    }
+
     // Phase 5: Network
     let net_t0 = Instant::now();
     let ip_family = if ipv6 {
@@ -323,6 +352,15 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         iperf3_bin: resolved_tools.iperf3_bin.clone(),
     });
     let network_ms = net_t0.elapsed().as_millis() as u64;
+
+    if let Some(sig) = yabs_bench::cmd::abort_signal() {
+        if show_progress {
+            eprint!("\r\x1b[2K");
+            let _ = io::stderr().flush();
+        }
+        eprintln!("[yabs-ng] Interrupted by signal {sig}; temporary files cleaned up.");
+        return ExitCode::from((128 + sig) as u8);
+    }
 
     // Rating Evaluation
     tel_report.summary.psi_io_some_pct =
