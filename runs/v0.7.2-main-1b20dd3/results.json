@@ -1,0 +1,4423 @@
+{
+  "version": "0.7.2",
+  "ref_name": "main",
+  "sha": "1b20dd3fe1e914c6f1aabcae187e5f2447b5636a",
+  "timestamp_utc": "2026-12-07 03:04 UTC",
+  "run_url": "https://github.com/Helloyryr/yabs-ng/actions/runs/47739317863",
+  "summary_rows": [
+    {
+      "image": "ubuntu:22.04",
+      "pkg": "deb",
+      "passed": true,
+      "distro": "Ubuntu 22.04.5 LTS",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "sc": 2519.5,
+      "mc": 6761.5,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.2486,
+      "freq_drop": 0.0,
+      "verdict": "CPU [S · Pass] · Flagship (CPU-Only)",
+      "elapsed_ms": 4712
+    },
+    {
+      "image": "ubuntu:24.04",
+      "pkg": "deb",
+      "passed": true,
+      "distro": "Ubuntu 24.04.5 LTS",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "AMD EPYC 9V74 80-Core Processor",
+      "sc": 3773.1,
+      "mc": 9051.3,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.61105,
+      "freq_drop": 0.0,
+      "verdict": "CPU [S · Pass] · Flagship (CPU-Only)",
+      "elapsed_ms": 4710
+    },
+    {
+      "image": "ubuntu:26.04",
+      "pkg": "deb",
+      "passed": true,
+      "distro": "Ubuntu 26.04.1 LTS",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "AMD EPYC 9V74 80-Core Processor",
+      "sc": 3948.7,
+      "mc": 9330.5,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.1751,
+      "freq_drop": 0.0,
+      "verdict": "CPU [S · Pass] · Flagship (CPU-Only)",
+      "elapsed_ms": 4710
+    },
+    {
+      "image": "debian:11",
+      "pkg": "deb",
+      "passed": true,
+      "distro": "Debian GNU/Linux 11 (bullseye)",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+      "sc": 3664.5,
+      "mc": 9095.8,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.0522,
+      "freq_drop": 18.50177591217307,
+      "verdict": "CPU [S · Warn] · Flagship (CPU-Only)",
+      "elapsed_ms": 4712
+    },
+    {
+      "image": "debian:12",
+      "pkg": "deb",
+      "passed": true,
+      "distro": "Debian GNU/Linux 12 (bookworm)",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "AMD EPYC 9V74 80-Core Processor",
+      "sc": 3798.4,
+      "mc": 9268.1,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.14995,
+      "freq_drop": 0.0,
+      "verdict": "CPU [S · Pass] · Flagship (CPU-Only)",
+      "elapsed_ms": 4710
+    },
+    {
+      "image": "debian:13",
+      "pkg": "deb",
+      "passed": true,
+      "distro": "Debian GNU/Linux 13 (trixie)",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "sc": 2568.9,
+      "mc": 6794.3,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.051699999999999996,
+      "freq_drop": 0.0,
+      "verdict": "CPU [S · Pass] · Flagship (CPU-Only)",
+      "elapsed_ms": 4712
+    },
+    {
+      "image": "rockylinux/rockylinux:8",
+      "pkg": "rpm",
+      "passed": true,
+      "distro": "Rocky Linux 8.10 (Green Obsidian)",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "sc": 2449.5,
+      "mc": 6631.2,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.3571,
+      "freq_drop": 0.0,
+      "verdict": "CPU [A · Pass] · High-End (CPU-Only)",
+      "elapsed_ms": 4712
+    },
+    {
+      "image": "rockylinux/rockylinux:9",
+      "pkg": "rpm",
+      "passed": true,
+      "distro": "Rocky Linux 9.9 (Blue Onyx)",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "AMD EPYC 9V74 80-Core Processor",
+      "sc": 3733.6,
+      "mc": 9278.6,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.33065,
+      "freq_drop": 0.0,
+      "verdict": "CPU [S · Pass] · Flagship (CPU-Only)",
+      "elapsed_ms": 4710
+    },
+    {
+      "image": "rockylinux/rockylinux:10",
+      "pkg": "rpm",
+      "passed": true,
+      "distro": "Rocky Linux 10.3 (Red Quartz)",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "AMD EPYC 9V45 96-Core Processor",
+      "sc": 4350.3,
+      "mc": 10382.8,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.2724,
+      "freq_drop": 0.0,
+      "verdict": "CPU [S · Pass] · Flagship (CPU-Only)",
+      "elapsed_ms": 4709
+    },
+    {
+      "image": "almalinux:8",
+      "pkg": "rpm",
+      "passed": true,
+      "distro": "AlmaLinux 8.10 (Cerulean Leopard)",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "AMD EPYC 9V45 96-Core Processor",
+      "sc": 4978.8,
+      "mc": 11648.7,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.36150000000000004,
+      "freq_drop": 0.0,
+      "verdict": "CPU [S · Pass] · Flagship (CPU-Only)",
+      "elapsed_ms": 4708
+    },
+    {
+      "image": "almalinux:9",
+      "pkg": "rpm",
+      "passed": true,
+      "distro": "AlmaLinux 9.9 (Chartreuse Bobcat)",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "sc": 2496.8,
+      "mc": 6747.9,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.13555,
+      "freq_drop": 0.0,
+      "verdict": "CPU [A · Pass] · High-End (CPU-Only)",
+      "elapsed_ms": 4712
+    },
+    {
+      "image": "almalinux:10",
+      "pkg": "rpm",
+      "passed": true,
+      "distro": "AlmaLinux 10.3 (Mauve Lion)",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "sc": 2564.9,
+      "mc": 7081.1,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.0332,
+      "freq_drop": 0.0,
+      "verdict": "CPU [S · Pass] · Flagship (CPU-Only)",
+      "elapsed_ms": 4712
+    },
+    {
+      "image": "quay.io/centos/centos:stream9",
+      "pkg": "rpm",
+      "passed": true,
+      "distro": "CentOS Stream 9",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "AMD EPYC 9V74 80-Core Processor",
+      "sc": 4010.2,
+      "mc": 9291.4,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 24.0782,
+      "freq_drop": 0.0,
+      "verdict": "CPU [S · Watch] · Flagship (CPU-Only)",
+      "elapsed_ms": 4714
+    },
+    {
+      "image": "oraclelinux:9",
+      "pkg": "rpm",
+      "passed": true,
+      "distro": "Oracle Linux Server 9.9",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "sc": 2560.3,
+      "mc": 6855.4,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.22525,
+      "freq_drop": 0.0,
+      "verdict": "CPU [S · Pass] · Flagship (CPU-Only)",
+      "elapsed_ms": 4713
+    },
+    {
+      "image": "amazonlinux:2023",
+      "pkg": "rpm",
+      "passed": true,
+      "distro": "Amazon Linux 2023.12.20261127",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+      "sc": 3954.5,
+      "mc": 6987.1,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.0387,
+      "freq_drop": 0.0354735721887194,
+      "verdict": "CPU [S · Pass] · Flagship (CPU-Only)",
+      "elapsed_ms": 4712
+    },
+    {
+      "image": "fedora:latest",
+      "pkg": "rpm",
+      "passed": true,
+      "distro": "Fedora Linux 45 (Container Image)",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "sc": 2568.5,
+      "mc": 6824.2,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.543,
+      "freq_drop": 0.0,
+      "verdict": "CPU [S · Pass] · Flagship (CPU-Only)",
+      "elapsed_ms": 4712
+    },
+    {
+      "image": "opensuse/leap:latest",
+      "pkg": "rpm",
+      "passed": true,
+      "distro": "openSUSE Leap 16.1",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "sc": 2556.1,
+      "mc": 6816.8,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.59195,
+      "freq_drop": 0.0,
+      "verdict": "CPU [S · Pass] · Flagship (CPU-Only)",
+      "elapsed_ms": 4712
+    },
+    {
+      "image": "alpine:latest",
+      "pkg": "apk",
+      "passed": true,
+      "distro": "Alpine Linux v3.25",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "sc": 2532.0,
+      "mc": 6775.3,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.07535,
+      "freq_drop": 0.0,
+      "verdict": "CPU [S · Pass] · Flagship (CPU-Only)",
+      "elapsed_ms": 4714
+    },
+    {
+      "image": "archlinux:latest",
+      "pkg": "arch",
+      "passed": true,
+      "distro": "Arch Linux",
+      "kernel": "7.0.0-1020-azure",
+      "cpu": "AMD EPYC 7763 64-Core Processor",
+      "sc": 2513.5,
+      "mc": 6637.3,
+      "threads": 3,
+      "steal": 0.0,
+      "cpu_psi": 0.07585,
+      "freq_drop": 0.0,
+      "verdict": "CPU [S · Pass] · Flagship (CPU-Only)",
+      "elapsed_ms": 4712
+    }
+  ],
+  "reports": [
+    {
+      "image": "ubuntu:22.04",
+      "pkg": "deb",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:03Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.0333,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "unknown",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:1d8fbf34de67",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "Ubuntu 22.04.5 LTS",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 645,
+          "cpu": {
+            "model_name": "AMD EPYC 7763 64-Core Processor",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": null,
+            "scaling_governor": "unknown",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": false,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "2 mitigated, 3 vuln [spec_rstack_overflow, spec_store_bypass, tsa]",
+            "mitigations_hash": "sha256:1d8fbf34de67"
+          },
+          "memory": {
+            "total_bytes": 16759431168,
+            "available_bytes": 15768510464,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 4595712,
+            "effective_available_bytes": 15768510464
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 93032914944,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 60468.7,
+          "multi_core_ops_per_sec": 162276.9,
+          "single_core_score": 2519.5,
+          "multi_core_score": 6761.5,
+          "burst_score": 0.0,
+          "sustained_p50_score": 6761.3,
+          "sustained_p95_floor_score": 6761.3,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.2486,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 0.0009500000000000001,
+          "freq_drop_pct": 0.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 6761.3,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 6763.3,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "Flagship",
+          "tier_name": "Flagship / Extreme",
+          "short_label": "Flagship",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "S",
+              "health": "Pass",
+              "detail": "SC 2520"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "Flagship (CPU-Only) · [PASS] Stable Performance",
+          "warnings": [],
+          "watches": [],
+          "recommended_uses": "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4709,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4712
+        }
+      }
+    },
+    {
+      "image": "ubuntu:24.04",
+      "pkg": "deb",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:06Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.0374,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "unknown",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:1d8fbf34de67",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "Ubuntu 24.04.5 LTS",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 28,
+          "cpu": {
+            "model_name": "AMD EPYC 9V74 80-Core Processor",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": null,
+            "scaling_governor": "unknown",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": true,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "2 mitigated, 3 vuln [spec_rstack_overflow, spec_store_bypass, tsa]",
+            "mitigations_hash": "sha256:1d8fbf34de67"
+          },
+          "memory": {
+            "total_bytes": 16759431168,
+            "available_bytes": 15810486272,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 4669440,
+            "effective_available_bytes": 15810486272
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 93033680896,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 90553.8,
+          "multi_core_ops_per_sec": 217232.0,
+          "single_core_score": 3773.1,
+          "multi_core_score": 9051.3,
+          "burst_score": 0.0,
+          "sustained_p50_score": 9007.7,
+          "sustained_p95_floor_score": 9007.7,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.61105,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 1.0078,
+          "freq_drop_pct": 0.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 9097.7,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 9007.7,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "Flagship",
+          "tier_name": "Flagship / Extreme",
+          "short_label": "Flagship",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "S",
+              "health": "Pass",
+              "detail": "SC 3773"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "Flagship (CPU-Only) · [PASS] Stable Performance",
+          "warnings": [],
+          "watches": [],
+          "recommended_uses": "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4708,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4710
+        }
+      }
+    },
+    {
+      "image": "ubuntu:26.04",
+      "pkg": "deb",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:07Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.0476,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "unknown",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:1d8fbf34de67",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "Ubuntu 26.04.1 LTS",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 31,
+          "cpu": {
+            "model_name": "AMD EPYC 9V74 80-Core Processor",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": null,
+            "scaling_governor": "unknown",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": true,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "2 mitigated, 3 vuln [spec_rstack_overflow, spec_store_bypass, tsa]",
+            "mitigations_hash": "sha256:1d8fbf34de67"
+          },
+          "memory": {
+            "total_bytes": 16759435264,
+            "available_bytes": 15791792128,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 4321280,
+            "effective_available_bytes": 15791792128
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 92990365696,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 94769.5,
+          "multi_core_ops_per_sec": 223932.4,
+          "single_core_score": 3948.7,
+          "multi_core_score": 9330.5,
+          "burst_score": 0.0,
+          "sustained_p50_score": 9326.3,
+          "sustained_p95_floor_score": 9326.3,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.1751,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 0.35945,
+          "freq_drop_pct": 0.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 9326.3,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 9336.7,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "Flagship",
+          "tier_name": "Flagship / Extreme",
+          "short_label": "Flagship",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "S",
+              "health": "Pass",
+              "detail": "SC 3949"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "Flagship (CPU-Only) · [PASS] Stable Performance",
+          "warnings": [],
+          "watches": [],
+          "recommended_uses": "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4708,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4710
+        }
+      }
+    },
+    {
+      "image": "debian:11",
+      "pkg": "deb",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:04Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.0434,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "schedutil",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:18bb332c86ee",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "Debian GNU/Linux 11 (bullseye)",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 490,
+          "cpu": {
+            "model_name": "INTEL(R) XEON(R) PLATINUM 8573C",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": 2300,
+            "scaling_governor": "schedutil",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": true,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "3 mitigated, 3 vuln [retbleed, spec_store_bypass, tsx_async_abort]",
+            "mitigations_hash": "sha256:18bb332c86ee"
+          },
+          "memory": {
+            "total_bytes": 16758394880,
+            "available_bytes": 15798984704,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 4165632,
+            "effective_available_bytes": 15798984704
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 92953366528,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 87947.8,
+          "multi_core_ops_per_sec": 218300.3,
+          "single_core_score": 3664.5,
+          "multi_core_score": 9095.8,
+          "burst_score": 0.0,
+          "sustained_p50_score": 9092.7,
+          "sustained_p95_floor_score": 9092.7,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.0522,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 0.0,
+          "freq_drop_pct": 18.50177591217307,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 9092.7,
+            "avg_freq_mhz": 2524,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 9100.3,
+            "avg_freq_mhz": 3097,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "Flagship",
+          "tier_name": "Flagship / Extreme",
+          "short_label": "Flagship",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "S",
+              "health": "Warn",
+              "detail": "SC 3664"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": true,
+          "final_title": "Flagship (CPU-Only) · [WARN] Contention (Stability Downgraded)",
+          "warnings": [
+            "Compute throttling or contention detected (cgroup 0.0%, CPU PSI 0.1%, freq drop 18.5%, decay 0.0%)"
+          ],
+          "watches": [],
+          "recommended_uses": "Fault-tolerant / non-critical batch or background tasks only; avoid latency-sensitive databases or low-latency services due to active host/storage contention"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4709,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4712
+        }
+      }
+    },
+    {
+      "image": "debian:12",
+      "pkg": "deb",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:08Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.0605,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "unknown",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:1d8fbf34de67",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "Debian GNU/Linux 12 (bookworm)",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 23,
+          "cpu": {
+            "model_name": "AMD EPYC 9V74 80-Core Processor",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": null,
+            "scaling_governor": "unknown",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": true,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "2 mitigated, 3 vuln [spec_rstack_overflow, spec_store_bypass, tsa]",
+            "mitigations_hash": "sha256:1d8fbf34de67"
+          },
+          "memory": {
+            "total_bytes": 16759431168,
+            "available_bytes": 15794499584,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 4030464,
+            "effective_available_bytes": 15794499584
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 92968169472,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 91160.9,
+          "multi_core_ops_per_sec": 222434.9,
+          "single_core_score": 3798.4,
+          "multi_core_score": 9268.1,
+          "burst_score": 0.0,
+          "sustained_p50_score": 9242.7,
+          "sustained_p95_floor_score": 9242.7,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.14995,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 0.39375,
+          "freq_drop_pct": 0.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 9242.7,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 9296.7,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "Flagship",
+          "tier_name": "Flagship / Extreme",
+          "short_label": "Flagship",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "S",
+              "health": "Pass",
+              "detail": "SC 3798"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "Flagship (CPU-Only) · [PASS] Stable Performance",
+          "warnings": [],
+          "watches": [],
+          "recommended_uses": "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4708,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4710
+        }
+      }
+    },
+    {
+      "image": "debian:13",
+      "pkg": "deb",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:07Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.0348,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "unknown",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:1d8fbf34de67",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "Debian GNU/Linux 13 (trixie)",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 24,
+          "cpu": {
+            "model_name": "AMD EPYC 7763 64-Core Processor",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": null,
+            "scaling_governor": "unknown",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": false,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "2 mitigated, 3 vuln [spec_rstack_overflow, spec_store_bypass, tsa]",
+            "mitigations_hash": "sha256:1d8fbf34de67"
+          },
+          "memory": {
+            "total_bytes": 16759431168,
+            "available_bytes": 15771054080,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 4694016,
+            "effective_available_bytes": 15771054080
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 92966518784,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 61653.2,
+          "multi_core_ops_per_sec": 163062.7,
+          "single_core_score": 2568.9,
+          "multi_core_score": 6794.3,
+          "burst_score": 0.0,
+          "sustained_p50_score": 6793.7,
+          "sustained_p95_floor_score": 6793.7,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.051699999999999996,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 0.0,
+          "freq_drop_pct": 0.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 6796.0,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 6793.7,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "Flagship",
+          "tier_name": "Flagship / Extreme",
+          "short_label": "Flagship",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "S",
+              "health": "Pass",
+              "detail": "SC 2569"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "Flagship (CPU-Only) · [PASS] Stable Performance",
+          "warnings": [],
+          "watches": [],
+          "recommended_uses": "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4709,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4712
+        }
+      }
+    },
+    {
+      "image": "rockylinux/rockylinux:8",
+      "pkg": "rpm",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:06Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.0548,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "unknown",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:1d8fbf34de67",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "Rocky Linux 8.10 (Green Obsidian)",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 30,
+          "cpu": {
+            "model_name": "AMD EPYC 7763 64-Core Processor",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": null,
+            "scaling_governor": "unknown",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": false,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "2 mitigated, 3 vuln [spec_rstack_overflow, spec_store_bypass, tsa]",
+            "mitigations_hash": "sha256:1d8fbf34de67"
+          },
+          "memory": {
+            "total_bytes": 16759431168,
+            "available_bytes": 15851098112,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 15036416,
+            "effective_available_bytes": 15851098112
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 92846514176,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 58786.9,
+          "multi_core_ops_per_sec": 159149.8,
+          "single_core_score": 2449.5,
+          "multi_core_score": 6631.2,
+          "burst_score": 0.0,
+          "sustained_p50_score": 6606.0,
+          "sustained_p95_floor_score": 6606.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.3571,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 0.0,
+          "freq_drop_pct": 0.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 6658.0,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 6606.0,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "HighEnd",
+          "tier_name": "High-End / Performance",
+          "short_label": "High-End",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "A",
+              "health": "Pass",
+              "detail": "SC 2450"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "High-End (CPU-Only) · [PASS] Stable Performance",
+          "warnings": [],
+          "watches": [],
+          "recommended_uses": "High-concurrency APIs, CI/CD builds, and compute workers (memory/disk skipped)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4710,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4712
+        }
+      }
+    },
+    {
+      "image": "rockylinux/rockylinux:9",
+      "pkg": "rpm",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:07Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.047,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "unknown",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:1d8fbf34de67",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "Rocky Linux 9.9 (Blue Onyx)",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 341,
+          "cpu": {
+            "model_name": "AMD EPYC 9V74 80-Core Processor",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": null,
+            "scaling_governor": "unknown",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": true,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "2 mitigated, 3 vuln [spec_rstack_overflow, spec_store_bypass, tsa]",
+            "mitigations_hash": "sha256:1d8fbf34de67"
+          },
+          "memory": {
+            "total_bytes": 16759431168,
+            "available_bytes": 15824924672,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 10489856,
+            "effective_available_bytes": 15824924672
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 92880863232,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 89606.2,
+          "multi_core_ops_per_sec": 222686.9,
+          "single_core_score": 3733.6,
+          "multi_core_score": 9278.6,
+          "burst_score": 0.0,
+          "sustained_p50_score": 9262.3,
+          "sustained_p95_floor_score": 9262.3,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.33065,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 0.0,
+          "freq_drop_pct": 0.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 9262.3,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 9297.7,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "Flagship",
+          "tier_name": "Flagship / Extreme",
+          "short_label": "Flagship",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "S",
+              "health": "Pass",
+              "detail": "SC 3734"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "Flagship (CPU-Only) · [PASS] Stable Performance",
+          "warnings": [],
+          "watches": [],
+          "recommended_uses": "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4708,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4710
+        }
+      }
+    },
+    {
+      "image": "rockylinux/rockylinux:10",
+      "pkg": "rpm",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:07Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.0777,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "unknown",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:73d031eb24fa",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "Rocky Linux 10.3 (Red Quartz)",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 25,
+          "cpu": {
+            "model_name": "AMD EPYC 9V45 96-Core Processor",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": null,
+            "scaling_governor": "unknown",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": true,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "2 mitigated, 2 vuln [spec_rstack_overflow, spec_store_bypass]",
+            "mitigations_hash": "sha256:73d031eb24fa"
+          },
+          "memory": {
+            "total_bytes": 16759431168,
+            "available_bytes": 15791407104,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 10776576,
+            "effective_available_bytes": 15791407104
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 92871688192,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 104407.2,
+          "multi_core_ops_per_sec": 249186.9,
+          "single_core_score": 4350.3,
+          "multi_core_score": 10382.8,
+          "burst_score": 0.0,
+          "sustained_p50_score": 10321.7,
+          "sustained_p95_floor_score": 10321.7,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.2724,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 0.24745,
+          "freq_drop_pct": 0.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 10446.0,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 10321.7,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "Flagship",
+          "tier_name": "Flagship / Extreme",
+          "short_label": "Flagship",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "S",
+              "health": "Pass",
+              "detail": "SC 4350"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "Flagship (CPU-Only) · [PASS] Stable Performance",
+          "warnings": [],
+          "watches": [],
+          "recommended_uses": "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4707,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4709
+        }
+      }
+    },
+    {
+      "image": "almalinux:8",
+      "pkg": "rpm",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:06Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.0495,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "unknown",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:73d031eb24fa",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "AlmaLinux 8.10 (Cerulean Leopard)",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 214,
+          "cpu": {
+            "model_name": "AMD EPYC 9V45 96-Core Processor",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": null,
+            "scaling_governor": "unknown",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": true,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "2 mitigated, 2 vuln [spec_rstack_overflow, spec_store_bypass]",
+            "mitigations_hash": "sha256:73d031eb24fa"
+          },
+          "memory": {
+            "total_bytes": 16759427072,
+            "available_bytes": 15796289536,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 15708160,
+            "effective_available_bytes": 15796289536
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 92837085184,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 119491.4,
+          "multi_core_ops_per_sec": 279569.4,
+          "single_core_score": 4978.8,
+          "multi_core_score": 11648.7,
+          "burst_score": 0.0,
+          "sustained_p50_score": 11568.3,
+          "sustained_p95_floor_score": 11568.3,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.36150000000000004,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 0.0,
+          "freq_drop_pct": 0.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 11730.7,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 11568.3,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "Flagship",
+          "tier_name": "Flagship / Extreme",
+          "short_label": "Flagship",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "S",
+              "health": "Pass",
+              "detail": "SC 4979"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "Flagship (CPU-Only) · [PASS] Stable Performance",
+          "warnings": [],
+          "watches": [],
+          "recommended_uses": "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4706,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4708
+        }
+      }
+    },
+    {
+      "image": "almalinux:9",
+      "pkg": "rpm",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:04Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.041,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "unknown",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:1d8fbf34de67",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "AlmaLinux 9.9 (Chartreuse Bobcat)",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 45,
+          "cpu": {
+            "model_name": "AMD EPYC 7763 64-Core Processor",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": null,
+            "scaling_governor": "unknown",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": false,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "2 mitigated, 3 vuln [spec_rstack_overflow, spec_store_bypass, tsa]",
+            "mitigations_hash": "sha256:1d8fbf34de67"
+          },
+          "memory": {
+            "total_bytes": 16759431168,
+            "available_bytes": 15802896384,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 10993664,
+            "effective_available_bytes": 15802896384
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 92858363904,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 59923.2,
+          "multi_core_ops_per_sec": 161950.4,
+          "single_core_score": 2496.8,
+          "multi_core_score": 6747.9,
+          "burst_score": 0.0,
+          "sustained_p50_score": 6736.7,
+          "sustained_p95_floor_score": 6736.7,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.13555,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 4.9999999999999996e-05,
+          "freq_drop_pct": 0.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 6736.7,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 6760.0,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "HighEnd",
+          "tier_name": "High-End / Performance",
+          "short_label": "High-End",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "A",
+              "health": "Pass",
+              "detail": "SC 2497"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "High-End (CPU-Only) · [PASS] Stable Performance",
+          "warnings": [],
+          "watches": [],
+          "recommended_uses": "High-concurrency APIs, CI/CD builds, and compute workers (memory/disk skipped)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4709,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4712
+        }
+      }
+    },
+    {
+      "image": "almalinux:10",
+      "pkg": "rpm",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:08Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.0387,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "unknown",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:1d8fbf34de67",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "AlmaLinux 10.3 (Mauve Lion)",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 522,
+          "cpu": {
+            "model_name": "AMD EPYC 7763 64-Core Processor",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": null,
+            "scaling_governor": "unknown",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": false,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "2 mitigated, 3 vuln [spec_rstack_overflow, spec_store_bypass, tsa]",
+            "mitigations_hash": "sha256:1d8fbf34de67"
+          },
+          "memory": {
+            "total_bytes": 16759431168,
+            "available_bytes": 15806078976,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 12312576,
+            "effective_available_bytes": 15806078976
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 92864970752,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 61558.8,
+          "multi_core_ops_per_sec": 169945.5,
+          "single_core_score": 2564.9,
+          "multi_core_score": 7081.1,
+          "burst_score": 0.0,
+          "sustained_p50_score": 7081.0,
+          "sustained_p95_floor_score": 7081.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.0332,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 0.0,
+          "freq_drop_pct": 0.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 7082.7,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 7081.0,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "Flagship",
+          "tier_name": "Flagship / Extreme",
+          "short_label": "Flagship",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "S",
+              "health": "Pass",
+              "detail": "SC 2565"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "Flagship (CPU-Only) · [PASS] Stable Performance",
+          "warnings": [],
+          "watches": [],
+          "recommended_uses": "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4709,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4712
+        }
+      }
+    },
+    {
+      "image": "quay.io/centos/centos:stream9",
+      "pkg": "rpm",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:46Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.0377,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "unknown",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:1d8fbf34de67",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "CentOS Stream 9",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 315,
+          "cpu": {
+            "model_name": "AMD EPYC 9V74 80-Core Processor",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": null,
+            "scaling_governor": "unknown",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": true,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "2 mitigated, 3 vuln [spec_rstack_overflow, spec_store_bypass, tsa]",
+            "mitigations_hash": "sha256:1d8fbf34de67"
+          },
+          "memory": {
+            "total_bytes": 16759431168,
+            "available_bytes": 15839043584,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 17276928,
+            "effective_available_bytes": 15839043584
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 92885139456,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 96245.9,
+          "multi_core_ops_per_sec": 222993.6,
+          "single_core_score": 4010.2,
+          "multi_core_score": 9291.4,
+          "burst_score": 0.0,
+          "sustained_p50_score": 9269.3,
+          "sustained_p95_floor_score": 9269.3,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 24.0782,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 0.002,
+          "freq_drop_pct": 0.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 9324.0,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 9269.3,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "Flagship",
+          "tier_name": "Flagship / Extreme",
+          "short_label": "Flagship",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "S",
+              "health": "Watch",
+              "detail": "SC 4010"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "Flagship (CPU-Only) · [WATCH] Usable with Caveats",
+          "warnings": [],
+          "watches": [
+            "Elevated CPU scheduling wait (CPU PSI 24.1%, cgroup 0.0%, decay 0.0%) without confirmed steal/throttling"
+          ],
+          "recommended_uses": "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped) (review Watch items above before deploying latency-critical production workloads)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4711,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4714
+        }
+      }
+    },
+    {
+      "image": "oraclelinux:9",
+      "pkg": "rpm",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:07Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.0326,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "unknown",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:1d8fbf34de67",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "Oracle Linux Server 9.9",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 26,
+          "cpu": {
+            "model_name": "AMD EPYC 7763 64-Core Processor",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": null,
+            "scaling_governor": "unknown",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": false,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "2 mitigated, 3 vuln [spec_rstack_overflow, spec_store_bypass, tsa]",
+            "mitigations_hash": "sha256:1d8fbf34de67"
+          },
+          "memory": {
+            "total_bytes": 16759427072,
+            "available_bytes": 15770718208,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 23396352,
+            "effective_available_bytes": 15770718208
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 92778729472,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 61448.2,
+          "multi_core_ops_per_sec": 164528.8,
+          "single_core_score": 2560.3,
+          "multi_core_score": 6855.4,
+          "burst_score": 0.0,
+          "sustained_p50_score": 6853.0,
+          "sustained_p95_floor_score": 6853.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.22525,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 4.9999999999999996e-05,
+          "freq_drop_pct": 0.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 6858.7,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 6853.0,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "Flagship",
+          "tier_name": "Flagship / Extreme",
+          "short_label": "Flagship",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "S",
+              "health": "Pass",
+              "detail": "SC 2560"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "Flagship (CPU-Only) · [PASS] Stable Performance",
+          "warnings": [],
+          "watches": [],
+          "recommended_uses": "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4710,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4713
+        }
+      }
+    },
+    {
+      "image": "amazonlinux:2023",
+      "pkg": "rpm",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:08Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.0568,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "schedutil",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:89a6b014857e",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "Amazon Linux 2023.12.20261127",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 31,
+          "cpu": {
+            "model_name": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": 2800,
+            "scaling_governor": "schedutil",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": true,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "3 mitigated, 3 vuln [mmio_stale_data, retbleed, spec_store_bypass]",
+            "mitigations_hash": "sha256:89a6b014857e"
+          },
+          "memory": {
+            "total_bytes": 16758386688,
+            "available_bytes": 15783231488,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 7131136,
+            "effective_available_bytes": 15783231488
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 92923904000,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 94907.9,
+          "multi_core_ops_per_sec": 167691.3,
+          "single_core_score": 3954.5,
+          "multi_core_score": 6987.1,
+          "burst_score": 0.0,
+          "sustained_p50_score": 6986.3,
+          "sustained_p95_floor_score": 6986.3,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.0387,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 0.0,
+          "freq_drop_pct": 0.0354735721887194,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 6986.3,
+            "avg_freq_mhz": 2818,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 6990.3,
+            "avg_freq_mhz": 2819,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "Flagship",
+          "tier_name": "Flagship / Extreme",
+          "short_label": "Flagship",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "S",
+              "health": "Pass",
+              "detail": "SC 3954"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "Flagship (CPU-Only) · [PASS] Stable Performance",
+          "warnings": [],
+          "watches": [],
+          "recommended_uses": "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4710,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4712
+        }
+      }
+    },
+    {
+      "image": "fedora:latest",
+      "pkg": "rpm",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:06Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.0341,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "unknown",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:1d8fbf34de67",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "Fedora Linux 45 (Container Image)",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 20,
+          "cpu": {
+            "model_name": "AMD EPYC 7763 64-Core Processor",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": null,
+            "scaling_governor": "unknown",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": false,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "2 mitigated, 3 vuln [spec_rstack_overflow, spec_store_bypass, tsa]",
+            "mitigations_hash": "sha256:1d8fbf34de67"
+          },
+          "memory": {
+            "total_bytes": 16759431168,
+            "available_bytes": 15772065792,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 12808192,
+            "effective_available_bytes": 15772065792
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 92857708544,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 61643.7,
+          "multi_core_ops_per_sec": 163779.8,
+          "single_core_score": 2568.5,
+          "multi_core_score": 6824.2,
+          "burst_score": 0.0,
+          "sustained_p50_score": 6820.3,
+          "sustained_p95_floor_score": 6820.3,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.543,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 0.00115,
+          "freq_drop_pct": 0.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 6820.3,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 6829.3,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "Flagship",
+          "tier_name": "Flagship / Extreme",
+          "short_label": "Flagship",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "S",
+              "health": "Pass",
+              "detail": "SC 2568"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "Flagship (CPU-Only) · [PASS] Stable Performance",
+          "warnings": [],
+          "watches": [],
+          "recommended_uses": "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4710,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4712
+        }
+      }
+    },
+    {
+      "image": "opensuse/leap:latest",
+      "pkg": "rpm",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:04Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.0339,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "unknown",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:1d8fbf34de67",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "openSUSE Leap 16.1",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 30,
+          "cpu": {
+            "model_name": "AMD EPYC 7763 64-Core Processor",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": null,
+            "scaling_governor": "unknown",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": false,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "2 mitigated, 3 vuln [spec_rstack_overflow, spec_store_bypass, tsa]",
+            "mitigations_hash": "sha256:1d8fbf34de67"
+          },
+          "memory": {
+            "total_bytes": 16759422976,
+            "available_bytes": 15775076352,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 23560192,
+            "effective_available_bytes": 15775076352
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 92971765760,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 61346.3,
+          "multi_core_ops_per_sec": 163603.6,
+          "single_core_score": 2556.1,
+          "multi_core_score": 6816.8,
+          "burst_score": 0.0,
+          "sustained_p50_score": 6793.7,
+          "sustained_p95_floor_score": 6793.7,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.59195,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 0.0,
+          "freq_drop_pct": 0.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 6841.7,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 6793.7,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "Flagship",
+          "tier_name": "Flagship / Extreme",
+          "short_label": "Flagship",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "S",
+              "health": "Pass",
+              "detail": "SC 2556"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "Flagship (CPU-Only) · [PASS] Stable Performance",
+          "warnings": [],
+          "watches": [],
+          "recommended_uses": "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4709,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4712
+        }
+      }
+    },
+    {
+      "image": "alpine:latest",
+      "pkg": "apk",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:04Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.0366,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "unknown",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:1d8fbf34de67",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "Alpine Linux v3.25",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 27,
+          "cpu": {
+            "model_name": "AMD EPYC 7763 64-Core Processor",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": null,
+            "scaling_governor": "unknown",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": false,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "2 mitigated, 3 vuln [spec_rstack_overflow, spec_store_bypass, tsa]",
+            "mitigations_hash": "sha256:1d8fbf34de67"
+          },
+          "memory": {
+            "total_bytes": 16759431168,
+            "available_bytes": 15858982912,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 4673536,
+            "effective_available_bytes": 15858982912
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 93140398080,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 60766.8,
+          "multi_core_ops_per_sec": 162607.4,
+          "single_core_score": 2532.0,
+          "multi_core_score": 6775.3,
+          "burst_score": 0.0,
+          "sustained_p50_score": 6780.3,
+          "sustained_p95_floor_score": 6780.3,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.07535,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 0.0,
+          "freq_drop_pct": 0.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 6782.0,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2001,
+            "steal_pct": 0.0,
+            "ops_score": 6780.3,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "Flagship",
+          "tier_name": "Flagship / Extreme",
+          "short_label": "Flagship",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "S",
+              "health": "Pass",
+              "detail": "SC 2532"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "Flagship (CPU-Only) · [PASS] Stable Performance",
+          "warnings": [],
+          "watches": [],
+          "recommended_uses": "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4711,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4714
+        }
+      }
+    },
+    {
+      "image": "archlinux:latest",
+      "pkg": "arch",
+      "exit_code": 0,
+      "report": {
+        "envelope": {
+          "tool_version": "0.7.2",
+          "run_profile": "Custom",
+          "binary_sha256": "088570f36e3d32b15f17a7462186da4b8cf2dd42ce015e842df1dbddc31f572b",
+          "prng_seed": 1497449043,
+          "timestamp_utc": "2026-12-07T03:04:09Z",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "isolation_mode": {
+            "StrictPinned": {
+              "harness_cpu": 3,
+              "workload_cpus": [
+                0,
+                1,
+                2
+              ]
+            }
+          },
+          "observer_cpu_overhead_pct": 0.0511,
+          "cgroup_cpu_quota": null,
+          "cgroup_mem_limit_bytes": null,
+          "cpuset_effective": "0-3",
+          "scaling_governor": "unknown",
+          "numa_nodes": [
+            0
+          ],
+          "cpu_mitigations_hash": "sha256:1d8fbf34de67",
+          "external_tools": [],
+          "redacted": true
+        },
+        "system": {
+          "host": {
+            "hostname": "[REDACTED_HOST]",
+            "primary_ip": "172.17.0.0/24 (redacted)",
+            "ipv4_nat": true,
+            "product_uuid": "[REDACTED_UUID]",
+            "bios_serial": "[REDACTED_SERIAL]"
+          },
+          "distro": "Arch Linux",
+          "kernel_release": "7.0.0-1020-azure",
+          "arch": "x86_64",
+          "uptime_secs": 43,
+          "cpu": {
+            "model_name": "AMD EPYC 7763 64-Core Processor",
+            "logical_cores": 4,
+            "available_cpus": [
+              0,
+              1,
+              2,
+              3
+            ],
+            "max_freq_mhz": null,
+            "scaling_governor": "unknown",
+            "aes_supported": true,
+            "virt_extensions": true,
+            "avx2_supported": true,
+            "avx512_supported": false,
+            "neon_supported": false,
+            "sve_supported": false,
+            "crc32_supported": false,
+            "numa_nodes": [
+              0
+            ],
+            "mitigations_summary": "2 mitigated, 3 vuln [spec_rstack_overflow, spec_store_bypass, tsa]",
+            "mitigations_hash": "sha256:1d8fbf34de67"
+          },
+          "memory": {
+            "total_bytes": 16759431168,
+            "available_bytes": 15811371008,
+            "swap_total_bytes": 3221221376,
+            "cgroup_limit_bytes": null,
+            "cgroup_current_bytes": 5890048,
+            "effective_available_bytes": 15811371008
+          },
+          "storage": {
+            "total_local_disk_bytes": 154993672192,
+            "workdir_avail_bytes": 92576923648,
+            "zfs_detected": false,
+            "zfs_recommended_min_gb": null
+          },
+          "virt": {
+            "hypervisor": "Container",
+            "is_container": true,
+            "virtio_balloon_present": true,
+            "ksm_enabled": false,
+            "oversell_signals": [
+              "virtio_balloon active"
+            ]
+          },
+          "cgroup_cpu_quota": null,
+          "cgroup_v2_path": "/sys/fs/cgroup"
+        },
+        "preflight": {
+          "cpu_engine": "native_full",
+          "cpu_threads": 4,
+          "disk_test_size_mb": 2048,
+          "disk_iodepth": 64,
+          "skip_disk": false,
+          "degraded": false,
+          "notes": []
+        },
+        "cpu": {
+          "engine": "native_full (chacha8-sha256-l3-simd8)",
+          "score_label": "Native Index",
+          "threads_used": 3,
+          "single_core_ops_per_sec": 60325.0,
+          "multi_core_ops_per_sec": 159294.6,
+          "single_core_score": 2513.5,
+          "multi_core_score": 6637.3,
+          "burst_score": 0.0,
+          "sustained_p50_score": 6634.0,
+          "sustained_p95_floor_score": 6634.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "duration_secs": 4,
+          "telemetry_samples": 2,
+          "result_url": null
+        },
+        "memory": null,
+        "stability": {
+          "avg_steal_pct": 0.0,
+          "p95_steal_pct": 0.0,
+          "max_steal_pct": 0.0,
+          "steal_over_5_time_pct": 0.0,
+          "steal_over_5_secs": 0,
+          "cgroup_throttled_pct": 0.0,
+          "psi_cpu_some_pct": 0.07585,
+          "psi_mem_some_pct": 0.0,
+          "psi_io_some_pct": 4.9999999999999996e-05,
+          "freq_drop_pct": 0.0,
+          "burst_to_sustained_decay_pct": 0.0,
+          "sustained_p95_floor_drop_pct": 0.0,
+          "sustained_jitter_bad_samples": 0,
+          "balloon_or_ksm_detected": true
+        },
+        "telemetry_series": [
+          {
+            "elapsed_ms": 1000,
+            "steal_pct": 0.0,
+            "ops_score": 6641.7,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          },
+          {
+            "elapsed_ms": 2000,
+            "steal_pct": 0.0,
+            "ops_score": 6634.0,
+            "avg_freq_mhz": 0,
+            "cgroup_throttled_ms": 0.0
+          }
+        ],
+        "verdict": {
+          "tier": "Flagship",
+          "tier_name": "Flagship / Extreme",
+          "short_label": "Flagship",
+          "archetype": "CPU-Only",
+          "scorecard": {
+            "cpu": {
+              "grade": "S",
+              "health": "Pass",
+              "detail": "SC 2514"
+            },
+            "memory": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "disk": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "skipped"
+            },
+            "network": {
+              "grade": "Na",
+              "health": "Skip",
+              "detail": "offline"
+            }
+          },
+          "downgraded": false,
+          "final_title": "Flagship (CPU-Only) · [PASS] Stable Performance",
+          "warnings": [],
+          "watches": [],
+          "recommended_uses": "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)"
+        },
+        "disk": {
+          "engine": "native-direct-rw",
+          "queue_depth": "skipped",
+          "effective_iodepth": 0,
+          "engine_tier": "Unknown",
+          "test_file_size_mb": 0,
+          "direct_io_requested": true,
+          "direct_io_effective": false,
+          "psi_io_some_pct": null,
+          "skipped_reason": "skipped by --skip-disk",
+          "blocks": []
+        },
+        "network": {
+          "offline_skipped": true,
+          "iperf3_used": false,
+          "note": null,
+          "nodes": []
+        },
+        "timings": {
+          "preflight_ms": 2,
+          "cpu_ms": 4709,
+          "memory_ms": 0,
+          "disk_ms": 0,
+          "network_ms": 0,
+          "total_ms": 4712
+        }
+      }
+    }
+  ]
+}
