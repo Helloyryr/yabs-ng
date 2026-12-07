@@ -120,7 +120,7 @@ pub fn summarize(
                 .filter(|&&v| s_p50 > 0.0 && v < s_p50 * 0.70)
                 .count();
             (b_avg, s_p50, s_p05, decay, bad_cnt)
-        } else {
+        } else if ops.len() >= 5 {
             let p50 = percentile(&ops, 0.50);
             let p05 = percentile(&ops, 0.05);
             let bad_cnt = ops
@@ -128,9 +128,16 @@ pub fn summarize(
                 .filter(|&&v| p50 > 0.0 && v < p50 * 0.70)
                 .count();
             (0.0, p50, p05, 0.0, bad_cnt)
+        } else {
+            // 样本数 < 5 时（如 --cpu-secs 2），P95-Floor 在统计上会退化为与 P50 相同，置 0.0 显式标记窗口不足
+            let p50 = percentile(&ops, 0.50);
+            (0.0, p50, 0.0, 0.0, 0)
         };
 
-    let floor_drop_pct = if sustained_ops_p50 > 0.0 && sustained_ops_p05 < sustained_ops_p50 {
+    let floor_drop_pct = if sustained_ops_p50 > 0.0
+        && sustained_ops_p05 > 0.0
+        && sustained_ops_p05 < sustained_ops_p50
+    {
         (sustained_ops_p50 - sustained_ops_p05) / sustained_ops_p50 * 100.0
     } else {
         0.0
@@ -209,5 +216,21 @@ mod tests {
         assert!(rep.summary.psi_cpu_some_pct.is_none());
         assert!(rep.summary.psi_mem_some_pct.is_none());
         assert!(rep.summary.psi_io_some_pct.is_none());
+    }
+
+    #[test]
+    fn ultra_short_window_under_5_samples_suppresses_degenerate_p95_floor() {
+        let samples: Vec<TelemetrySample> = (0..2)
+            .map(|i| TelemetrySample {
+                elapsed_ms: (i + 1) * 1000,
+                ops_delta: if i == 0 { 1200 } else { 1250 },
+                ..Default::default()
+            })
+            .collect();
+        let rep = summarize(samples, false, 0.02, (true, true, true));
+        assert!(rep.sustained_ops_p50 > 0.0);
+        assert_eq!(rep.sustained_ops_p05, 0.0);
+        assert_eq!(rep.summary.sustained_p95_floor_drop_pct, 0.0);
+        assert_eq!(rep.summary.sustained_jitter_bad_samples, 0);
     }
 }

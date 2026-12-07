@@ -256,6 +256,12 @@ pub(crate) fn render_verdict_compact(out: &mut String, width: usize, st: Styler,
             let _ = writeln!(out, "{bar} {line}");
         }
     }
+    for (i, n) in verdict.notes.iter().enumerate() {
+        let raw = format!("{} {}", st.dim(&format!("Note {}:", i + 1)), st.dim(n));
+        for line in wrap_ansi_text(&raw, avail, avail) {
+            let _ = writeln!(out, "{bar} {line}");
+        }
+    }
 
     let advice = format!("{} {}", st.dim("Advice:"), verdict.recommended_uses);
     for line in wrap_ansi_text(&advice, avail, avail) {

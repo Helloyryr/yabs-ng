@@ -28,11 +28,13 @@ pub enum Grade {
     B,
     A,
     S,
+    SPlus,
 }
 
 impl Grade {
     pub fn as_str(self) -> &'static str {
         match self {
+            Grade::SPlus => "S+",
             Grade::S => "S",
             Grade::A => "A",
             Grade::B => "B",
@@ -51,6 +53,7 @@ impl Grade {
             Grade::B => 3,
             Grade::A => 4,
             Grade::S => 5,
+            Grade::SPlus => 6,
         }
     }
 }
@@ -129,5 +132,7 @@ pub struct Verdict {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub watches: Vec<String>,
+    #[serde(default)]
+    pub notes: Vec<String>,
     pub recommended_uses: String,
 }

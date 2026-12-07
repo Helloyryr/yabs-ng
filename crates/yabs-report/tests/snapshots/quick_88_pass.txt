@@ -12,7 +12,7 @@
 ▸ CPU BENCHMARK & STABILITY TELEMETRY (10.0s Seeded Deterministic Suite)
   Processor     : Intel Xeon Processor (Skylake, IBRS) (1 logical)
                   AES ✔ · AVX2 ✔ · AVX-512 ✔
-  Score         : Single-Core 1334.7 │ Multi-Core 1306.8 (1T) [Native Index]
+  Score         : Single-Core 1334.7 │ Multi-Core 1306.8 (1T) [Native Index · AVX2]
   Sustained     : P50 1304.3 │ P95-Floor 1297.7
   %Steal (1Hz)  : ▁▁▁▁▁▁▁▁  Avg 0.0% │ P95 0.0% │ Peak 0.0% │ 0.0% time > 5%
   Throttling    : cgroup 0.0% │ CPU PSI 0.2% │ Mem PSI 0.0% │ Freq drop 0.0%

@@ -93,6 +93,19 @@ pub(crate) fn render_verdict_and_footer(out: &mut String, report: &FullRunReport
                 |s| st.yellow(s),
             );
         }
+        for (i, n) in report.verdict.notes.iter().enumerate() {
+            let lbl = format!("Note {:<4} : ", i + 1);
+            write_box_row(
+                out,
+                width,
+                st,
+                box_style_fn,
+                &lbl,
+                &st.dim(&lbl),
+                n,
+                |s| st.dim(s),
+            );
+        }
         write_box_row(
             out,
             width,

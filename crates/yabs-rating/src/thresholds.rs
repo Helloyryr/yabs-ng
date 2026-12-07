@@ -11,7 +11,7 @@ pub fn cpu_tier(scale: ScoreScale, single_score: f64) -> (Tier, &'static str, &'
     let (low_max, mid_max, high_max) = match scale {
         ScoreScale::Geekbench5 => (750.0, 1350.0, 2000.0),
         ScoreScale::Geekbench6 | ScoreScale::Geekbench7 => (950.0, 1650.0, 2500.0),
-        ScoreScale::NativeIndex => (700.0, 1650.0, 2500.0),
+        ScoreScale::NativeIndex => (800.0, 2200.0, 3400.0),
     };
     if single_score < low_max {
         (Tier::LowEnd, "Low-End / Legacy", "Low-End")
@@ -26,11 +26,16 @@ pub fn cpu_tier(scale: ScoreScale, single_score: f64) -> (Tier, &'static str, &'
 
 pub fn cpu_grade(scale: ScoreScale, single_score: f64) -> Grade {
     match scale {
-        ScoreScale::Geekbench5 => score_to_grade(single_score, 500.0, 850.0, 1350.0, 1950.0),
-        ScoreScale::Geekbench6 | ScoreScale::Geekbench7 => {
-            score_to_grade(single_score, 600.0, 1050.0, 1650.0, 2400.0)
+        ScoreScale::Geekbench5 => {
+            score_to_grade_6(single_score, 500.0, 850.0, 1350.0, 1950.0, 2500.0)
         }
-        ScoreScale::NativeIndex => score_to_grade(single_score, 700.0, 1100.0, 1750.0, 2500.0),
+        ScoreScale::Geekbench6 | ScoreScale::Geekbench7 => {
+            score_to_grade_6(single_score, 600.0, 1050.0, 1650.0, 2400.0, 3200.0)
+        }
+        // Native Index 6 档锚点：D <800 / C 800-1399 / B 1400-2199 / A 2200-3399 / S 3400-4799 / S+ >=4800
+        ScoreScale::NativeIndex => {
+            score_to_grade_6(single_score, 800.0, 1400.0, 2200.0, 3400.0, 4800.0)
+        }
     }
 }
 
@@ -132,7 +137,14 @@ pub fn net_iperf3_grade(
     grade
 }
 
-pub fn score_to_grade(score: f64, d_max: f64, c_max: f64, b_max: f64, a_max: f64) -> Grade {
+pub fn score_to_grade_6(
+    score: f64,
+    d_max: f64,
+    c_max: f64,
+    b_max: f64,
+    a_max: f64,
+    s_max: f64,
+) -> Grade {
     if score < d_max {
         Grade::D
     } else if score < c_max {
@@ -141,8 +153,10 @@ pub fn score_to_grade(score: f64, d_max: f64, c_max: f64, b_max: f64, a_max: f64
         Grade::B
     } else if score < a_max {
         Grade::A
-    } else {
+    } else if score < s_max {
         Grade::S
+    } else {
+        Grade::SPlus
     }
 }
 
@@ -153,6 +167,7 @@ pub fn rank_to_grade(r: u8) -> Grade {
         2 => Grade::C,
         3 => Grade::B,
         4 => Grade::A,
-        _ => Grade::S,
+        5 => Grade::S,
+        _ => Grade::SPlus,
     }
 }

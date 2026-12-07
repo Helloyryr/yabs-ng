@@ -374,7 +374,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         scale: score_scale,
         single_score: cpu_res.single_core_score,
         telemetry: &tel_report.summary,
-        has_avx2: fp.cpu.avx2_supported,
+        has_avx2: fp.arch != "x86_64" || fp.cpu.avx2_supported,
         is_shared_low_core: !matches!(envelope.isolation_mode, IsolationMode::StrictPinned { .. }),
         cpu_cores: fp.cpu.available_cpus.len().max(1),
         mem_avail_gib: fp.memory.effective_available_bytes as f64 / (1024.0 * 1024.0 * 1024.0),

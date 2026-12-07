@@ -27,7 +27,7 @@ Seeded Deterministic Suite)
     Cobalt) (4 logical) · AES ✔ · NEON ✔ · SVE ✔ ·
     CRC32 ✔
   Score: Single-Core 1850.4 · Multi-Core 4920.8
-    (3T) [Native Index]
+    (3T) [Native Index · AVX2]
   Burst vs Sust: 5210.0 -> P50 4810.2 · P95-Floor
     4120.5 (-7.7% decay)
   %Steal (1Hz): ▁▁▁▂▃▄▂▁▁▁ Avg 1.2% · P95 4.5% ·
@@ -83,11 +83,11 @@ Dual-Stack)
 ┃ Alert 1: Heavy TCP retransmissions observed
 ┃ during iperf3 (peak 57800 retr); route policing
 ┃ or packet loss likely
-┃ Watch 1: CPU frequency ran 16.2% below peak
-┃ without throughput decay (all-core turbo or
-┃ power cap)
-┃ Watch 2: Elevated storage tail latency or I/O
+┃ Watch 1: Elevated storage tail latency or I/O
 ┃ pressure (PSI I/O 15.6%, max P99 354.4 ms)
+┃ Note 1: All-core turbo frequency ran 16.2% below
+┃ peak with stable throughput (normal turbo/power
+┃ behavior)
 ┃ Advice: High-concurrency APIs, CI/CD builds, and
 ┃ production services (note: heavy TCP
 ┃ retransmissions/loss detected; verify WAN

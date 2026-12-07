@@ -76,7 +76,7 @@ pub fn render_html(report: &FullRunReport) -> String {
         fmt_badge("DISK", &sc.disk),
         fmt_badge("NET", &sc.network),
     );
-    if !report.verdict.warnings.is_empty() || !report.verdict.watches.is_empty() {
+    if !report.verdict.warnings.is_empty() || !report.verdict.watches.is_empty() || !report.verdict.notes.is_empty() {
         warnings_html.push_str("<ul class=\"warn-list\">");
         for w in &report.verdict.warnings {
             let _ = write!(warnings_html, "<li><strong>[WARN]</strong> {}</li>", escape_html(w));

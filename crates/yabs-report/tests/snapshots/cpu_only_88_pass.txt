@@ -8,13 +8,13 @@
   Host / Virt   : 100.75.200.0/24 (NAT) + 2602:fe54:102::/48 │ KVM
   Resources     : RAM 264.8 MiB avail / 425.8 MiB │ Disk 9.80 GiB │ Shared-1vCPU
 
-▸ CPU BENCHMARK & STABILITY TELEMETRY (10.0s Seeded Deterministic Suite)
+▸ CPU BENCHMARK & STABILITY TELEMETRY (4.0s Seeded Deterministic Suite)
   Processor     : Intel Xeon Processor (Skylake, IBRS) (1 logical)
                   AES ✔ · AVX2 ✔ · AVX-512 ✔
-  Score         : Single-Core 1334.7 │ Multi-Core 1306.8 (1T) [Native Index]
-  Sustained     : P50 1304.3 │ P95-Floor 1297.7
+  Score         : Single-Core 1334.7 │ Multi-Core 1306.8 (1T) [Native Index · AVX2]
+  Short Burst   : P50 1304.3 │ P95-Floor N/A (<5s window)
   %Steal (1Hz)  : ▁▁▁▁▁▁▁▁  Avg 0.0% │ P95 0.0% │ Peak 0.0% │ 0.0% time > 5%
-  Throttling    : cgroup 0.0% │ CPU PSI 0.2% │ Mem PSI 0.0% │ Freq drop 0.0%
+  Throttling    : cgroup 0.0% │ CPU PSI 0.2% │ Mem PSI 0.0% │ Freq drop 19.2%
 
 ▸ DISK I/O (skipped by --skip-disk)
 
@@ -22,8 +22,10 @@
 
 ▸ FINAL VERDICT
   ╭────────────────────────────────────────────────────────────────────────────────────╮
-  │ SCORECARD : CPU [S · PASS] │ MEM [SKIP] │ DISK [SKIP] │ NET [SKIP]                 │
+  │ SCORECARD : CPU [S+ · PASS] │ MEM [SKIP] │ DISK [SKIP] │ NET [SKIP]                │
   │ PROFILE   : Flagship (CPU-Only) · [PASS] Stable Performance                        │
+  │ Note 1    : All-core turbo frequency ran 19.2% below peak with stable throughput   │
+  │             (normal turbo/power behavior)                                          │
   │ Advice    : Large Rust/C++ builds, low-latency compute, and CPU-bound workloads    │
   │             (memory/disk skipped)                                                  │
   ╰────────────────────────────────────────────────────────────────────────────────────╯

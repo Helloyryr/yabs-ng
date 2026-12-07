@@ -149,7 +149,7 @@ fn quick_pass_fixture() -> FullRunReport {
         },
         cpu: CpuBenchResult {
             engine: "native-chacha-mix".to_string(),
-            score_label: "Native Index".to_string(),
+            score_label: "Native Index · AVX2".to_string(),
             threads_used: 1,
             single_core_ops_per_sec: 1_334_700.0,
             multi_core_ops_per_sec: 1_306_800.0,
@@ -228,6 +228,7 @@ fn quick_pass_fixture() -> FullRunReport {
             final_title: "Mid-Range (Balanced) · [PASS] Stable Performance".to_string(),
             warnings: Vec::new(),
             watches: Vec::new(),
+            notes: Vec::new(),
             recommended_uses:
                 "Web apps (WordPress/Node/Go), small-to-medium databases, Docker microservices, staging"
                     .to_string(),
@@ -549,9 +550,11 @@ fn full_warn_fixture() -> FullRunReport {
                 .to_string(),
         ],
         watches: vec![
-            "CPU frequency ran 16.2% below peak without throughput decay (all-core turbo or power cap)"
-                .to_string(),
             "Elevated storage tail latency or I/O pressure (PSI I/O 15.6%, max P99 354.4 ms)"
+                .to_string(),
+        ],
+        notes: vec![
+            "All-core turbo frequency ran 16.2% below peak with stable throughput (normal turbo/power behavior)"
                 .to_string(),
         ],
         recommended_uses:
@@ -580,16 +583,20 @@ fn cpu_only_fixture() -> FullRunReport {
     r.disk.blocks.clear();
     r.network.offline_skipped = true;
     r.network.nodes.clear();
+    r.cpu.duration_secs = 4;
+    r.cpu.telemetry_samples = 2;
+    r.cpu.sustained_p95_floor_score = 0.0;
+    r.stability.freq_drop_pct = 19.2;
     r.verdict = Verdict {
         tier: Tier::Flagship,
-        tier_name: "Flagship / Workstation".to_string(),
+        tier_name: "Flagship / Extreme".to_string(),
         short_label: "Flagship".to_string(),
         archetype: "CPU-Only".to_string(),
         scorecard: Scorecard {
             cpu: SubScore {
-                grade: Grade::S,
+                grade: Grade::SPlus,
                 health: HealthStatus::Pass,
-                detail: "SC 3960.6".to_string(),
+                detail: "SC 5120.4".to_string(),
             },
             memory: SubScore {
                 grade: Grade::B,
@@ -611,6 +618,10 @@ fn cpu_only_fixture() -> FullRunReport {
         final_title: "Flagship (CPU-Only) · [PASS] Stable Performance".to_string(),
         warnings: Vec::new(),
         watches: Vec::new(),
+        notes: vec![
+            "All-core turbo frequency ran 19.2% below peak with stable throughput (normal turbo/power behavior)"
+                .to_string(),
+        ],
         recommended_uses:
             "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)"
                 .to_string(),

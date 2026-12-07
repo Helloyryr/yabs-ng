@@ -54,6 +54,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
     let mut flags: Vec<&str> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut watches: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
 
     // 1. CPU Tier & Grade
     let (tier, tier_name, short_label) = cpu_tier(ctx.scale, ctx.single_score);
@@ -97,8 +98,8 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
                 || tel.sustained_p95_floor_drop_pct > 20.0)
     };
 
-    // 现代多核满载睿频低于标称单核峰值较常见：仅在极端降频（>=30%）或伴随吞吐/争抢佐证时判红
-    let freq_drop_severe = tel.freq_drop_pct >= 30.0
+    // 现代多核满载睿频低于标称单核峰值属正常机制：仅在极端降频（>=35%）或伴随吞吐/争抢佐证时判红
+    let freq_drop_severe = tel.freq_drop_pct >= 35.0
         || (tel.freq_drop_pct >= 15.0
             && (tel.burst_to_sustained_decay_pct > 8.0
                 || tel.sustained_p95_floor_drop_pct > 15.0
@@ -134,15 +135,21 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
     }
 
     if !cpu_warn && tel.freq_drop_pct >= 10.0 {
-        cpu_watch = true;
-        if tel.freq_drop_pct >= 15.0 {
+        let freq_corroborated = tel.burst_to_sustained_decay_pct > 5.0
+            || tel.sustained_p95_floor_drop_pct > 10.0
+            || tel.avg_steal_pct > 1.0
+            || tel.cgroup_throttled_pct > 1.0;
+        if freq_corroborated {
+            cpu_watch = true;
             watches.push(format!(
-                "CPU frequency ran {:.1}% below peak without throughput decay (all-core turbo or power cap)",
-                tel.freq_drop_pct
+                "CPU frequency dropped {:.1}% with mild throughput/scheduling variance (decay {:.1}%, P95-Floor -{:.1}%)",
+                tel.freq_drop_pct,
+                tel.burst_to_sustained_decay_pct,
+                tel.sustained_p95_floor_drop_pct
             ));
         } else {
-            watches.push(format!(
-                "Moderate CPU frequency drop observed (Freq drop {:.1}%)",
+            notes.push(format!(
+                "All-core turbo frequency ran {:.1}% below peak with stable throughput (normal turbo/power behavior)",
                 tel.freq_drop_pct
             ));
         }
@@ -483,6 +490,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         final_title,
         warnings,
         watches,
+        notes,
         recommended_uses,
     }
 }
@@ -758,11 +766,27 @@ mod tests {
         assert_eq!(v.scorecard.cpu.grade, Grade::C);
         assert_eq!(v.archetype, "Balanced");
 
-        ctx.single_score = 756.0;
+        ctx.single_score = 850.0;
         let v2 = evaluate(&ctx);
         assert_eq!(v2.tier, Tier::MidRange);
         assert_eq!(v2.scorecard.cpu.grade, Grade::C);
         assert_eq!(v2.archetype, "Balanced");
+
+        // 新 6 档 Native Index 标尺防通胀验证：Zen 3 (~2600) 落 A/High-End，Zen 4 (~3800) 落 S/Flagship，Zen 5 (~5200) 落 S+/Flagship
+        ctx.single_score = 2600.0;
+        let v_a = evaluate(&ctx);
+        assert_eq!(v_a.tier, Tier::HighEnd);
+        assert_eq!(v_a.scorecard.cpu.grade, Grade::A);
+
+        ctx.single_score = 3820.0;
+        let v_s = evaluate(&ctx);
+        assert_eq!(v_s.tier, Tier::Flagship);
+        assert_eq!(v_s.scorecard.cpu.grade, Grade::S);
+
+        ctx.single_score = 5200.0;
+        let v_sp = evaluate(&ctx);
+        assert_eq!(v_sp.tier, Tier::Flagship);
+        assert_eq!(v_sp.scorecard.cpu.grade, Grade::SPlus);
     }
 
     #[test]
@@ -792,15 +816,26 @@ mod tests {
     }
 
     #[test]
-    fn moderate_freq_drop_triggers_cpu_watch() {
-        let tel = StabilityTelemetry {
+    fn clean_freq_drop_stays_pass_with_note_while_corroborated_drop_watches() {
+        let tel_clean = StabilityTelemetry {
             freq_drop_pct: 14.5,
             ..Default::default()
         };
-        let v = evaluate(&base_ctx(&tel));
-        assert!(!v.downgraded);
-        assert_eq!(v.scorecard.cpu.health, HealthStatus::Watch);
-        assert!(v.watches.iter().any(|w| w.contains("Freq drop 14.5%")));
+        let v_clean = evaluate(&base_ctx(&tel_clean));
+        assert!(!v_clean.downgraded);
+        assert_eq!(v_clean.scorecard.cpu.health, HealthStatus::Pass);
+        assert!(v_clean.watches.is_empty());
+        assert!(v_clean.notes.iter().any(|n| n.contains("14.5%")));
+
+        let tel_mild = StabilityTelemetry {
+            freq_drop_pct: 14.5,
+            burst_to_sustained_decay_pct: 6.5,
+            ..Default::default()
+        };
+        let v_mild = evaluate(&base_ctx(&tel_mild));
+        assert!(!v_mild.downgraded);
+        assert_eq!(v_mild.scorecard.cpu.health, HealthStatus::Watch);
+        assert!(v_mild.watches.iter().any(|w| w.contains("14.5%")));
     }
 
     #[test]
@@ -819,17 +854,19 @@ mod tests {
     }
 
     #[test]
-    fn all_core_turbo_freq_drop_without_decay_watches_instead_of_warn() {
+    fn all_core_turbo_freq_drop_without_decay_stays_pass_with_note() {
         let tel_clean = StabilityTelemetry {
-            freq_drop_pct: 18.5,
+            freq_drop_pct: 19.2,
             burst_to_sustained_decay_pct: 0.0,
             sustained_p95_floor_drop_pct: 0.0,
             ..Default::default()
         };
         let v_clean = evaluate(&base_ctx(&tel_clean));
         assert!(!v_clean.downgraded);
-        assert_eq!(v_clean.scorecard.cpu.health, HealthStatus::Watch);
-        assert!(v_clean.watches.iter().any(|w| w.contains("18.5%")));
+        assert_eq!(v_clean.scorecard.cpu.health, HealthStatus::Pass);
+        assert!(v_clean.watches.is_empty());
+        assert!(v_clean.notes.iter().any(|n| n.contains("19.2%")));
+        assert!(v_clean.final_title.contains("[PASS]"));
 
         let tel_decay = StabilityTelemetry {
             freq_drop_pct: 18.5,
@@ -841,7 +878,7 @@ mod tests {
         assert_eq!(v_decay.scorecard.cpu.health, HealthStatus::Warn);
 
         let tel_extreme = StabilityTelemetry {
-            freq_drop_pct: 32.0,
+            freq_drop_pct: 36.0,
             ..Default::default()
         };
         let v_ext = evaluate(&base_ctx(&tel_extreme));

@@ -132,7 +132,7 @@ pub(crate) fn render_cpu(out: &mut String, report: &FullRunReport, ctx: &RenderC
             ],
             sep,
         );
-    } else if cpu.sustained_p50_score > 0.0 {
+    } else if cpu.sustained_p50_score > 0.0 && cpu.sustained_p95_floor_score > 0.0 {
         write_kv_segments(
             out,
             width,
@@ -142,6 +142,19 @@ pub(crate) fn render_cpu(out: &mut String, report: &FullRunReport, ctx: &RenderC
             &[
                 format!("P50 {}", st.cyan(&format!("{:.1}", cpu.sustained_p50_score))),
                 format!("P95-Floor {floor_styled}{probe_tag}"),
+            ],
+            sep,
+        );
+    } else if cpu.sustained_p50_score > 0.0 {
+        write_kv_segments(
+            out,
+            width,
+            compact,
+            st,
+            "Short Burst  ",
+            &[
+                format!("P50 {}", st.cyan(&format!("{:.1}", cpu.sustained_p50_score))),
+                format!("P95-Floor {}", st.dim("N/A (<5s window)")),
             ],
             sep,
         );
@@ -211,13 +224,17 @@ pub(crate) fn render_cpu(out: &mut String, report: &FullRunReport, ctx: &RenderC
             ),
             format!("Freq drop {}", {
                 let raw = format!("{:.1}%", tel.freq_drop_pct);
-                if tel.freq_drop_pct >= 30.0
+                if tel.freq_drop_pct >= 35.0
                     || (tel.freq_drop_pct >= 15.0
                         && report.verdict.scorecard.cpu.health == HealthStatus::Warn)
                 {
                     st.bold_red(&raw)
-                } else if tel.freq_drop_pct >= 10.0 {
+                } else if tel.freq_drop_pct >= 10.0
+                    && report.verdict.scorecard.cpu.health != HealthStatus::Pass
+                {
                     st.yellow(&raw)
+                } else if tel.freq_drop_pct >= 10.0 {
+                    st.dim(&raw)
                 } else {
                     st.green(&raw)
                 }

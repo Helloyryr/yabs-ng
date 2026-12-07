@@ -237,9 +237,14 @@ pub fn run_cpu_benchmark(
         multi_threads,
     );
 
+    let isa_tag = active_native_isa_tag();
     let result = CpuBenchResult {
-        engine: format!("{} (chacha8-sha256-l3-simd8)", plan.cpu_engine),
-        score_label: "Native Index".to_string(),
+        engine: format!(
+            "{} (chacha8-sha256-l3-{})",
+            plan.cpu_engine,
+            isa_tag.to_ascii_lowercase()
+        ),
+        score_label: format!("Native Index · {isa_tag}"),
         threads_used: multi_threads,
         single_core_ops_per_sec: round1(single_ops_per_sec),
         multi_core_ops_per_sec: round1(multi_ops_per_sec),
@@ -309,20 +314,58 @@ fn run_single_core_window(
                 pad.run_one_op(&mut state);
             }
 
-            let start = Instant::now();
-            let deadline = start + duration;
-            let mut ops = 0u64;
-            while Instant::now() < deadline {
-                for _ in 0..16 {
-                    pad.run_one_op(&mut state);
+            let total_deadline = Instant::now() + duration;
+            let slice_len = Duration::from_millis(500);
+            let mut slice_rates: Vec<f64> = Vec::new();
+            while Instant::now() < total_deadline {
+                let slice_start = Instant::now();
+                let slice_deadline = (slice_start + slice_len).min(total_deadline);
+                let mut ops = 0u64;
+                while Instant::now() < slice_deadline {
+                    for _ in 0..8 {
+                        pad.run_one_op(&mut state);
+                    }
+                    ops += 8;
                 }
-                ops += 16;
+                let elapsed = slice_start.elapsed().as_secs_f64();
+                if ops > 0 && elapsed >= 0.05 {
+                    slice_rates.push(ops as f64 / elapsed);
+                }
             }
-            ops as f64 / start.elapsed().as_secs_f64().max(0.001)
+            if slice_rates.is_empty() {
+                return 0.0;
+            }
+            slice_rates.sort_by(|a, b| a.total_cmp(b));
+            let mid = slice_rates.len() / 2;
+            if slice_rates.len() % 2 == 1 {
+                slice_rates[mid]
+            } else {
+                (slice_rates[mid - 1] + slice_rates[mid]) / 2.0
+            }
         })
         .expect("failed to spawn single-core cpu worker");
 
     handle.join().unwrap_or(0.0)
+}
+
+pub fn active_native_isa_tag() -> &'static str {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("fma")
+        {
+            return "AVX2";
+        }
+        return "Scalar";
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        return "NEON";
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        "Scalar"
+    }
 }
 
 fn round1(v: f64) -> f64 {

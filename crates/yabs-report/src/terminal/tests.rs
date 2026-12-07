@@ -202,6 +202,7 @@ fn narrow_compact_cards_never_overflow_terminal_width() {
         final_title: "Mid-Range (Balanced) · [WARN] Net Congestion (Stability Downgraded)"
             .to_string(),
         warnings: vec!["Heavy TCP retransmissions observed during iperf3 (peak 17600 retr)".to_string()],
+        notes: Vec::new(),
         watches: vec!["Elevated memory latency (DRAM 138.0 ns)".to_string()],
         recommended_uses: "Web apps, microservices, staging; verify WAN peering first".to_string(),
     };
