@@ -1,0 +1,64 @@
+╭──────────────────────────────────────────────────────────────────────────────────────╮
+│  YABS-NG v0.7.3 [Full] · Linux Performance Instrument          2026-12-07 02:00 UTC  │
+│  Mode: Net-iperf3 (No-Upload)    │ Privacy: Redacted   │ Seed: 0x59414253            │
+╰──────────────────────────────────────────────────────────────────────────────────────╯
+
+▸ MEASUREMENT ENVELOPE (Reproducibility Proof)
+  Binary SHA256 : 088570f3...572b (Runtime Self-Hashed)
+  Isolation     : StrictPinned (Harness CPU 3, Workload 3 cores) │ Overhead: 0.0412%
+  Kernel / OS   : 6.8.0-151-generic (aarch64) │ Ubuntu 24.04.5 LTS
+  Cgroup Quota  : CPU 4.00 vCPU (cpuset 0-3) │ Mem 8.00 GiB (Avail 4.35 GiB)
+  Governor/NUMA : schedutil │ NUMA [0]
+  Mitigations   : 6 mitigated, 1 vuln [mmio_stale_data]
+  Host / Virt   : [REDACTED_HOST] │ 80.96.45.0/24 │ Container [balloon]
+  External Bins : fio (verified, aaaa1111...0000) │ iperf3 (unpinned, 12345678...cdef)
+
+▸ CPU BENCHMARK & STABILITY TELEMETRY (30.0s Seeded Deterministic Suite)
+  Processor     : ARM Neoverse N2 (Hetzner CAX / Cobalt) (4 logical)
+                  AES ✔ · NEON ✔ · SVE ✔ · CRC32 ✔
+  Score         : Single-Core 1850.4 │ Multi-Core 4920.8 (3T) [Native Index]
+  Burst vs Sust : 5210.0 -> P50 4810.2 │ P95-Floor 4120.5 (-7.7% decay)
+  %Steal (1Hz)  : ▁▁▁▂▃▄▂▁▁▁  Avg 1.2% │ P95 4.5% │ Peak 7.2% │ 10.0% time > 5%
+  Throttling    : cgroup 0.0% │ CPU PSI 18.4% │ Mem PSI 0.3% │ Freq drop 16.2%
+
+▸ MEMORY BANDWIDTH & CACHE LATENCY (native-stream-chase (64B Sattolo))
+  Throughput    : Read 42.50 GB/s │ Write 31.20 GB/s │ Copy 36.80 GB/s (4T, 64 MiB)
+  Latency       : L1 1.50 ns │ L2 5.10 ns │ L3 28.40 ns │ DRAM 142.5 ns
+
+▸ DISK I/O (fio (YABS-compat, incompressible))
+  Profile       : QD=32x2 (64, io_uring) │ 2048 MiB │ Direct-IO ON │ PSI I/O 15.6%
+  Block │ Read BW (IOPS)           │ Write BW (IOPS)          │    P50 Lat │     P99 Lat
+  ──────┼──────────────────────────┼──────────────────────────┼────────────┼────────────
+  4K    │ 212.07 MB/s (51.8k)      │ 212.26 MB/s (51.8k)      │    0.14 ms │     0.37 ms
+  64K   │ 1.54 GB/s (22.9k)        │ 1.54 GB/s (22.9k)        │    0.32 ms │     0.97 ms
+  512K  │ 2.10 GB/s (3.9k)         │ 2.08 GB/s (3.9k)         │    1.74 ms │     6.65 ms
+  1M    │ 2.07 GB/s (1.9k)         │ 2.07 GB/s (1.9k)         │    3.57 ms │   354.42 ms
+
+▸ NETWORK THROUGHPUT (Failover Probe + iperf3 -P 8 Dual-Stack)
+  Region  │ Provider      │       Send │       Recv │   Retr │       RTT │ Status       
+  ────────┼───────────────┼────────────┼────────────┼────────┼───────────┼──────────────
+  EU-West │ Clouvider     │         -- │   672 Mbps │   2138 │    8.5 ms │ partial/v4   
+  US-East │ Leaseweb      │   717 Mbps │   335 Mbps │  57.8k │   78.5 ms │ ok/v4        
+  AP-East │ Leaseweb      │   323 Mbps │    20 Mbps │   8978 │  191.2 ms │ ok/v4 (fo)   
+
+▸ FINAL VERDICT
+  ╭────────────────────────────────────────────────────────────────────────────────────╮
+  │ SCORECARD : CPU [A · WATCH] │ MEM [B · WATCH] │ DISK [A · WATCH] │ NET [B · WARN]  │
+  │ PROFILE   : High-End (Balanced) · [WARN] Net Congestion (Stability Downgraded)     │
+  │ Alert 1   : Heavy TCP retransmissions observed during iperf3 (peak 57800 retr);    │
+  │             route policing or packet loss likely                                   │
+  │ Watch 1   : CPU frequency ran 16.2% below peak without throughput decay (all-core  │
+  │             turbo or power cap)                                                    │
+  │ Watch 2   : Elevated storage tail latency or I/O pressure (PSI I/O 15.6%, max P99  │
+  │             354.4 ms)                                                              │
+  │ Advice    : High-concurrency APIs, CI/CD builds, and production services (note:    │
+  │             heavy TCP retransmissions/loss detected; verify WAN peering before     │
+  │             latency-sensitive network workloads)                                   │
+  ╰────────────────────────────────────────────────────────────────────────────────────╯
+
+▸ EXECUTION TIMING
+  Elapsed       : Total 1m 26s │ Pre 8ms │ CPU 30.8s │ Mem 1.6s │ Disk 16.4s │ Net 37.2s
+
+▸ ARTIFACTS GENERATED
+  • JSON Provenance : /tmp/yabs-report.json
+  • HTML Report     : /tmp/yabs-report.html

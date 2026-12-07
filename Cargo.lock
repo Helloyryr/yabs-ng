@@ -655,6 +655,7 @@ dependencies = [
  "yabs-bench",
  "yabs-core",
  "yabs-privacy",
+ "yabs-rating",
  "yabs-report",
  "yabs-supplychain",
  "yabs-sys",
@@ -670,6 +671,13 @@ dependencies = [
 
 [[package]]
 name = "yabs-privacy"
+version = "0.7.3"
+dependencies = [
+ "yabs-core",
+]
+
+[[package]]
+name = "yabs-rating"
 version = "0.7.3"
 dependencies = [
  "yabs-core",

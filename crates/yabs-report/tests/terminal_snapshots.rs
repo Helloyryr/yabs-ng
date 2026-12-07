@@ -1,0 +1,703 @@
+use std::fs;
+use std::path::PathBuf;
+use yabs_core::bench_model::{
+    CpuBenchResult, DiskBenchResult, DiskBlockResult, DiskEngineTier, FullRunReport,
+    MemoryBenchResult, NetworkBenchResult, NetworkNodeProbe, StageTimings, TelemetryPoint,
+};
+use yabs_core::envelope::{IsolationMode, MeasurementEnvelope, ToolProvenance};
+use yabs_core::model::{
+    CpuInfo, HostIdentity, MemoryInfo, PreflightPlan, StorageInfo, SystemFingerprint, VirtInfo,
+};
+use yabs_core::rating::{
+    Grade, HealthStatus, Scorecard, StabilityTelemetry, SubScore, Tier, Verdict,
+};
+use yabs_report::style::visible_width;
+use yabs_report::terminal::{render_terminal_with_options, RenderOptions};
+
+fn snapshot_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("snapshots")
+        .join(name)
+}
+
+fn assert_snapshot(name: &str, actual: &str) {
+    let path = snapshot_path(name);
+    if std::env::var("UPDATE_SNAPSHOTS").as_deref() == Ok("1") {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create snapshots dir");
+        }
+        fs::write(&path, actual).expect("write snapshot");
+        return;
+    }
+
+    let expected = fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "missing snapshot {} ({e}); run with UPDATE_SNAPSHOTS=1 cargo test -p yabs-report --test terminal_snapshots",
+            path.display()
+        )
+    });
+
+    if actual != expected {
+        let exp_lines: Vec<&str> = expected.lines().collect();
+        let act_lines: Vec<&str> = actual.lines().collect();
+        let max_len = exp_lines.len().max(act_lines.len());
+        let mut first_diff = String::new();
+        for i in 0..max_len {
+            let e = exp_lines.get(i).copied().unwrap_or("<EOF>");
+            let a = act_lines.get(i).copied().unwrap_or("<EOF>");
+            if e != a {
+                first_diff = format!(
+                    "first diff at line {}:\n  expected: {:?}\n  actual  : {:?}",
+                    i + 1,
+                    e,
+                    a
+                );
+                break;
+            }
+        }
+        panic!("snapshot mismatch for {name}\n{first_diff}");
+    }
+}
+
+fn quick_pass_fixture() -> FullRunReport {
+    FullRunReport {
+        envelope: MeasurementEnvelope {
+            tool_version: "0.7.3".to_string(),
+            run_profile: "Quick".to_string(),
+            binary_sha256: "088570f3111122223333444455556666777788889999aaaabbbbccccdddd572b"
+                .to_string(),
+            prng_seed: 0x5941_4253,
+            timestamp_utc: "2026-12-07T02:00:00Z".to_string(),
+            kernel_release: "6.12.38+deb13-amd64".to_string(),
+            arch: "x86_64".to_string(),
+            isolation_mode: IsolationMode::SharedCoreBestEffort {
+                reason: "1 vCPU".to_string(),
+            },
+            observer_cpu_overhead_pct: 0.0412,
+            cgroup_cpu_quota: None,
+            cgroup_mem_limit_bytes: None,
+            cpuset_effective: "0".to_string(),
+            scaling_governor: "performance".to_string(),
+            numa_nodes: vec![0],
+            cpu_mitigations_hash: "sha256:11223344".to_string(),
+            external_tools: Vec::new(),
+            redacted: true,
+        },
+        system: SystemFingerprint {
+            host: HostIdentity {
+                hostname: "[REDACTED_HOST]".to_string(),
+                primary_ip: Some("100.75.200.0/24".to_string()),
+                secondary_ip: Some("2602:fe54:102::/48".to_string()),
+                ipv4_nat: true,
+                product_uuid: None,
+                bios_serial: None,
+            },
+            distro: "Debian GNU/Linux 13 (trixie)".to_string(),
+            kernel_release: "6.12.38+deb13-amd64".to_string(),
+            arch: "x86_64".to_string(),
+            uptime_secs: 86_400,
+            cpu: CpuInfo {
+                model_name: "Intel Xeon Processor (Skylake, IBRS)".to_string(),
+                logical_cores: 1,
+                available_cpus: vec![0],
+                max_freq_mhz: Some(2600),
+                scaling_governor: "performance".to_string(),
+                aes_supported: true,
+                virt_extensions: false,
+                avx2_supported: true,
+                avx512_supported: true,
+                neon_supported: false,
+                sve_supported: false,
+                crc32_supported: false,
+                numa_nodes: vec![0],
+                mitigations_summary: "10 mitigated, 0 vuln (6 n/a)".to_string(),
+                mitigations_hash: "sha256:11223344".to_string(),
+            },
+            memory: MemoryInfo {
+                total_bytes: 446_484_480,
+                available_bytes: 277_667_840,
+                swap_total_bytes: 0,
+                cgroup_limit_bytes: None,
+                cgroup_current_bytes: None,
+                effective_available_bytes: 277_667_840,
+            },
+            storage: StorageInfo {
+                total_local_disk_bytes: 10_522_669_875,
+                workdir_avail_bytes: 6_442_450_944,
+                zfs_detected: false,
+                zfs_recommended_min_gb: None,
+            },
+            virt: VirtInfo {
+                hypervisor: "KVM".to_string(),
+                is_container: false,
+                virtio_balloon_present: true,
+                ksm_enabled: false,
+                oversell_signals: vec!["virtio_balloon active".to_string()],
+            },
+            cgroup_cpu_quota: None,
+            cgroup_v2_path: Some("/sys/fs/cgroup".to_string()),
+        },
+        preflight: PreflightPlan {
+            cpu_engine: "native_lite".to_string(),
+            cpu_threads: 1,
+            disk_test_size_mb: 256,
+            disk_iodepth: 16,
+            skip_disk: false,
+            degraded: true,
+            notes: vec!["Low RAM (264 MiB < 1.5 GiB) -> lite mode (1T, 256 MiB disk)".to_string()],
+        },
+        cpu: CpuBenchResult {
+            engine: "native-chacha-mix".to_string(),
+            score_label: "Native Index".to_string(),
+            threads_used: 1,
+            single_core_ops_per_sec: 1_334_700.0,
+            multi_core_ops_per_sec: 1_306_800.0,
+            single_core_score: 1334.7,
+            multi_core_score: 1306.8,
+            burst_score: 0.0,
+            sustained_p50_score: 1304.3,
+            sustained_p95_floor_score: 1297.7,
+            burst_to_sustained_decay_pct: 0.0,
+            duration_secs: 10,
+            telemetry_samples: 8,
+            result_url: None,
+        },
+        memory: Some(MemoryBenchResult {
+            engine: "native-stream-chase (64B Sattolo)".to_string(),
+            threads_used: 1,
+            buffer_mb: 16,
+            seq_read_gbps: 21.76,
+            seq_write_gbps: 19.59,
+            seq_copy_gbps: 13.12,
+            l1_lat_ns: 1.65,
+            l2_lat_ns: 5.41,
+            l3_lat_ns: 24.06,
+            dram_lat_ns: 84.5,
+            l3_bypassed: Some(false),
+            skipped_reason: None,
+        }),
+        stability: StabilityTelemetry {
+            avg_steal_pct: 0.0,
+            p95_steal_pct: 0.0,
+            max_steal_pct: 0.0,
+            steal_over_5_time_pct: 0.0,
+            cgroup_throttled_pct: 0.0,
+            psi_cpu_some_pct: Some(0.2),
+            psi_mem_some_pct: Some(0.0),
+            freq_drop_pct: 0.0,
+            ..Default::default()
+        },
+        telemetry_series: (0..8)
+            .map(|i| TelemetryPoint {
+                elapsed_ms: (i + 1) * 1000,
+                steal_pct: 0.0,
+                ops_score: 1304.0,
+                avg_freq_mhz: 2600,
+                cgroup_throttled_ms: 0.0,
+            })
+            .collect(),
+        verdict: Verdict {
+            tier: Tier::MidRange,
+            tier_name: "Mid-Range / Balanced".to_string(),
+            short_label: "Mid-Range".to_string(),
+            archetype: "Balanced".to_string(),
+            scorecard: Scorecard {
+                cpu: SubScore {
+                    grade: Grade::B,
+                    health: HealthStatus::Pass,
+                    detail: "SC 1334.7".to_string(),
+                },
+                memory: SubScore {
+                    grade: Grade::B,
+                    health: HealthStatus::Pass,
+                    detail: "13.12 GB/s".to_string(),
+                },
+                disk: SubScore {
+                    grade: Grade::S,
+                    health: HealthStatus::Pass,
+                    detail: "4K 103.6k".to_string(),
+                },
+                network: SubScore {
+                    grade: Grade::Rtt,
+                    health: HealthStatus::Pass,
+                    detail: "RTT 50.7 ms".to_string(),
+                },
+            },
+            downgraded: false,
+            final_title: "Mid-Range (Balanced) · [PASS] Stable Performance".to_string(),
+            warnings: Vec::new(),
+            watches: Vec::new(),
+            recommended_uses:
+                "Web apps (WordPress/Node/Go), small-to-medium databases, Docker microservices, staging"
+                    .to_string(),
+        },
+        disk: DiskBenchResult {
+            engine: "fio (YABS-compat, incompressible)".to_string(),
+            queue_depth: "QD=8x2 (16, io_uring)".to_string(),
+            effective_iodepth: 16,
+            engine_tier: DiskEngineTier::FioAsync,
+            test_file_size_mb: 256,
+            direct_io_requested: true,
+            direct_io_effective: true,
+            psi_io_some_pct: Some(50.4),
+            skipped_reason: None,
+            blocks: vec![
+                DiskBlockResult {
+                    block_size: "4K".to_string(),
+                    read_bw_mbps: 212.07,
+                    write_bw_mbps: 212.26,
+                    read_iops: 51_800.0,
+                    write_iops: 51_800.0,
+                    latency_p50_ms: 0.14,
+                    latency_p99_ms: 0.37,
+                },
+                DiskBlockResult {
+                    block_size: "64K".to_string(),
+                    read_bw_mbps: 1536.0,
+                    write_bw_mbps: 1536.0,
+                    read_iops: 22_900.0,
+                    write_iops: 22_900.0,
+                    latency_p50_ms: 0.32,
+                    latency_p99_ms: 0.97,
+                },
+                DiskBlockResult {
+                    block_size: "512K".to_string(),
+                    read_bw_mbps: 2099.2,
+                    write_bw_mbps: 2078.72,
+                    read_iops: 3_900.0,
+                    write_iops: 3_900.0,
+                    latency_p50_ms: 1.74,
+                    latency_p99_ms: 6.65,
+                },
+                DiskBlockResult {
+                    block_size: "1M".to_string(),
+                    read_bw_mbps: 2068.48,
+                    write_bw_mbps: 2068.48,
+                    read_iops: 1_900.0,
+                    write_iops: 1_900.0,
+                    latency_p50_ms: 3.57,
+                    latency_p99_ms: 10.16,
+                },
+            ],
+        },
+        network: NetworkBenchResult {
+            offline_skipped: false,
+            iperf3_used: false,
+            note: Some(
+                "iperf3 not installed locally; showing TCP RTT probes only (install iperf3 or pass --fetch-tools for throughput)"
+                    .to_string(),
+            ),
+            nodes: vec![
+                NetworkNodeProbe {
+                    region: "EU-West".to_string(),
+                    provider: "Clouvider".to_string(),
+                    host: "lon.speedtest.clouvider.net".to_string(),
+                    port: 5200,
+                    reachable: true,
+                    rtt_ms: Some(134.7),
+                    send_mbps: None,
+                    recv_mbps: None,
+                    retransmits: None,
+                    send_retransmits: None,
+                    recv_retransmits: None,
+                    failover_used: false,
+                    status: "rtt/v6".to_string(),
+                },
+                NetworkNodeProbe {
+                    region: "US-East".to_string(),
+                    provider: "Leaseweb".to_string(),
+                    host: "speedtest.nyc1.us.leaseweb.net".to_string(),
+                    port: 5201,
+                    reachable: true,
+                    rtt_ms: Some(50.7),
+                    send_mbps: None,
+                    recv_mbps: None,
+                    retransmits: None,
+                    send_retransmits: None,
+                    recv_retransmits: None,
+                    failover_used: false,
+                    status: "rtt/v6".to_string(),
+                },
+                NetworkNodeProbe {
+                    region: "AP-East".to_string(),
+                    provider: "Leaseweb".to_string(),
+                    host: "speedtest.sin1.sg.leaseweb.net".to_string(),
+                    port: 5201,
+                    reachable: true,
+                    rtt_ms: Some(169.7),
+                    send_mbps: None,
+                    recv_mbps: None,
+                    retransmits: None,
+                    send_retransmits: None,
+                    recv_retransmits: None,
+                    failover_used: false,
+                    status: "rtt/v6".to_string(),
+                },
+            ],
+        },
+        timings: StageTimings {
+            preflight_ms: 4,
+            cpu_ms: 10_700,
+            memory_ms: 1_200,
+            disk_ms: 10_300,
+            network_ms: 181,
+            total_ms: 22_400,
+        },
+    }
+}
+
+fn full_warn_fixture() -> FullRunReport {
+    let mut r = quick_pass_fixture();
+    r.envelope.run_profile = "Full".to_string();
+    r.envelope.kernel_release = "6.8.0-151-generic".to_string();
+    r.envelope.arch = "aarch64".to_string();
+    r.envelope.isolation_mode = IsolationMode::StrictPinned {
+        harness_cpu: 3,
+        workload_cpus: vec![0, 1, 2],
+    };
+    r.envelope.cgroup_cpu_quota = Some(4.0);
+    r.envelope.cgroup_mem_limit_bytes = Some(8 * 1024 * 1024 * 1024);
+    r.envelope.cpuset_effective = "0-3".to_string();
+    r.envelope.scaling_governor = "schedutil".to_string();
+    r.envelope.external_tools = vec![
+        ToolProvenance {
+            name: "fio".to_string(),
+            source: "local-path".to_string(),
+            sha256: "aaaa1111bbbb2222cccc3333dddd4444eeee5555ffff66667777888899990000".to_string(),
+            verified: true,
+        },
+        ToolProvenance {
+            name: "iperf3".to_string(),
+            source: "local-path".to_string(),
+            sha256: "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef".to_string(),
+            verified: false,
+        },
+    ];
+
+    r.system.distro = "Ubuntu 24.04.5 LTS".to_string();
+    r.system.kernel_release = "6.8.0-151-generic".to_string();
+    r.system.arch = "aarch64".to_string();
+    r.system.host.primary_ip = Some("80.96.45.0/24".to_string());
+    r.system.host.secondary_ip = None;
+    r.system.host.ipv4_nat = false;
+    r.system.cpu = CpuInfo {
+        model_name: "ARM Neoverse N2 (Hetzner CAX / Cobalt)".to_string(),
+        logical_cores: 4,
+        available_cpus: vec![0, 1, 2, 3],
+        max_freq_mhz: Some(3000),
+        scaling_governor: "schedutil".to_string(),
+        aes_supported: true,
+        virt_extensions: false,
+        avx2_supported: false,
+        avx512_supported: false,
+        neon_supported: true,
+        sve_supported: true,
+        crc32_supported: true,
+        numa_nodes: vec![0],
+        mitigations_summary: "6 mitigated, 1 vuln [mmio_stale_data]".to_string(),
+        mitigations_hash: "sha256:aabbccdd".to_string(),
+    };
+    r.system.memory.total_bytes = 8_332_236_226;
+    r.system.memory.effective_available_bytes = 4_670_777_098;
+    r.system.storage.total_local_disk_bytes = 168_996_225_024;
+    r.system.virt.hypervisor = "Container".to_string();
+    r.system.virt.is_container = true;
+    r.preflight.degraded = false;
+    r.preflight.notes.clear();
+
+    r.cpu.threads_used = 3;
+    r.cpu.single_core_score = 1850.4;
+    r.cpu.multi_core_score = 4920.8;
+    r.cpu.burst_score = 5210.0;
+    r.cpu.sustained_p50_score = 4810.2;
+    r.cpu.sustained_p95_floor_score = 4120.5;
+    r.cpu.burst_to_sustained_decay_pct = 7.7;
+    r.cpu.duration_secs = 30;
+
+    r.memory = Some(MemoryBenchResult {
+        engine: "native-stream-chase (64B Sattolo)".to_string(),
+        threads_used: 4,
+        buffer_mb: 64,
+        seq_read_gbps: 42.50,
+        seq_write_gbps: 31.20,
+        seq_copy_gbps: 36.80,
+        l1_lat_ns: 1.50,
+        l2_lat_ns: 5.10,
+        l3_lat_ns: 28.40,
+        dram_lat_ns: 142.5,
+        l3_bypassed: Some(true),
+        skipped_reason: None,
+    });
+
+    r.stability = StabilityTelemetry {
+        avg_steal_pct: 1.2,
+        p95_steal_pct: 4.5,
+        max_steal_pct: 7.2,
+        steal_over_5_time_pct: 10.0,
+        cgroup_throttled_pct: 0.0,
+        psi_cpu_some_pct: Some(18.4),
+        psi_mem_some_pct: Some(0.3),
+        freq_drop_pct: 16.2,
+        burst_to_sustained_decay_pct: 7.7,
+        sustained_p95_floor_drop_pct: 14.3,
+        ..Default::default()
+    };
+    r.telemetry_series = [0.2, 0.5, 1.0, 2.5, 6.2, 7.2, 1.8, 0.8, 0.4, 0.3]
+        .iter()
+        .enumerate()
+        .map(|(i, &st)| TelemetryPoint {
+            elapsed_ms: ((i + 1) * 1000) as u32,
+            steal_pct: st,
+            ops_score: 4800.0,
+            avg_freq_mhz: 2510,
+            cgroup_throttled_ms: 0.0,
+        })
+        .collect();
+
+    r.disk.queue_depth = "QD=32x2 (64, io_uring)".to_string();
+    r.disk.effective_iodepth = 64;
+    r.disk.test_file_size_mb = 2048;
+    r.disk.psi_io_some_pct = Some(15.6);
+    r.disk.blocks[3].latency_p99_ms = 354.42;
+
+    r.network = NetworkBenchResult {
+        offline_skipped: false,
+        iperf3_used: true,
+        note: None,
+        nodes: vec![
+            NetworkNodeProbe {
+                region: "EU-West".to_string(),
+                provider: "Clouvider".to_string(),
+                host: "lon.speedtest.clouvider.net".to_string(),
+                port: 5200,
+                reachable: true,
+                rtt_ms: Some(8.5),
+                send_mbps: None,
+                recv_mbps: Some(672.0),
+                retransmits: Some(2138),
+                send_retransmits: None,
+                recv_retransmits: Some(2138),
+                failover_used: false,
+                status: "partial/v4".to_string(),
+            },
+            NetworkNodeProbe {
+                region: "US-East".to_string(),
+                provider: "Leaseweb".to_string(),
+                host: "speedtest.nyc1.us.leaseweb.net".to_string(),
+                port: 5201,
+                reachable: true,
+                rtt_ms: Some(78.5),
+                send_mbps: Some(717.0),
+                recv_mbps: Some(335.0),
+                retransmits: Some(57_800),
+                send_retransmits: Some(30_000),
+                recv_retransmits: Some(27_800),
+                failover_used: false,
+                status: "ok/v4".to_string(),
+            },
+            NetworkNodeProbe {
+                region: "AP-East".to_string(),
+                provider: "Leaseweb".to_string(),
+                host: "speedtest.sin1.sg.leaseweb.net".to_string(),
+                port: 5201,
+                reachable: true,
+                rtt_ms: Some(191.2),
+                send_mbps: Some(323.0),
+                recv_mbps: Some(20.0),
+                retransmits: Some(8978),
+                send_retransmits: Some(4500),
+                recv_retransmits: Some(4478),
+                failover_used: true,
+                status: "ok/v4 (fo)".to_string(),
+            },
+        ],
+    };
+
+    r.verdict = Verdict {
+        tier: Tier::HighEnd,
+        tier_name: "High-End / Production".to_string(),
+        short_label: "High-End".to_string(),
+        archetype: "Balanced".to_string(),
+        scorecard: Scorecard {
+            cpu: SubScore {
+                grade: Grade::A,
+                health: HealthStatus::Watch,
+                detail: "SC 1850.4".to_string(),
+            },
+            memory: SubScore {
+                grade: Grade::B,
+                health: HealthStatus::Watch,
+                detail: "36.80 GB/s".to_string(),
+            },
+            disk: SubScore {
+                grade: Grade::A,
+                health: HealthStatus::Watch,
+                detail: "4K 103.6k".to_string(),
+            },
+            network: SubScore {
+                grade: Grade::B,
+                health: HealthStatus::Warn,
+                detail: "335 Mbps".to_string(),
+            },
+        },
+        downgraded: true,
+        final_title: "High-End (Balanced) · [WARN] Net Congestion (Stability Downgraded)"
+            .to_string(),
+        warnings: vec![
+            "Heavy TCP retransmissions observed during iperf3 (peak 57800 retr); route policing or packet loss likely"
+                .to_string(),
+        ],
+        watches: vec![
+            "CPU frequency ran 16.2% below peak without throughput decay (all-core turbo or power cap)"
+                .to_string(),
+            "Elevated storage tail latency or I/O pressure (PSI I/O 15.6%, max P99 354.4 ms)"
+                .to_string(),
+        ],
+        recommended_uses:
+            "High-concurrency APIs, CI/CD builds, and production services (note: heavy TCP retransmissions/loss detected; verify WAN peering before latency-sensitive network workloads)"
+                .to_string(),
+    };
+
+    r.timings = StageTimings {
+        preflight_ms: 8,
+        cpu_ms: 30_800,
+        memory_ms: 1_600,
+        disk_ms: 16_400,
+        network_ms: 37_200,
+        total_ms: 86_008,
+    };
+
+    r
+}
+
+fn cpu_only_fixture() -> FullRunReport {
+    let mut r = quick_pass_fixture();
+    r.envelope.run_profile = "Custom".to_string();
+    r.preflight.notes.clear();
+    r.memory = None;
+    r.disk.skipped_reason = Some("skipped by --skip-disk".to_string());
+    r.disk.blocks.clear();
+    r.network.offline_skipped = true;
+    r.network.nodes.clear();
+    r.verdict = Verdict {
+        tier: Tier::Flagship,
+        tier_name: "Flagship / Workstation".to_string(),
+        short_label: "Flagship".to_string(),
+        archetype: "CPU-Only".to_string(),
+        scorecard: Scorecard {
+            cpu: SubScore {
+                grade: Grade::S,
+                health: HealthStatus::Pass,
+                detail: "SC 3960.6".to_string(),
+            },
+            memory: SubScore {
+                grade: Grade::B,
+                health: HealthStatus::Skip,
+                detail: String::new(),
+            },
+            disk: SubScore {
+                grade: Grade::B,
+                health: HealthStatus::Skip,
+                detail: String::new(),
+            },
+            network: SubScore {
+                grade: Grade::B,
+                health: HealthStatus::Skip,
+                detail: String::new(),
+            },
+        },
+        downgraded: false,
+        final_title: "Flagship (CPU-Only) · [PASS] Stable Performance".to_string(),
+        warnings: Vec::new(),
+        watches: Vec::new(),
+        recommended_uses:
+            "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)"
+                .to_string(),
+    };
+    r.timings = StageTimings {
+        preflight_ms: 2,
+        cpu_ms: 4_700,
+        memory_ms: 0,
+        disk_ms: 0,
+        network_ms: 0,
+        total_ms: 4_702,
+    };
+    r
+}
+
+fn assert_max_width(rendered: &str, max_width: usize) {
+    for (idx, line) in rendered.lines().enumerate() {
+        let vw = visible_width(line);
+        assert!(
+            vw <= max_width,
+            "line {} exceeded width {max_width} (got {vw}): {line}",
+            idx + 1
+        );
+    }
+}
+
+#[test]
+fn snapshot_quick_88_pass() {
+    let report = quick_pass_fixture();
+    let out = render_terminal_with_options(
+        &report,
+        &[],
+        RenderOptions {
+            width: 88,
+            color: false,
+        },
+    );
+    assert_max_width(&out, 88);
+    assert_snapshot("quick_88_pass.txt", &out);
+}
+
+#[test]
+fn snapshot_full_88_warn() {
+    let report = full_warn_fixture();
+    let artifacts = [
+        ("JSON Provenance", "/tmp/yabs-report.json".to_string()),
+        ("HTML Report", "/tmp/yabs-report.html".to_string()),
+    ];
+    let out = render_terminal_with_options(
+        &report,
+        &artifacts,
+        RenderOptions {
+            width: 88,
+            color: false,
+        },
+    );
+    assert_max_width(&out, 88);
+    assert_snapshot("full_88_warn.txt", &out);
+}
+
+#[test]
+fn snapshot_compact_50_warn() {
+    let report = full_warn_fixture();
+    let out = render_terminal_with_options(
+        &report,
+        &[],
+        RenderOptions {
+            width: 50,
+            color: false,
+        },
+    );
+    assert!(!out.contains('╭'), "50-col compact layout must not draw closed boxes");
+    assert_max_width(&out, 50);
+    assert_snapshot("compact_50_warn.txt", &out);
+}
+
+#[test]
+fn snapshot_cpu_only_88_pass() {
+    let report = cpu_only_fixture();
+    let out = render_terminal_with_options(
+        &report,
+        &[],
+        RenderOptions {
+            width: 88,
+            color: false,
+        },
+    );
+    assert_max_width(&out, 88);
+    assert_snapshot("cpu_only_88_pass.txt", &out);
+}

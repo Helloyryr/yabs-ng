@@ -1,0 +1,158 @@
+use yabs_core::rating::{Grade, ScoreScale, Tier};
+
+pub const MEM_DRAM_HIGH_LAT_NS: f64 = 130.0;
+pub const MEM_DRAM_FAST_LAT_NS: f64 = 55.0;
+
+pub const NET_RTT_WATCH_MS: f64 = 220.0;
+pub const NET_RETR_WATCH: u64 = 2_000;
+pub const NET_RETR_WARN: u64 = 15_000;
+
+pub fn cpu_tier(scale: ScoreScale, single_score: f64) -> (Tier, &'static str, &'static str) {
+    let (low_max, mid_max, high_max) = match scale {
+        ScoreScale::Geekbench5 => (750.0, 1350.0, 2000.0),
+        ScoreScale::Geekbench6 | ScoreScale::Geekbench7 => (950.0, 1650.0, 2500.0),
+        ScoreScale::NativeIndex => (700.0, 1650.0, 2500.0),
+    };
+    if single_score < low_max {
+        (Tier::LowEnd, "Low-End / Legacy", "Low-End")
+    } else if single_score < mid_max {
+        (Tier::MidRange, "Mid-Range / Balanced", "Mid-Range")
+    } else if single_score < high_max {
+        (Tier::HighEnd, "High-End / Performance", "High-End")
+    } else {
+        (Tier::Flagship, "Flagship / Extreme", "Flagship")
+    }
+}
+
+pub fn cpu_grade(scale: ScoreScale, single_score: f64) -> Grade {
+    match scale {
+        ScoreScale::Geekbench5 => score_to_grade(single_score, 500.0, 850.0, 1350.0, 1950.0),
+        ScoreScale::Geekbench6 | ScoreScale::Geekbench7 => {
+            score_to_grade(single_score, 600.0, 1050.0, 1650.0, 2400.0)
+        }
+        ScoreScale::NativeIndex => score_to_grade(single_score, 700.0, 1100.0, 1750.0, 2500.0),
+    }
+}
+
+/// 按测试线程数分段归一化内存得分，避免 2T/4T 被多路服务器标尺压到 D 档
+pub fn mem_grade(threads: usize, copy_gbps: f64, dram_ns: f64) -> Grade {
+    let (d_max, c_max, b_max, a_max, boost_min_bw) = match threads {
+        0..=1 => (6.0, 10.5, 18.0, 32.0, 14.0),
+        2 => (9.0, 16.0, 28.0, 50.0, 22.0),
+        3..=4 => (14.0, 24.0, 45.0, 85.0, 35.0),
+        5..=8 => (20.0, 40.0, 75.0, 140.0, 55.0),
+        _ => (30.0, 60.0, 110.0, 200.0, 85.0),
+    };
+    let mut pts: i32 = if copy_gbps < d_max {
+        1
+    } else if copy_gbps < c_max {
+        2
+    } else if copy_gbps < b_max {
+        3
+    } else if copy_gbps < a_max {
+        4
+    } else {
+        5
+    };
+
+    if dram_ns > MEM_DRAM_HIGH_LAT_NS {
+        pts = (pts - 1).max(1);
+    } else if dram_ns <= MEM_DRAM_FAST_LAT_NS && copy_gbps >= boost_min_bw {
+        pts = (pts + 1).min(5);
+    }
+    rank_to_grade(pts as u8)
+}
+
+/// 按结构化 effective_iodepth 分三档给磁盘定级（高并发 QD32..64 / 中并发 QD8..16 / 低并发 QD1..2）
+pub fn disk_grade(effective_iodepth: usize, iops: f64, bw1m: f64) -> Grade {
+    if effective_iodepth >= 32 {
+        if iops >= 80_000.0 || (iops >= 45_000.0 && bw1m >= 1_500.0) {
+            Grade::S
+        } else if iops >= 35_000.0 || (iops >= 20_000.0 && bw1m >= 800.0) {
+            Grade::A
+        } else if iops >= 12_000.0 || (iops >= 6_000.0 && bw1m >= 300.0) {
+            Grade::B
+        } else if iops >= 3_000.0 || bw1m >= 100.0 {
+            Grade::C
+        } else {
+            Grade::D
+        }
+    } else if effective_iodepth >= 8 {
+        if iops >= 55_000.0 || (iops >= 35_000.0 && bw1m >= 1_500.0) {
+            Grade::S
+        } else if iops >= 22_000.0 || (iops >= 14_000.0 && bw1m >= 750.0) {
+            Grade::A
+        } else if iops >= 8_000.0 || (iops >= 4_000.0 && bw1m >= 250.0) {
+            Grade::B
+        } else if iops >= 2_000.0 || bw1m >= 80.0 {
+            Grade::C
+        } else {
+            Grade::D
+        }
+    } else if iops >= 12_000.0 {
+        Grade::A
+    } else if iops >= 5_000.0 {
+        Grade::B
+    } else if iops >= 1_500.0 {
+        Grade::C
+    } else {
+        Grade::D
+    }
+}
+
+/// iperf3 使用区域中位数定级，并按节点完整性封顶
+pub fn net_iperf3_grade(
+    basis_mbps: f64,
+    total_nodes: usize,
+    failed_nodes: usize,
+    partial_nodes: usize,
+) -> Grade {
+    let full_ok_nodes = total_nodes.saturating_sub(failed_nodes + partial_nodes);
+    let has_incomplete_region = failed_nodes > 0 || partial_nodes > 0;
+
+    let mut grade = if basis_mbps >= 1_500.0 {
+        Grade::S
+    } else if basis_mbps >= 700.0 {
+        Grade::A
+    } else if basis_mbps >= 250.0 {
+        Grade::B
+    } else if basis_mbps >= 80.0 {
+        Grade::C
+    } else {
+        Grade::D
+    };
+
+    if total_nodes >= 2 && full_ok_nodes * 2 < total_nodes {
+        if grade.rank() > Grade::C.rank() {
+            grade = Grade::C;
+        }
+    } else if has_incomplete_region && grade.rank() > Grade::B.rank() {
+        grade = Grade::B;
+    }
+    grade
+}
+
+pub fn score_to_grade(score: f64, d_max: f64, c_max: f64, b_max: f64, a_max: f64) -> Grade {
+    if score < d_max {
+        Grade::D
+    } else if score < c_max {
+        Grade::C
+    } else if score < b_max {
+        Grade::B
+    } else if score < a_max {
+        Grade::A
+    } else {
+        Grade::S
+    }
+}
+
+pub fn rank_to_grade(r: u8) -> Grade {
+    match r {
+        0 => Grade::Na,
+        1 => Grade::D,
+        2 => Grade::C,
+        3 => Grade::B,
+        4 => Grade::A,
+        _ => Grade::S,
+    }
+}
