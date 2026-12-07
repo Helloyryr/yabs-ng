@@ -1,0 +1,266 @@
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+use yabs_report::style::ColorMode;
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ColorArg {
+    Auto,
+    Always,
+    Never,
+}
+
+impl From<ColorArg> for ColorMode {
+    fn from(v: ColorArg) -> Self {
+        match v {
+            ColorArg::Auto => ColorMode::Auto,
+            ColorArg::Always => ColorMode::Always,
+            ColorArg::Never => ColorMode::Never,
+        }
+    }
+}
+
+#[derive(Parser)]
+#[command(
+    name = "yabs-ng",
+    version,
+    about = "Deterministic Linux Performance Instrument (Offline-First & Privacy-by-Design)"
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    /// Quick profile (default): ~10s CPU, 2s/block disk, 3-region net (when --net), zero file litter
+    #[arg(long, default_value_t = false, conflicts_with = "full")]
+    pub quick: bool,
+    /// Full audit profile: 30s sustained CPU, 4s/block disk, all-region net, auto HTML + JSON reports
+    #[arg(long, default_value_t = false, conflicts_with = "quick")]
+    pub full: bool,
+    /// Enable network tests (failover probe + iperf3 throughput if available)
+    #[arg(long, default_value_t = false, conflicts_with = "offline")]
+    pub net: bool,
+    /// Force strictly offline mode (zero network requests, even with --full)
+    #[arg(long, default_value_t = false, conflicts_with = "net")]
+    pub offline: bool,
+    /// Reduce network locations to 3 primary regions (EU-West, US-East, AP-East)
+    #[arg(short = 'r', long, default_value_t = false, conflicts_with = "all_regions")]
+    pub reduce_net: bool,
+    /// Probe all 5 global regions even in --quick --net mode
+    #[arg(long, default_value_t = false, conflicts_with = "reduce_net")]
+    pub all_regions: bool,
+    /// Only run TCP RTT failover probes (skip iperf3 bandwidth transfers)
+    #[arg(long, default_value_t = false)]
+    pub rtt_only: bool,
+    /// Force IPv4 only for network probes and iperf3 (default: auto dual-stack)
+    #[arg(short = '4', long, default_value_t = false, conflicts_with = "ipv6")]
+    pub ipv4: bool,
+    /// Force IPv6 only for network probes and iperf3 (default: auto dual-stack)
+    #[arg(short = '6', long, default_value_t = false, conflicts_with = "ipv4")]
+    pub ipv6: bool,
+    /// Run official Geekbench 6 or 7 wrapped with 1Hz isolated telemetry
+    #[arg(long, value_parser = parse_gb_version)]
+    pub gb: Option<u8>,
+    /// Explicitly allow uploading results (required for unlicensed Geekbench Tryout)
+    #[arg(long, default_value_t = false)]
+    pub upload: bool,
+    /// Path to Geekbench Pro license file ('<email> <key>') for offline --no-upload scoring
+    #[arg(long)]
+    pub gb_license: Option<PathBuf>,
+    /// Pin expected SHA256 for downloaded Geekbench tarball (zero-trust gate)
+    #[arg(long)]
+    pub gb_sha256: Option<String>,
+    /// Timeout in seconds for official Geekbench execution (default 1800s / 30m)
+    #[arg(long, default_value_t = 1800)]
+    pub gb_timeout: u64,
+    /// Fetch ephemeral static fio/iperf3 binaries if not installed locally (wiped on exit)
+    #[arg(long, default_value_t = false)]
+    pub fetch_tools: bool,
+    /// Path to Ed25519-signed component manifest JSON for zero-trust tool fetching
+    #[arg(long)]
+    pub manifest: Option<PathBuf>,
+    /// Hex-encoded Ed25519 signature for --manifest
+    #[arg(long)]
+    pub manifest_sig: Option<String>,
+    /// Hex-encoded Ed25519 public key for --manifest
+    #[arg(long)]
+    pub pubkey: Option<String>,
+    /// Explicitly allow downloading unpinned upstream tools (SHA256 still recorded in envelope)
+    #[arg(long, default_value_t = false)]
+    pub allow_unverified_download: bool,
+    /// Disable privacy redaction (redaction is ON by default)
+    #[arg(long, default_value_t = false)]
+    pub no_redact: bool,
+    /// Deterministic PRNG seed (decimal or 0x hex)
+    #[arg(long, default_value_t = 0x5941_4253, value_parser = parse_seed)]
+    pub seed: u64,
+    /// Override multi-core sustained native CPU duration in seconds (default: 8s quick / 30s full)
+    #[arg(long)]
+    pub cpu_secs: Option<u64>,
+    /// Override disk test file size in MiB (default determined by preflight guard)
+    #[arg(long)]
+    pub disk_mb: Option<u64>,
+    /// Directory for temporary disk benchmark file (auto-avoids tmpfs/NFS by default)
+    #[arg(long)]
+    pub disk_dir: Option<PathBuf>,
+    /// Force built-in native io_uring / multi-thread O_DIRECT disk engine even if fio is available
+    #[arg(long, default_value_t = false)]
+    pub force_native_disk: bool,
+    /// Skip memory bandwidth & cache latency benchmark
+    #[arg(long, default_value_t = false)]
+    pub skip_mem: bool,
+    /// Skip disk benchmark
+    #[arg(long, default_value_t = false)]
+    pub skip_disk: bool,
+    /// Write JSON provenance report to path (pass "-" for pure JSON stdout)
+    #[arg(long)]
+    pub json_out: Option<PathBuf>,
+    /// Disable automatic local JSON report generation in --full mode
+    #[arg(long, default_value_t = false)]
+    pub no_json: bool,
+    /// Generate a self-contained HTML/SVG report in current directory (automatic in --full)
+    #[arg(long, default_value_t = false, conflicts_with = "no_html")]
+    pub html: bool,
+    /// Write self-contained HTML/SVG audit report to explicit path
+    #[arg(long)]
+    pub html_out: Option<PathBuf>,
+    /// Disable automatic local HTML/SVG report generation
+    #[arg(long, default_value_t = false)]
+    pub no_html: bool,
+    /// Terminal ANSI color policy (auto respects TTY and NO_COLOR)
+    #[arg(long, value_enum, default_value_t = ColorArg::Auto)]
+    pub color: ColorArg,
+    /// Exit with code 2 if dynamic stability downgrade is triggered
+    #[arg(long, default_value_t = false)]
+    pub fail_on_downgrade: bool,
+}
+
+#[derive(Subcommand)]
+pub enum Commands {
+    /// Run deterministic benchmark suite (default: --quick zero-litter; pass --full for deep audit)
+    Run(RunArgs),
+    /// Inspect hardware ABI, cgroup quotas, isolation plan and preflight guard
+    InspectEnv {
+        #[arg(long, default_value_t = 0x5941_4253, value_parser = parse_seed)]
+        seed: u64,
+        #[arg(long, default_value_t = 0)]
+        probe_secs: u64,
+        #[arg(long, default_value_t = false)]
+        no_redact: bool,
+    },
+    /// Diff two JSON provenance reports (environment drift + performance regression)
+    Diff {
+        baseline: PathBuf,
+        current: PathBuf,
+        /// Exit with code 3 if BREAKING environment drift is detected
+        #[arg(long, default_value_t = false)]
+        fail_on_drift: bool,
+        /// Exit with code 5 if single-core or multi-core score drops beyond threshold
+        #[arg(long, default_value_t = false)]
+        fail_on_regression: bool,
+        /// Regression alert threshold percentage (default 10.0%)
+        #[arg(long, default_value_t = 10.0)]
+        regression_threshold_pct: f64,
+    },
+    /// Verify artifact SHA256 or Ed25519-signed component manifest (zero-trust gate)
+    Verify {
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        sha256: Option<String>,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[arg(long)]
+        sig: Option<String>,
+        #[arg(long)]
+        pubkey: Option<String>,
+    },
+    /// Demo dynamic downgrade verdict engine locally
+    DemoVerdict,
+}
+
+pub fn parse_gb_version(raw: &str) -> Result<u8, String> {
+    match raw.trim() {
+        "6" => Ok(6),
+        "7" => Ok(7),
+        _ => Err(format!(
+            "unsupported Geekbench version '{raw}' (supported: 6, 7)"
+        )),
+    }
+}
+
+pub fn parse_seed(raw: &str) -> Result<u64, String> {
+    let s = raw.trim();
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).map_err(|e| format!("invalid hex seed '{raw}': {e}"))
+    } else {
+        s.parse::<u64>()
+            .map_err(|e| format!("invalid decimal seed '{raw}': {e}"))
+    }
+}
+
+pub fn format_run_profile(full: bool, gb: Option<u8>, custom_overrides: bool) -> String {
+    let base = match (full, custom_overrides) {
+        (true, false) => "Full",
+        (true, true) => "Full·Custom",
+        (false, false) => "Quick",
+        (false, true) => "Custom",
+    };
+    match gb {
+        Some(v) => format!("{base}·GB{v}"),
+        None => base.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_decimal_and_hex_seeds_and_gb_version() {
+        assert_eq!(parse_seed("0x59414253").unwrap(), 0x5941_4253);
+        assert_eq!(parse_seed("0X12345678").unwrap(), 0x1234_5678);
+        assert_eq!(parse_seed("42").unwrap(), 42);
+        assert!(parse_seed("0xZZZ").is_err());
+        assert_eq!(parse_gb_version("6").unwrap(), 6);
+        assert_eq!(parse_gb_version("7").unwrap(), 7);
+        assert!(parse_gb_version("4").is_err());
+    }
+
+    #[test]
+    fn formats_run_profile_labels() {
+        assert_eq!(format_run_profile(false, None, false), "Quick");
+        assert_eq!(format_run_profile(true, None, false), "Full");
+        assert_eq!(format_run_profile(false, Some(6), false), "Quick·GB6");
+        assert_eq!(format_run_profile(true, Some(7), false), "Full·GB7");
+        assert_eq!(format_run_profile(false, None, true), "Custom");
+        assert_eq!(format_run_profile(true, None, true), "Full·Custom");
+        assert_eq!(format_run_profile(true, Some(6), true), "Full·Custom·GB6");
+    }
+
+    #[test]
+    fn parses_run_subcommand_flags() {
+        let parsed = Cli::try_parse_from([
+            "yabs-ng",
+            "run",
+            "--full",
+            "--offline",
+            "--skip-disk",
+            "--cpu-secs",
+            "4",
+            "--color",
+            "never",
+        ])
+        .expect("parse run flags");
+        match parsed.command {
+            Commands::Run(args) => {
+                assert!(args.full);
+                assert!(args.offline);
+                assert!(args.skip_disk);
+                assert_eq!(args.cpu_secs, Some(4));
+            }
+            _ => panic!("expected Run command"),
+        }
+    }
+}
