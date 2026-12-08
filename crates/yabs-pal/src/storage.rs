@@ -39,7 +39,29 @@ pub fn detect_non_local_fs(path: &Path) -> Option<&'static str> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub fn detect_non_local_fs(path: &Path) -> Option<&'static str> {
+    use std::ffi::CStr;
+    use std::os::unix::ffi::OsStrExt;
+    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: statfs fills a writable POD struct for this NUL-terminated path.
+    let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(path.as_ptr(), &mut stats) } != 0 {
+        return None;
+    }
+    // SAFETY: the fixed array is fully initialized. Bounded slicing handles a missing NUL.
+    let name = unsafe { std::slice::from_raw_parts(stats.f_fstypename.as_ptr().cast(), stats.f_fstypename.len()) };
+    let name = CStr::from_bytes_until_nul(name).ok()?.to_bytes();
+    match name {
+        b"nfs" => Some("NFS (network)"),
+        b"smbfs" => Some("SMB (network)"),
+        b"webdav" | b"afpfs" => Some("network filesystem"),
+        _ if stats.f_flags & libc::MNT_LOCAL as u32 == 0 => Some("nonlocal filesystem"),
+        _ => None,
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn detect_non_local_fs(_path: &Path) -> Option<&'static str> {
     None
 }
@@ -188,8 +210,16 @@ pub fn statvfs_bytes(_path: &str) -> Option<(u64, u64)> {
 
 pub fn collect_storage_info(workdir: &Path) -> StorageInfo {
     let workdir_str = workdir.to_string_lossy();
-    let workdir_avail_bytes = statvfs_bytes(&workdir_str).map(|(_, a)| a).unwrap_or(0);
+    let (workdir_bytes, workdir_avail_bytes) = statvfs_bytes(&workdir_str).unwrap_or_default();
 
+    if !cfg!(target_os = "linux") {
+        return StorageInfo {
+            total_local_disk_bytes: if detect_non_local_fs(workdir).is_none() { workdir_bytes } else { 0 },
+            workdir_avail_bytes,
+            zfs_detected: false,
+            zfs_recommended_min_gb: None,
+        };
+    }
     let total_local_disk_bytes = fs::read_to_string("/proc/mounts")
         .map(|content| {
             extract_unique_local_mounts(&content)
@@ -197,7 +227,7 @@ pub fn collect_storage_info(workdir: &Path) -> StorageInfo {
                 .filter_map(|(_, mnt)| statvfs_bytes(&mnt).map(|(total, _)| total))
                 .sum()
         })
-        .unwrap_or_else(|_| statvfs_bytes(&workdir_str).map(|(t, _)| t).unwrap_or(0));
+        .unwrap_or(workdir_bytes);
 
     let zfs_recommended_min_gb = fs::read_to_string("/sys/module/zfs/parameters/spa_asize_inflation")
         .ok()

@@ -6,28 +6,152 @@
     "schema_version", "tool_version", "suite_revision", "envelope", "system", "preflight",
     "cpu", "memory", "stability", "telemetry_series", "verdict", "disk", "network", "timings"
   ],
+  "allOf": [{
+    "if": { "properties": { "schema_version": { "pattern": "^1\\.([2-9]|[1-9][0-9]+)\\." } } },
+    "then": {
+      "properties": {
+        "system": { "required": ["os", "arch", "kernel_release", "clocksource"] },
+        "cpu": {
+          "required": ["score_scale", "engine", "duration_secs"],
+          "if": { "properties": { "score_scale": { "const": "native_index" } } },
+          "then": {
+            "required": ["method"],
+            "properties": { "method": { "required": ["native_kernel"] } }
+          }
+        },
+        "preflight": { "required": ["cpu_engine", "cpu_threads", "disk_test_size_mb", "disk_iodepth", "skip_disk", "degraded", "notes"] },
+        "network": { "required": ["offline_skipped", "iperf3_used", "note", "nodes"] },
+        "timings": { "required": ["preflight_ms", "cpu_ms", "memory_ms", "disk_ms", "network_ms", "total_ms"] }
+      }
+    }
+  }],
   "properties": {
-    "schema_version": { "type": "string", "pattern": "^1\\.[0-9]+\\.[0-9]+$" },
+    "schema_version": { "type": "string", "pattern": "^1\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$" },
     "tool_version": { "type": "string", "minLength": 1 },
     "suite_revision": { "type": "integer", "minimum": 1 },
     "envelope": {
       "type": "object",
       "required": ["tool_version", "binary_sha256", "prng_seed", "kernel_release", "arch", "isolation_mode", "redacted", "observer_cpu_overhead_pct"],
-      "properties": { "observer_cpu_overhead_pct": { "$ref": "#/definitions/metric" } }
+      "properties": {
+        "tool_version": { "type": "string", "minLength": 1 },
+        "run_profile": { "type": "string" },
+        "binary_sha256": { "type": "string" },
+        "prng_seed": { "$ref": "#/definitions/count" },
+        "timestamp_utc": { "type": "string" },
+        "kernel_release": { "type": "string" },
+        "arch": { "type": "string" },
+        "isolation_mode": { "$ref": "#/definitions/isolation_mode" },
+        "observer_cpu_overhead_pct": { "$ref": "#/definitions/metric" },
+        "cgroup_cpu_quota": { "$ref": "#/definitions/optional_nonnegative" },
+        "cgroup_mem_limit_bytes": { "$ref": "#/definitions/optional_count" },
+        "cpuset_effective": { "type": "string" },
+        "scaling_governor": { "type": "string" },
+        "numa_nodes": { "$ref": "#/definitions/id_list" },
+        "cpu_mitigations_hash": { "type": "string" },
+        "external_tools": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "source", "sha256", "verified"],
+            "properties": {
+              "name": { "type": "string" },
+              "source": { "type": "string" },
+              "sha256": { "type": "string" },
+              "verified": { "type": "boolean" }
+            }
+          }
+        },
+        "redacted": { "type": "boolean" }
+      }
     },
     "system": {
       "type": "object",
       "required": ["cpu", "memory", "storage", "virt", "distro"],
       "properties": {
+        "distro": { "type": "string" },
+        "os": { "type": "string", "minLength": 1 },
+        "kernel_release": { "type": "string" },
+        "arch": { "type": "string" },
+        "uptime_secs": { "$ref": "#/definitions/count" },
+        "clocksource": {
+          "allOf": [
+            { "$ref": "#/definitions/observation" },
+            { "if": { "properties": { "state": { "const": "measured" } } },
+              "then": { "properties": { "value": { "type": "string" } } } }
+          ]
+        },
+        "host": {
+          "type": "object",
+          "properties": {
+            "hostname": { "type": "string" },
+            "primary_ip": { "$ref": "#/definitions/optional_string" },
+            "secondary_ip": { "$ref": "#/definitions/optional_string" },
+            "ipv4_nat": { "type": "boolean" },
+            "product_uuid": { "$ref": "#/definitions/optional_string" },
+            "bios_serial": { "$ref": "#/definitions/optional_string" }
+          }
+        },
+        "cpu": {
+          "type": "object",
+          "properties": {
+            "model_name": { "type": "string" },
+            "logical_cores": { "$ref": "#/definitions/count" },
+            "available_cpus": { "$ref": "#/definitions/id_list" },
+            "physical_cores": { "$ref": "#/definitions/optional_count" },
+            "max_freq_mhz": { "$ref": "#/definitions/optional_count" },
+            "scaling_governor": { "type": "string" },
+            "aes_supported": { "type": "boolean" },
+            "virt_extensions": { "type": "boolean" },
+            "avx2_supported": { "type": "boolean" },
+            "avx512_supported": { "type": "boolean" },
+            "neon_supported": { "type": "boolean" },
+            "sve_supported": { "type": "boolean" },
+            "crc32_supported": { "type": "boolean" },
+            "numa_nodes": { "$ref": "#/definitions/id_list" },
+            "mitigations_summary": { "type": "string" },
+            "mitigations_hash": { "type": "string" },
+            "mitigations": {
+              "type": "array",
+              "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "string" } }
+            }
+          }
+        },
+        "memory": {
+          "type": "object",
+          "properties": {
+            "total_bytes": { "$ref": "#/definitions/count" },
+            "available_bytes": { "$ref": "#/definitions/count" },
+            "swap_total_bytes": { "$ref": "#/definitions/count" },
+            "cgroup_limit_bytes": { "$ref": "#/definitions/optional_count" },
+            "cgroup_current_bytes": { "$ref": "#/definitions/optional_count" },
+            "effective_available_bytes": { "$ref": "#/definitions/optional_count" }
+          }
+        },
+        "storage": {
+          "type": "object",
+          "properties": {
+            "total_local_disk_bytes": { "$ref": "#/definitions/count" },
+            "workdir_avail_bytes": { "$ref": "#/definitions/count" },
+            "zfs_detected": { "type": "boolean" },
+            "zfs_recommended_min_gb": { "$ref": "#/definitions/optional_count" }
+          }
+        },
+        "cgroup_cpu_quota": { "$ref": "#/definitions/optional_nonnegative" },
+        "cgroup_v2_path": { "$ref": "#/definitions/optional_string" },
         "virt": {
           "type": "object",
           "properties": {
+            "hypervisor": { "type": "string" },
+            "is_container": { "type": "boolean" },
+            "virtio_balloon_present": { "type": "boolean" },
+            "ksm_enabled": { "type": "boolean" },
+            "oversell_signals": { "$ref": "#/definitions/string_list" },
             "layers": {
               "type": "object",
               "required": ["containers", "hypervisor", "cloud", "resource_controls"],
               "properties": {
-                "containers": { "$ref": "#/definitions/observation" },
-                "hypervisor": { "$ref": "#/definitions/observation" },
+                "containers": { "$ref": "#/definitions/container_metric" },
+                "hypervisor": { "$ref": "#/definitions/hypervisor_metric" },
                 "cloud": { "enum": [null, "aws", "azure", "google_cloud"] },
                 "resource_controls": {
                   "type": "object",
@@ -46,7 +170,18 @@
         }
       }
     },
-    "preflight": { "type": "object" },
+    "preflight": {
+      "type": "object",
+      "properties": {
+        "cpu_engine": { "type": "string" },
+        "cpu_threads": { "type": "integer", "minimum": 1 },
+        "disk_test_size_mb": { "$ref": "#/definitions/count" },
+        "disk_iodepth": { "$ref": "#/definitions/count" },
+        "skip_disk": { "type": "boolean" },
+        "degraded": { "type": "boolean" },
+        "notes": { "$ref": "#/definitions/string_list" }
+      }
+    },
     "cpu": {
       "type": "object",
       "required": [
@@ -54,11 +189,17 @@
         "burst_score", "sustained_p50_score", "sustained_p95_floor_score", "burst_to_sustained_decay_pct"
       ],
       "properties": {
+        "engine": { "type": "string" },
         "score_label": { "type": "string", "minLength": 1 },
+        "score_scale": { "enum": ["native_index", "geekbench_5", "geekbench_6", "geekbench_7"] },
         "threads_used": { "type": "integer", "minimum": 1 },
+        "single_core_ops_per_sec": { "$ref": "#/definitions/nonnegative" },
+        "multi_core_ops_per_sec": { "$ref": "#/definitions/nonnegative" },
         "single_core_score": { "$ref": "#/definitions/nonnegative" },
         "multi_core_score": { "$ref": "#/definitions/nonnegative" },
         "telemetry_samples": { "type": "integer", "minimum": 0 },
+        "duration_secs": { "$ref": "#/definitions/count" },
+        "result_url": { "$ref": "#/definitions/optional_string" },
         "burst_score": { "$ref": "#/definitions/metric" },
         "sustained_p50_score": { "$ref": "#/definitions/metric" },
         "sustained_p95_floor_score": { "$ref": "#/definitions/metric" },
@@ -67,6 +208,7 @@
           "type": "object",
           "required": ["single_warmup_ms", "multi_warmup_ms", "single_window_ms", "multi_window_ms", "multi_throughput_cv_pct"],
           "properties": {
+            "native_kernel": { "enum": ["scalar", "avx2_fma", "neon"] },
             "single_warmup_ms": { "type": "integer", "minimum": 0 },
             "multi_warmup_ms": { "type": "integer", "minimum": 0 },
             "single_window_ms": { "type": "integer", "minimum": 0 },
@@ -79,7 +221,14 @@
     "memory": {
       "type": ["object", "null"],
       "properties": {
+        "engine": { "type": "string" },
+        "threads_used": { "$ref": "#/definitions/count" },
+        "buffer_mb": { "$ref": "#/definitions/count" },
+        "seq_read_gbps": { "$ref": "#/definitions/nonnegative" },
+        "seq_write_gbps": { "$ref": "#/definitions/nonnegative" },
         "seq_copy_gbps": { "$ref": "#/definitions/nonnegative" },
+        "l3_bypassed": { "type": ["boolean", "null"] },
+        "skipped_reason": { "$ref": "#/definitions/optional_string" },
         "l1_lat_ns": { "type": ["number", "null"], "minimum": 0 },
         "l2_lat_ns": { "type": ["number", "null"], "minimum": 0 },
         "l3_lat_ns": { "type": ["number", "null"], "minimum": 0 },
@@ -89,10 +238,21 @@
           "required": ["allocation_budget_bytes", "dram_target_bytes", "bytes_per_bandwidth_array", "cache", "latency"],
           "properties": {
             "allocation_budget_bytes": { "type": "integer", "minimum": 0 },
+            "available_memory_bytes": { "$ref": "#/definitions/optional_count" },
             "dram_target_bytes": { "type": "integer", "minimum": 1 },
             "bytes_per_bandwidth_array": { "type": "integer", "minimum": 0 },
             "bandwidth_target_array_bytes": { "type": ["integer", "null"], "minimum": 1 },
-            "cache": { "type": "object" },
+            "bandwidth_llc_bytes": { "$ref": "#/definitions/optional_count" },
+            "latency_cpu": { "$ref": "#/definitions/optional_count" },
+            "cache": {
+              "type": "object",
+              "properties": {
+                "l1d_bytes": { "$ref": "#/definitions/optional_count" },
+                "l2_bytes": { "$ref": "#/definitions/optional_count" },
+                "llc_bytes": { "$ref": "#/definitions/optional_count" },
+                "llc_level": { "$ref": "#/definitions/optional_count" }
+              }
+            },
             "latency": {
               "type": "array",
               "items": {
@@ -126,6 +286,7 @@
         "avg_steal_pct": { "$ref": "#/definitions/metric" },
         "p95_steal_pct": { "$ref": "#/definitions/metric" },
         "max_steal_pct": { "$ref": "#/definitions/metric" },
+        "steal_over_5_secs": { "$ref": "#/definitions/count" },
         "steal_over_5_time_pct": { "$ref": "#/definitions/metric" },
         "cgroup_throttled_pct": { "$ref": "#/definitions/metric" },
         "psi_cpu_some_pct": { "$ref": "#/definitions/metric" },
@@ -133,7 +294,9 @@
         "psi_io_some_pct": { "$ref": "#/definitions/metric" },
         "freq_drop_pct": { "$ref": "#/definitions/metric" },
         "burst_to_sustained_decay_pct": { "$ref": "#/definitions/metric" },
-        "sustained_p95_floor_drop_pct": { "$ref": "#/definitions/metric" }
+        "sustained_p95_floor_drop_pct": { "$ref": "#/definitions/metric" },
+        "sustained_jitter_bad_samples": { "$ref": "#/definitions/count" },
+        "balloon_or_ksm_detected": { "type": "boolean" }
       }
     },
     "telemetry_series": {
@@ -155,8 +318,16 @@
       "type": "object",
       "required": ["downgraded", "final_title", "scorecard"],
       "properties": {
+        "tier": { "enum": ["LowEnd", "MidRange", "HighEnd", "Flagship"] },
+        "tier_name": { "type": "string" },
+        "short_label": { "type": "string" },
+        "archetype": { "type": "string" },
         "downgraded": { "type": "boolean" },
         "final_title": { "type": "string" },
+        "warnings": { "$ref": "#/definitions/string_list" },
+        "watches": { "$ref": "#/definitions/string_list" },
+        "notes": { "$ref": "#/definitions/string_list" },
+        "recommended_uses": { "type": "string" },
         "scorecard": {
           "type": "object",
           "required": ["cpu", "memory", "disk", "network"],
@@ -174,7 +345,13 @@
       "required": ["engine", "direct_io_effective", "psi_io_some_pct", "blocks", "latency_4k"],
       "properties": {
         "engine": { "type": "string" },
+        "queue_depth": { "type": "string" },
+        "effective_iodepth": { "$ref": "#/definitions/count" },
+        "engine_tier": { "enum": ["FioAsync", "NativeUring", "NativeMt", "FioPsync", "Unknown"] },
+        "test_file_size_mb": { "$ref": "#/definitions/count" },
+        "direct_io_requested": { "type": "boolean" },
         "direct_io_effective": { "type": "boolean" },
+        "skipped_reason": { "$ref": "#/definitions/optional_string" },
         "psi_io_some_pct": { "$ref": "#/definitions/metric" },
         "blocks": {
           "type": "array",
@@ -212,11 +389,105 @@
         }
       }
     },
-    "network": { "type": "object" },
-    "timings": { "type": "object" }
+    "network": {
+      "type": "object",
+      "properties": {
+        "offline_skipped": { "type": "boolean" },
+        "iperf3_used": { "type": "boolean" },
+        "note": { "$ref": "#/definitions/optional_string" },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "region": { "type": "string" },
+              "provider": { "type": "string" },
+              "host": { "type": "string" },
+              "port": { "type": "integer", "minimum": 0, "maximum": 65535 },
+              "reachable": { "type": "boolean" },
+              "rtt_ms": { "$ref": "#/definitions/optional_nonnegative" },
+              "send_mbps": { "$ref": "#/definitions/optional_nonnegative" },
+              "recv_mbps": { "$ref": "#/definitions/optional_nonnegative" },
+              "retransmits": { "$ref": "#/definitions/optional_count" },
+              "send_retransmits": { "$ref": "#/definitions/optional_count" },
+              "recv_retransmits": { "$ref": "#/definitions/optional_count" },
+              "failover_used": { "type": "boolean" },
+              "status": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "timings": {
+      "type": "object",
+      "properties": {
+        "preflight_ms": { "$ref": "#/definitions/count" },
+        "cpu_ms": { "$ref": "#/definitions/count" },
+        "memory_ms": { "$ref": "#/definitions/count" },
+        "disk_ms": { "$ref": "#/definitions/count" },
+        "network_ms": { "$ref": "#/definitions/count" },
+        "total_ms": { "$ref": "#/definitions/count" }
+      }
+    }
   },
   "definitions": {
     "nonnegative": { "type": "number", "minimum": 0 },
+    "optional_nonnegative": { "type": ["number", "null"], "minimum": 0 },
+    "count": { "type": "integer", "minimum": 0 },
+    "optional_count": { "type": ["integer", "null"], "minimum": 0 },
+    "optional_string": { "type": ["string", "null"] },
+    "string_list": { "type": "array", "items": { "type": "string" } },
+    "id_list": { "type": "array", "items": { "$ref": "#/definitions/count" } },
+    "isolation_mode": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "StrictPinned": {
+          "type": "object",
+          "required": ["harness_cpu", "workload_cpus"],
+          "properties": {
+            "harness_cpu": { "$ref": "#/definitions/count" },
+            "workload_cpus": { "$ref": "#/definitions/id_list" }
+          }
+        },
+        "LogicalSeparated": {
+          "type": "object",
+          "required": ["harness_cpu"],
+          "properties": { "harness_cpu": { "$ref": "#/definitions/count" } }
+        },
+        "SharedLightweight": { "$ref": "#/definitions/isolation_reason" },
+        "SharedCoreBestEffort": { "$ref": "#/definitions/isolation_reason" }
+      },
+      "additionalProperties": false
+    },
+    "isolation_reason": {
+      "type": "object",
+      "required": ["reason"],
+      "properties": { "reason": { "type": "string" } }
+    },
+    "container_metric": {
+      "allOf": [
+        { "$ref": "#/definitions/observation" },
+        {
+          "if": { "properties": { "state": { "const": "measured" } } },
+          "then": { "properties": { "value": { "type": "array", "items": {
+            "enum": ["docker", "podman", "containerd", "kubernetes", "lxc", "open_vz", "systemd_nspawn", "unknown"]
+          } } } }
+        }
+      ]
+    },
+    "hypervisor_metric": {
+      "allOf": [
+        { "$ref": "#/definitions/observation" },
+        {
+          "if": { "properties": { "state": { "const": "measured" } } },
+          "then": { "properties": { "value": {
+            "enum": ["none_detected", "unknown_guest", "kvm", "hyper_v", "nitro", "xen", "vmware", "bhyve", "virtual_box", "parallels"]
+          } } }
+        }
+      ]
+    },
     "subscore": {
       "type": "object",
       "required": ["grade", "health", "detail"],

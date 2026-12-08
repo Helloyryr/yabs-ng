@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 use yabs_core::bench_model::{
-    CpuBenchResult, DiskBenchResult, DiskBlockResult, DiskEngineTier, FullRunReport,
+    CpuBenchResult, DiskBenchResult, DiskBlockResult, DiskEngineTier, ReportV1,
     MemoryBenchResult, NetworkBenchResult, NetworkNodeProbe, StageTimings, TelemetryPoint,
 };
 use yabs_core::envelope::{IsolationMode, MeasurementEnvelope, ToolProvenance};
@@ -61,13 +61,13 @@ fn assert_snapshot(name: &str, actual: &str) {
     }
 }
 
-fn quick_pass_fixture() -> FullRunReport {
-    FullRunReport {
+fn quick_pass_fixture() -> ReportV1 {
+    ReportV1 {
         schema_version: yabs_core::bench_model::REPORT_SCHEMA_VERSION.into(),
-        tool_version: "0.9.0".into(),
+        tool_version: "1.0.0".into(),
         suite_revision: yabs_core::bench_model::SUITE_REVISION,
         envelope: MeasurementEnvelope {
-            tool_version: "0.9.0".to_string(),
+            tool_version: "1.0.0".to_string(),
             run_profile: "Quick".to_string(),
             binary_sha256: "088570f3111122223333444455556666777788889999aaaabbbbccccdddd572b"
                 .to_string(),
@@ -98,6 +98,7 @@ fn quick_pass_fixture() -> FullRunReport {
                 bios_serial: None,
             },
             distro: "Debian GNU/Linux 13 (trixie)".to_string(),
+            os: None,
             kernel_release: "6.12.38+deb13-amd64".to_string(),
             arch: "x86_64".to_string(),
             clocksource: Metric::Measured("tsc".into()),
@@ -158,6 +159,7 @@ fn quick_pass_fixture() -> FullRunReport {
         cpu: CpuBenchResult {
             engine: "native-chacha-mix".to_string(),
             score_label: "Native Index · AVX2".to_string(),
+            score_scale: None,
             threads_used: 1,
             single_core_ops_per_sec: 1_334_700.0,
             multi_core_ops_per_sec: 1_306_800.0,
@@ -365,7 +367,7 @@ fn quick_pass_fixture() -> FullRunReport {
     }
 }
 
-fn full_warn_fixture() -> FullRunReport {
+fn full_warn_fixture() -> ReportV1 {
     let mut r = quick_pass_fixture();
     r.envelope.run_profile = "Full".to_string();
     r.envelope.kernel_release = "6.8.0-151-generic".to_string();
@@ -630,7 +632,7 @@ fn full_warn_fixture() -> FullRunReport {
     r
 }
 
-fn cpu_only_fixture() -> FullRunReport {
+fn cpu_only_fixture() -> ReportV1 {
     let mut r = quick_pass_fixture();
     r.envelope.run_profile = "Custom".to_string();
     r.preflight.notes.clear();
@@ -793,4 +795,22 @@ fn explicit_views_and_ascii_keep_the_same_measurement() {
     let md = yabs_report::markdown::render_markdown(&report);
     assert!(md.contains("| CPU |"));
     assert!(md.contains("PMD THP") && md.contains("Measurement details"));
+}
+
+#[test]
+fn darwin_report_renders_both_views_from_the_golden_json() {
+    let report: ReportV1 =
+        serde_json::from_str(include_str!("../../../schema/fixtures/macos-arm64.json")).unwrap();
+    for (name, width, view, ascii) in [
+        ("macos_simple_50.txt", 50, TerminalView::Simple, true),
+        ("macos_audit_88.txt", 88, TerminalView::Audit, false),
+    ] {
+        let out = render_terminal_with_options(&report, &[], RenderOptions {
+            width, view, ascii, color: false,
+        });
+        assert!(out.contains("macOS") && out.contains("NEON"));
+        assert_eq!(out.contains("unsupported platform"), view == TerminalView::Audit);
+        assert_max_width(&out, width);
+        assert_snapshot(name, &out);
+    }
 }

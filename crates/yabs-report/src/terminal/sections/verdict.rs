@@ -3,10 +3,10 @@ use crate::format::{format_duration_ms};
 use crate::style::{Styler};
 use crate::terminal::primitives::{format_subscore_badge, wrap_plain_text, write_box_row, write_box_segments, write_kv_plain, write_kv_segments, write_section_header};
 use crate::terminal::table::{render_verdict_compact};
-use yabs_core::bench_model::{FullRunReport};
+use yabs_core::bench_model::{ReportV1};
 use crate::terminal::RenderCtx;
 
-pub(crate) fn render_verdict_and_footer(out: &mut String, report: &FullRunReport, artifacts: &[(&str, String)], ctx: &RenderCtx) {
+pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, artifacts: &[(&str, String)], ctx: &RenderCtx) {
     let width = ctx.width;
     let compact = ctx.compact;
     let full_audit = ctx.full_audit;

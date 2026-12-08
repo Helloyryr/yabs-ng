@@ -3,14 +3,14 @@ use crate::format::{
     format_metric, format_net_mbps, memory_bandwidth_scope, memory_latency, memory_region, resolve_run_profile, short_hash, thp_backing, virt_controls, virt_environment,
 };
 use std::fmt::Write;
-use yabs_core::bench_model::{FullRunReport, TelemetryPoint};
+use yabs_core::bench_model::{ReportV1, TelemetryPoint};
 use yabs_core::envelope::IsolationMode;
 use yabs_core::rating::{HealthStatus, SubScore, Tier};
 
 const REPORT_TEMPLATE: &str = include_str!("templates/report.html");
 const MAX_SVG_POINTS: usize = 120;
 
-pub fn render_html(report: &FullRunReport) -> String {
+pub fn render_html(report: &ReportV1) -> String {
     let env = &report.envelope;
     let cpu = &report.cpu;
     let st = &report.stability;
@@ -260,7 +260,7 @@ fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
     )
 }
 
-fn render_radar_svg(report: &FullRunReport) -> String {
+fn render_radar_svg(report: &ReportV1) -> String {
     let cx = 200.0f64;
     let cy = 112.0f64;
     let radius = 78.0f64;
@@ -335,7 +335,7 @@ fn render_radar_svg(report: &FullRunReport) -> String {
     )
 }
 
-fn render_memory_html(report: &FullRunReport) -> String {
+fn render_memory_html(report: &ReportV1) -> String {
     let Some(mem) = &report.memory else {
         return String::new();
     };
@@ -377,7 +377,7 @@ fn render_memory_html(report: &FullRunReport) -> String {
     body
 }
 
-fn render_disk_html(report: &FullRunReport) -> String {
+fn render_disk_html(report: &ReportV1) -> String {
     if let Some(reason) = &report.disk.skipped_reason {
         return format!("<p class=\"mono\">{}</p>", escape_html(reason));
     }
@@ -416,7 +416,7 @@ fn render_disk_html(report: &FullRunReport) -> String {
     s
 }
 
-fn render_net_html(report: &FullRunReport) -> String {
+fn render_net_html(report: &ReportV1) -> String {
     if report.network.offline_skipped {
         return "<p class=\"mono\">Offline-first policy active: zero external network requests executed.</p>".to_string();
     }
@@ -466,7 +466,7 @@ fn render_net_html(report: &FullRunReport) -> String {
     s
 }
 
-fn render_envelope_rows(report: &FullRunReport) -> String {
+fn render_envelope_rows(report: &ReportV1) -> String {
     let e = &report.envelope;
     let s = &report.system;
     let t = &report.timings;

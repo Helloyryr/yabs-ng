@@ -96,9 +96,15 @@ pub fn unix_secs_to_rfc3339(secs: u64) -> String {
 pub fn collect_host_identity() -> yabs_core::model::HostIdentity {
     let hostname = read_hostname();
     let (primary_ip, secondary_ip, ipv4_nat) = detect_local_route_ips();
-    let product_uuid = read_trimmed("/sys/class/dmi/id/product_uuid");
-    let bios_serial = read_trimmed("/sys/class/dmi/id/product_serial")
-        .or_else(|| read_trimmed("/sys/class/dmi/id/board_serial"));
+    let (product_uuid, bios_serial) = if cfg!(target_os = "linux") {
+        (
+            read_trimmed("/sys/class/dmi/id/product_uuid"),
+            read_trimmed("/sys/class/dmi/id/product_serial")
+                .or_else(|| read_trimmed("/sys/class/dmi/id/board_serial")),
+        )
+    } else {
+        (None, None)
+    };
 
     yabs_core::model::HostIdentity {
         hostname,

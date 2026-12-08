@@ -41,19 +41,19 @@ pub fn start_isolated_sampler(
         .spawn(move || {
             let affinity_applied = match cfg.harness_cpu {
                 Some(cpu_id) => {
-                    yabs_sys::affinity::pin_current_thread_to_cpu(cpu_id).unwrap_or(false)
+                    yabs_pal::affinity::pin_current_thread_to_cpu(cpu_id).unwrap_or(false)
                 }
                 None => false,
             };
             if !affinity_applied {
-                yabs_sys::affinity::lower_current_thread_priority();
+                yabs_pal::affinity::lower_current_thread_priority();
             }
 
             let mut readers = HotReaders::open(cfg.cgroup_v2_dir.as_deref(), &cfg.monitor_cpus);
             let mut samples = Vec::with_capacity(cfg.expected_secs.min(3600));
 
             let wall_start = Instant::now();
-            let cpu_ns_start = yabs_sys::affinity::thread_cputime_ns();
+            let cpu_ns_start = yabs_pal::affinity::thread_cputime_ns();
 
             let mut prev_steal = readers.sample_steal_ticks();
             let mut prev_thr = readers.sample_cgroup_throttled_us();
@@ -105,7 +105,7 @@ pub fn start_isolated_sampler(
                 prev_ops = cur_ops;
             }
 
-            let cpu_ns_used = counter_delta(cpu_ns_start, yabs_sys::affinity::thread_cputime_ns());
+            let cpu_ns_used = counter_delta(cpu_ns_start, yabs_pal::affinity::thread_cputime_ns());
             let wall_ns = wall_start.elapsed().as_nanos().max(1) as f64;
             let overhead_pct = cpu_ns_used.map(|ns| ns as f64 / wall_ns * 100.0);
 

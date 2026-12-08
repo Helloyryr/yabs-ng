@@ -289,6 +289,11 @@ pub fn run_geekbench_with_telemetry(
     let cpu_res = CpuBenchResult {
         engine: format!("{bin_name} (official, {mode_flag})"),
         score_label: label,
+        score_scale: Some(if cfg.major_version == 7 {
+            yabs_core::rating::ScoreScale::Geekbench7
+        } else {
+            yabs_core::rating::ScoreScale::Geekbench6
+        }),
         threads_used: fp.cpu.available_cpus.len().max(1),
         single_core_ops_per_sec: 0.0,
         multi_core_ops_per_sec: 0.0,

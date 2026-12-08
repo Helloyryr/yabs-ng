@@ -9,9 +9,9 @@ use crate::terminal::table::{
 };
 use crate::terminal::RenderCtx;
 use std::fmt::Write;
-use yabs_core::bench_model::FullRunReport;
+use yabs_core::bench_model::ReportV1;
 
-pub(crate) fn render_disk(out: &mut String, report: &FullRunReport, ctx: &RenderCtx) {
+pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
     let width = ctx.width;
     let compact = ctx.compact;
     let st = ctx.st;
@@ -127,7 +127,7 @@ pub(crate) fn render_disk(out: &mut String, report: &FullRunReport, ctx: &Render
     let _ = writeln!(out);
 }
 
-pub(crate) fn render_network(out: &mut String, report: &FullRunReport, ctx: &RenderCtx) {
+pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
     let width = ctx.width;
     let compact = ctx.compact;
     let st = ctx.st;

@@ -3,13 +3,13 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
-use yabs_core::bench_model::FullRunReport;
+use yabs_core::bench_model::ReportV1;
 use yabs_core::envelope::{diff_envelopes, IsolationMode, MeasurementEnvelope};
 use yabs_core::metric::Metric;
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 use yabs_core::rating::{ScoreScale, StabilityTelemetry};
 use yabs_privacy::redact::redact_system_fingerprint;
-use yabs_rating::{evaluate, RatingContext};
+use yabs_scoring::{evaluate_context, RatingContext};
 use yabs_supplychain::manifest::ComponentManifest;
 use yabs_supplychain::verify::{verify_and_parse_manifest, verify_file_sha256_or_purge};
 use yabs_telemetry::sampler::{start_isolated_sampler, SamplerConfig};
@@ -170,10 +170,29 @@ fn compare_performance(
     if !threshold_pct.is_finite() || threshold_pct <= 0.0 {
         return Err("regression threshold must be finite and positive".into());
     }
-    let b: FullRunReport = serde_json::from_str(baseline)
+    let b: ReportV1 = serde_json::from_str(baseline)
         .map_err(|err| format!("baseline is not a complete run report ({err})"))?;
-    let c: FullRunReport = serde_json::from_str(current)
+    let c: ReportV1 = serde_json::from_str(current)
         .map_err(|err| format!("current input is not a complete run report ({err})"))?;
+    for (name, report) in [("baseline", &b), ("current", &c)] {
+        if !ReportV1::supports_schema_version(&report.schema_version) {
+            return Err(format!(
+                "unsupported {name} report schema version {:?}",
+                report.schema_version
+            ));
+        }
+    }
+    let different_os = b
+        .system
+        .os
+        .as_ref()
+        .zip(c.system.os.as_ref())
+        .is_some_and(|(a, b)| a != b);
+    if b.system.arch != c.system.arch || different_os {
+        return Err(
+            "operating system and architecture must match for performance regression".into(),
+        );
+    }
     if b.suite_revision != c.suite_revision
         || b.cpu.score_label != c.cpu.score_label
         || b.cpu.threads_used != c.cpu.threads_used
@@ -263,7 +282,7 @@ pub fn run_demo_verdict() -> ExitCode {
         cgroup_throttled_pct: Metric::Measured(6.2),
         ..Default::default()
     };
-    let verdict = evaluate(&RatingContext {
+    let verdict = evaluate_context(&RatingContext {
         scale: ScoreScale::Geekbench6,
         single_score: 1920.0,
         telemetry: &sample,
@@ -299,4 +318,34 @@ pub fn run_demo_verdict() -> ExitCode {
 
 fn pct_change(base: f64, curr: f64) -> f64 {
     (curr - base) / base * 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compare_performance;
+
+    #[test]
+    fn rejects_cross_platform_and_unknown_major_performance_comparisons() {
+        let baseline = include_str!("../../../schema/fixtures/macos-arm64.json");
+        let mut report: serde_json::Value = serde_json::from_str(baseline).unwrap();
+        assert!(compare_performance(baseline, baseline, 10.0).is_ok());
+
+        report["system"]["os"] = "linux".into();
+        let error = compare_performance(baseline, &report.to_string(), 10.0)
+            .err()
+            .unwrap();
+        assert!(
+            error.contains("operating system and architecture"),
+            "{error}"
+        );
+
+        report["schema_version"] = "2.0.0".into();
+        let error = compare_performance(baseline, &report.to_string(), 10.0)
+            .err()
+            .unwrap();
+        assert!(
+            error.contains("unsupported current report schema version"),
+            "{error}"
+        );
+    }
 }

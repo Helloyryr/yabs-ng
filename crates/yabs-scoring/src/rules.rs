@@ -46,7 +46,7 @@ fn fmt_opt_pct(v: Option<f64>) -> String {
     }
 }
 
-pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
+pub fn evaluate_context(ctx: &RatingContext<'_>) -> Verdict {
     let tel = ctx.telemetry;
     let cpu_psi = tel.psi_cpu_some_pct.value();
     let mem_psi = tel.psi_mem_some_pct.value();
@@ -582,7 +582,7 @@ mod tests {
             psi_cpu_some_pct: Metric::Measured(12.0),
             ..Default::default()
         };
-        let v = evaluate(&base_ctx(&tel));
+        let v = evaluate_context(&base_ctx(&tel));
         assert_eq!(v.tier, Tier::HighEnd);
         assert_eq!(v.scorecard.cpu.grade, Grade::A);
         assert_eq!(v.scorecard.cpu.health, HealthStatus::Warn);
@@ -605,7 +605,7 @@ mod tests {
             sustained_jitter_bad_samples: 0,
             ..Default::default()
         };
-        let v = evaluate(&base_ctx(&tel));
+        let v = evaluate_context(&base_ctx(&tel));
         assert!(!v.downgraded, "CPU PSI alone without steal/throttle/jitter should only WATCH");
         assert_eq!(v.scorecard.cpu.health, HealthStatus::Watch);
     }
@@ -619,7 +619,7 @@ mod tests {
             balloon_or_ksm_detected: true,
             ..Default::default()
         };
-        let v = evaluate(&base_ctx(&tel));
+        let v = evaluate_context(&base_ctx(&tel));
         assert_eq!(v.scorecard.memory.health, HealthStatus::Pass);
         assert!(!v.final_title.contains("Memory Pressure"));
     }
@@ -631,7 +631,7 @@ mod tests {
         ctx.disk_direct_io_effective = false;
         ctx.disk_4k_iops = Some(250_000.0);
         ctx.disk_1m_bw_mbps = Some(8_000.0);
-        let v = evaluate(&ctx);
+        let v = evaluate_context(&ctx);
         assert_eq!(v.scorecard.disk.grade, Grade::Na);
         assert_eq!(v.scorecard.disk.health, HealthStatus::Watch);
         assert!(v.watches.iter().any(|w| w.contains("Page Cache")));
@@ -644,14 +644,14 @@ mod tests {
         ctx16.disk_effective_iodepth = 16;
         ctx16.disk_4k_iops = Some(19_700.0);
         ctx16.disk_1m_bw_mbps = Some(510.0);
-        let v16 = evaluate(&ctx16);
+        let v16 = evaluate_context(&ctx16);
         assert_eq!(v16.scorecard.disk.grade, Grade::B);
 
         let mut ctx64 = base_ctx(&tel);
         ctx64.disk_effective_iodepth = 64;
         ctx64.disk_4k_iops = Some(21_500.0);
         ctx64.disk_1m_bw_mbps = Some(507.0);
-        let v64 = evaluate(&ctx64);
+        let v64 = evaluate_context(&ctx64);
         assert_eq!(v64.scorecard.disk.grade, Grade::B);
     }
 
@@ -662,13 +662,13 @@ mod tests {
         ctx4.mem_threads = 4;
         ctx4.mem_copy_gbps = Some(21.29);
         ctx4.mem_dram_lat_ns = Some(95.0);
-        assert_eq!(evaluate(&ctx4).scorecard.memory.grade, Grade::C);
+        assert_eq!(evaluate_context(&ctx4).scorecard.memory.grade, Grade::C);
 
         let mut ctx2 = base_ctx(&tel);
         ctx2.mem_threads = 2;
         ctx2.mem_copy_gbps = Some(22.0);
         ctx2.mem_dram_lat_ns = Some(78.0);
-        assert_eq!(evaluate(&ctx2).scorecard.memory.grade, Grade::B);
+        assert_eq!(evaluate_context(&ctx2).scorecard.memory.grade, Grade::B);
     }
 
     #[test]
@@ -679,12 +679,12 @@ mod tests {
         ctx.net_iperf3_used = false;
         ctx.net_total_nodes = 3;
         ctx.net_median_rtt_ms = Some(120.0);
-        let v_ok = evaluate(&ctx);
+        let v_ok = evaluate_context(&ctx);
         assert_eq!(v_ok.scorecard.network.grade, Grade::Rtt);
         assert_eq!(v_ok.scorecard.network.health, HealthStatus::Pass);
 
         ctx.net_median_rtt_ms = Some(255.0);
-        let v_slow = evaluate(&ctx);
+        let v_slow = evaluate_context(&ctx);
         assert_eq!(v_slow.scorecard.network.grade, Grade::Rtt);
         assert_eq!(v_slow.scorecard.network.health, HealthStatus::Watch);
     }
@@ -705,7 +705,7 @@ mod tests {
         ctx.disk_low_queue_p99_ms = Some(0.39);
         ctx.disk_1m_bw_mbps = Some(2_030.0);
         ctx.disk_psi_io_pct = Some(43.9);
-        let v = evaluate(&ctx);
+        let v = evaluate_context(&ctx);
         assert!(!v.downgraded);
         assert_eq!(v.scorecard.disk.grade, Grade::S);
         assert_eq!(v.scorecard.disk.health, HealthStatus::Pass);
@@ -725,7 +725,7 @@ mod tests {
         ctx.net_failed_nodes = 1;
         ctx.net_partial_nodes = 1;
         ctx.net_total_nodes = 3;
-        let v = evaluate(&ctx);
+        let v = evaluate_context(&ctx);
         assert_eq!(v.scorecard.network.grade, Grade::C);
         assert_eq!(v.scorecard.network.health, HealthStatus::Watch);
         assert!(!v.watches.is_empty());
@@ -741,7 +741,7 @@ mod tests {
         ctx.net_median_mbps = Some(420.0);
         ctx.net_max_retransmits = Some(31_131);
         ctx.net_total_nodes = 3;
-        let v = evaluate(&ctx);
+        let v = evaluate_context(&ctx);
         assert!(v.downgraded);
         assert_eq!(v.scorecard.network.grade, Grade::B);
         assert_eq!(v.scorecard.network.health, HealthStatus::Warn);
@@ -757,7 +757,7 @@ mod tests {
         ctx.single_score = 645.0;
         ctx.disk_psi_io_pct = Some(35.7);
         ctx.disk_low_queue_p99_ms = Some(10_804.5);
-        let v = evaluate(&ctx);
+        let v = evaluate_context(&ctx);
         assert!(v.downgraded);
         assert_eq!(v.scorecard.disk.health, HealthStatus::Warn);
         assert!(v.final_title.contains("I/O Stalled"));
@@ -778,7 +778,7 @@ mod tests {
         ctx.mem_copy_gbps = Some(320.0);
         ctx.disk_4k_iops = Some(60_000.0);
         ctx.disk_1m_bw_mbps = Some(2_200.0);
-        let v = evaluate(&ctx);
+        let v = evaluate_context(&ctx);
         assert_eq!(v.tier, Tier::Flagship);
         assert_eq!(v.archetype, "All-Round");
         assert_eq!(v.scorecard.cpu.grade, Grade::S);
@@ -797,30 +797,30 @@ mod tests {
         ctx.mem_threads = 2;
         ctx.mem_copy_gbps = Some(14.28);
         ctx.mem_dram_lat_ns = Some(98.8);
-        let v = evaluate(&ctx);
+        let v = evaluate_context(&ctx);
         assert_eq!(v.tier, Tier::MidRange);
         assert_eq!(v.scorecard.cpu.grade, Grade::C);
         assert_eq!(v.archetype, "Balanced");
 
         ctx.single_score = 850.0;
-        let v2 = evaluate(&ctx);
+        let v2 = evaluate_context(&ctx);
         assert_eq!(v2.tier, Tier::MidRange);
         assert_eq!(v2.scorecard.cpu.grade, Grade::C);
         assert_eq!(v2.archetype, "Balanced");
 
         // 新 6 档 Native Index 标尺防通胀验证：Zen 3 (~2600) 落 A/High-End，Zen 4 (~3800) 落 S/Flagship，Zen 5 (~5200) 落 S+/Flagship
         ctx.single_score = 2600.0;
-        let v_a = evaluate(&ctx);
+        let v_a = evaluate_context(&ctx);
         assert_eq!(v_a.tier, Tier::HighEnd);
         assert_eq!(v_a.scorecard.cpu.grade, Grade::A);
 
         ctx.single_score = 3820.0;
-        let v_s = evaluate(&ctx);
+        let v_s = evaluate_context(&ctx);
         assert_eq!(v_s.tier, Tier::Flagship);
         assert_eq!(v_s.scorecard.cpu.grade, Grade::S);
 
         ctx.single_score = 5200.0;
-        let v_sp = evaluate(&ctx);
+        let v_sp = evaluate_context(&ctx);
         assert_eq!(v_sp.tier, Tier::Flagship);
         assert_eq!(v_sp.scorecard.cpu.grade, Grade::SPlus);
     }
@@ -834,7 +834,7 @@ mod tests {
         nvme.disk_low_queue_p99_ms = Some(2.22);
         nvme.disk_1m_bw_mbps = Some(1_270.0);
         nvme.disk_psi_io_pct = Some(45.5);
-        let v_nvme = evaluate(&nvme);
+        let v_nvme = evaluate_context(&nvme);
         assert_eq!(v_nvme.scorecard.disk.grade, Grade::A);
         assert_eq!(v_nvme.scorecard.disk.health, HealthStatus::Pass);
 
@@ -844,7 +844,7 @@ mod tests {
         slow4k.disk_low_queue_p99_ms = Some(52.17);
         slow4k.disk_1m_bw_mbps = Some(1_050.0);
         slow4k.disk_psi_io_pct = Some(26.5);
-        let v_slow = evaluate(&slow4k);
+        let v_slow = evaluate_context(&slow4k);
         assert_eq!(v_slow.scorecard.disk.grade, Grade::B);
         assert_eq!(v_slow.scorecard.disk.health, HealthStatus::Warn);
     }
@@ -855,7 +855,7 @@ mod tests {
             freq_drop_pct: Metric::Measured(14.5),
             ..Default::default()
         };
-        let v_clean = evaluate(&base_ctx(&tel_clean));
+        let v_clean = evaluate_context(&base_ctx(&tel_clean));
         assert!(!v_clean.downgraded);
         assert_eq!(v_clean.scorecard.cpu.health, HealthStatus::Pass);
         assert!(v_clean.watches.is_empty());
@@ -866,7 +866,7 @@ mod tests {
             burst_to_sustained_decay_pct: Metric::Measured(6.5),
             ..Default::default()
         };
-        let v_mild = evaluate(&base_ctx(&tel_mild));
+        let v_mild = evaluate_context(&base_ctx(&tel_mild));
         assert!(!v_mild.downgraded);
         assert_eq!(v_mild.scorecard.cpu.health, HealthStatus::Watch);
         assert!(v_mild.watches.iter().any(|w| w.contains("14.5%")));
@@ -881,7 +881,7 @@ mod tests {
         ctx.mem_dram_lat_ns = None;
         ctx.disk_skipped = true;
         ctx.disk_4k_iops = None;
-        let v = evaluate(&ctx);
+        let v = evaluate_context(&ctx);
         assert_eq!(v.archetype, "CPU-Only");
         assert!(!v.recommended_uses.contains("heavy databases"));
         assert!(v.recommended_uses.contains("memory/disk skipped"));
@@ -895,7 +895,7 @@ mod tests {
             sustained_p95_floor_drop_pct: Metric::Measured(0.0),
             ..Default::default()
         };
-        let v_clean = evaluate(&base_ctx(&tel_clean));
+        let v_clean = evaluate_context(&base_ctx(&tel_clean));
         assert!(!v_clean.downgraded);
         assert_eq!(v_clean.scorecard.cpu.health, HealthStatus::Pass);
         assert!(v_clean.watches.is_empty());
@@ -907,7 +907,7 @@ mod tests {
             burst_to_sustained_decay_pct: Metric::Measured(11.5),
             ..Default::default()
         };
-        let v_decay = evaluate(&base_ctx(&tel_decay));
+        let v_decay = evaluate_context(&base_ctx(&tel_decay));
         assert!(v_decay.downgraded);
         assert_eq!(v_decay.scorecard.cpu.health, HealthStatus::Warn);
 
@@ -915,7 +915,7 @@ mod tests {
             freq_drop_pct: Metric::Measured(36.0),
             ..Default::default()
         };
-        let v_ext = evaluate(&base_ctx(&tel_extreme));
+        let v_ext = evaluate_context(&base_ctx(&tel_extreme));
         assert!(v_ext.downgraded);
         assert_eq!(v_ext.scorecard.cpu.health, HealthStatus::Warn);
     }
@@ -932,7 +932,7 @@ mod tests {
         ctx.mem_dram_lat_ns = None;
         ctx.disk_skipped = true;
         ctx.disk_4k_iops = None;
-        let v = evaluate(&ctx);
+        let v = evaluate_context(&ctx);
         assert_eq!(v.archetype, "CPU-Only");
         assert!(
             !v.recommended_uses.contains(") ("),
@@ -951,7 +951,7 @@ mod tests {
         };
         let mut ctx = base_ctx(&telemetry);
         ctx.is_shared_low_core = true;
-        let verdict = evaluate(&ctx);
+        let verdict = evaluate_context(&ctx);
         assert_eq!(verdict.scorecard.cpu.health, HealthStatus::Watch);
         assert!(verdict
             .watches

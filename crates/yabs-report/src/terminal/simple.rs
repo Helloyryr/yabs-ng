@@ -4,12 +4,12 @@ use crate::format::{
     format_bw_mbps, format_lat_ms, format_net_mbps, memory_latency, virt_environment,
 };
 use std::fmt::Write;
-use yabs_core::bench_model::FullRunReport;
+use yabs_core::bench_model::ReportV1;
 use yabs_core::rating::HealthStatus;
 
 pub(super) fn render(
     out: &mut String,
-    report: &FullRunReport,
+    report: &ReportV1,
     artifacts: &[(&str, String)],
     ctx: &RenderCtx,
 ) {

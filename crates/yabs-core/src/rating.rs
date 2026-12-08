@@ -2,16 +2,22 @@ use crate::metric::{deserialize_legacy_metric, Metric};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum ScoreScale {
+    #[serde(rename = "geekbench_5", alias = "Geekbench5")]
     Geekbench5,
+    #[serde(rename = "geekbench_6", alias = "Geekbench6")]
     Geekbench6,
+    #[serde(rename = "geekbench_7", alias = "Geekbench7")]
     Geekbench7,
     /// Honest built-in deterministic score (never disguised as GB6-eq)
+    #[serde(alias = "NativeIndex")]
     NativeIndex,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Tier {
+    #[default]
     LowEnd,
     MidRange,
     HighEnd,
@@ -140,7 +146,7 @@ pub struct StabilityTelemetry {
     pub balloon_or_ksm_detected: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Verdict {
     pub tier: Tier,
     pub tier_name: String,

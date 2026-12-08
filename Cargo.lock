@@ -632,7 +632,7 @@ dependencies = [
 
 [[package]]
 name = "yabs-bench"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "flate2",
  "libc",
@@ -640,14 +640,14 @@ dependencies = [
  "sha2",
  "tar",
  "yabs-core",
+ "yabs-pal",
  "yabs-supplychain",
- "yabs-sys",
  "yabs-telemetry",
 ]
 
 [[package]]
 name = "yabs-cli"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "serde",
@@ -655,8 +655,8 @@ dependencies = [
  "yabs-bench",
  "yabs-core",
  "yabs-privacy",
- "yabs-rating",
  "yabs-report",
+ "yabs-scoring",
  "yabs-supplychain",
  "yabs-sys",
  "yabs-telemetry",
@@ -664,38 +664,50 @@ dependencies = [
 
 [[package]]
 name = "yabs-core"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "yabs-privacy"
-version = "0.9.0"
+name = "yabs-pal"
+version = "1.0.0"
 dependencies = [
+ "libc",
+ "sha2",
+ "thiserror",
  "yabs-core",
 ]
 
 [[package]]
-name = "yabs-rating"
-version = "0.9.0"
+name = "yabs-privacy"
+version = "1.0.0"
 dependencies = [
  "yabs-core",
 ]
 
 [[package]]
 name = "yabs-report"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "libc",
+ "serde_json",
  "unicode-width",
  "yabs-core",
 ]
 
 [[package]]
+name = "yabs-scoring"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
+ "yabs-core",
+]
+
+[[package]]
 name = "yabs-supplychain"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "ed25519-dalek",
  "serde",
@@ -706,21 +718,19 @@ dependencies = [
 
 [[package]]
 name = "yabs-sys"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
- "libc",
- "sha2",
- "thiserror",
  "yabs-core",
+ "yabs-pal",
 ]
 
 [[package]]
 name = "yabs-telemetry"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "yabs-core",
- "yabs-sys",
+ "yabs-pal",
 ]
 
 [[package]]

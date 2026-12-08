@@ -1,9 +1,9 @@
 use crate::format::escape_html;
 use crate::terminal::{render_terminal_with_options, RenderOptions, TerminalView};
 use std::fmt::Write;
-use yabs_core::bench_model::FullRunReport;
+use yabs_core::bench_model::ReportV1;
 
-pub fn render_markdown(report: &FullRunReport) -> String {
+pub fn render_markdown(report: &ReportV1) -> String {
     let verdict = &report.verdict;
     let mut out = format!(
         "# yabs-ng audit\n\n{}\n\n{}\n\n",

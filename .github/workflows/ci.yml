@@ -15,6 +15,29 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  macos-basics:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test workspace and macOS NEON run
+        run: |
+          cargo test --workspace --locked
+          cargo run --locked -p yabs-cli -- run --offline --skip-disk --cpu-secs 2 --json-out - > "$RUNNER_TEMP/yabs-macos.json"
+          python3 - "$RUNNER_TEMP/yabs-macos.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          run = json.loads(Path(sys.argv[1]).read_text())
+          assert run["system"]["os"] == "macos"
+          assert run["system"]["arch"] == "aarch64"
+          assert run["system"]["cpu"]["neon_supported"]
+          assert run["cpu"]["method"]["native_kernel"] == "neon"
+          assert run["cpu"]["single_core_score"] > 0
+          assert run["stability"]["avg_steal_pct"] == {"state": "unavailable", "value": "unsupported_platform"}
+          PY
+
   test-and-repro:
     runs-on: ubuntu-latest
     steps:
@@ -258,6 +281,8 @@ jobs:
           schema = json.loads(Path("schema/yabs-report-1.schema.json").read_text())
           Draft7Validator.check_schema(schema)
           validator = Draft7Validator(schema)
+          for path in sorted(Path("schema/fixtures").glob("*.json")):
+              validator.validate(json.loads(path.read_text(), parse_constant=reject_constant))
           for path in sorted(Path("/tmp/yabs-rob-1").glob("*.json")):
               report = json.loads(path.read_text(), parse_constant=reject_constant)
               validator.validate(report)
@@ -372,6 +397,7 @@ jobs:
           assert env["system"]["arch"] == "aarch64", f"unexpected arch: {env['system']['arch']}"
           assert env["system"]["cpu"]["neon_supported"] is True, "NEON should be detected on aarch64"
           assert "NEON" in rep["cpu"]["score_label"], f"unexpected score_label: {rep['cpu']['score_label']}"
+          assert rep["cpu"]["method"]["native_kernel"] == "neon"
           assert len(rep["disk"]["blocks"]) >= 4, "ARM64 disk benchmark missing blocks"
           print("ARM64 native OK:", env["system"]["cpu"]["model_name"], rep["cpu"]["score_label"])
           PY

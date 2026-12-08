@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use yabs_core::bench_model::FullRunReport;
+use yabs_core::bench_model::ReportV1;
 use yabs_privacy::redact::redact_full_report;
 use yabs_report::html_svg::render_html;
 use yabs_report::markdown::render_markdown;
@@ -28,7 +28,7 @@ pub struct OutputOptions {
 }
 
 pub fn emit_run_outputs(
-    report: &mut FullRunReport,
+    report: &mut ReportV1,
     cwd: &Path,
     opts: OutputOptions,
 ) -> ExitCode {

@@ -11,7 +11,7 @@ use crate::style::{
     MIN_RENDER_WIDTH, NARROW_MIN_WIDTH,
 };
 use unicode_width::UnicodeWidthChar;
-use yabs_core::bench_model::FullRunReport;
+use yabs_core::bench_model::ReportV1;
 
 #[derive(Debug, Clone, Copy)]
 pub struct RenderOptions {
@@ -72,12 +72,12 @@ pub(crate) struct RenderCtx {
     pub(crate) privacy_str: &'static str,
 }
 
-pub fn render_terminal(report: &FullRunReport, artifacts: &[(&str, String)]) -> String {
+pub fn render_terminal(report: &ReportV1, artifacts: &[(&str, String)]) -> String {
     render_terminal_with_options(report, artifacts, RenderOptions::plain_default())
 }
 
 pub fn render_terminal_with_options(
-    report: &FullRunReport,
+    report: &ReportV1,
     artifacts: &[(&str, String)],
     opts: RenderOptions,
 ) -> String {

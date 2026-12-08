@@ -197,8 +197,8 @@ pub(crate) fn build_banner_title_line(
     };
     let right_w = visible_width(&right_ts);
 
-    let full_sub = st.dim(" · Deterministic Linux Performance Instrument");
-    let short_sub = st.dim(" · Linux Performance Instrument");
+    let full_sub = st.dim(" · Deterministic Performance Instrument");
+    let short_sub = st.dim(" · Performance Instrument");
 
     let left =
         if visible_width(&left_base) + visible_width(&full_sub) + 2 + right_w <= inner_width {

@@ -15,13 +15,12 @@ use yabs_bench::mem::{run_memory_benchmark, MemBenchConfig};
 use yabs_bench::net::{run_network_benchmark, IpFamily, NetBenchConfig};
 use yabs_bench::tools::{resolve_external_tools, ToolResolveConfig};
 use yabs_core::bench_model::{
-    DiskBenchResult, DiskEngineTier, FullRunReport, MemoryBenchResult, NetworkNodeProbe, StageTimings, TelemetryPoint,
+    DiskBenchResult, DiskEngineTier, ReportV1, MemoryBenchResult, StageTimings, TelemetryPoint,
     REPORT_SCHEMA_VERSION, SUITE_REVISION,
 };
 use yabs_core::envelope::IsolationMode;
 use yabs_core::metric::{Metric, UnavailReason};
-use yabs_core::rating::ScoreScale;
-use yabs_rating::{evaluate, RatingContext};
+use yabs_scoring::evaluate;
 use yabs_report::terminal::TerminalView;
 use yabs_telemetry::stats::summarize;
 
@@ -164,7 +163,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
 
     // Phase 2: CPU Benchmark
     let cpu_t0 = Instant::now();
-    let (cpu_res, tel_report, score_scale) = if let Some(gb_ver) = gb {
+    let (cpu_res, tel_report) = if let Some(gb_ver) = gb {
         progress(&format!(
             "[2/5] Running official Geekbench {gb_ver} with 1Hz isolated telemetry..."
         ));
@@ -211,12 +210,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
                 // Geekbench to the native probe cannot look like a frequency dip.
                 tel.summary.freq_drop_pct = freq_drop;
 
-                let scale = if gb_ver == 7 {
-                    ScoreScale::Geekbench7
-                } else {
-                    ScoreScale::Geekbench6
-                };
-                (res, tel, scale)
+                (res, tel)
             }
             Err(e) => {
                 if show_progress {
@@ -241,7 +235,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
             &preflight,
             &envelope.isolation_mode,
         );
-        (res, tel, ScoreScale::NativeIndex)
+        (res, tel)
     };
     let cpu_ms = cpu_t0.elapsed().as_millis() as u64;
 
@@ -418,100 +412,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         return ExitCode::from((128 + sig) as u8);
     }
 
-    // Rating Evaluation
-    let disk_4k = disk_res
-        .blocks
-        .iter()
-        .find(|block| block.block_size == "4K");
-    let disk_1m_bw_mbps = disk_res
-        .blocks
-        .iter()
-        .find(|b| b.block_size == "1M")
-        .map(|b| (b.read_bw_mbps + b.write_bw_mbps) / 2.0);
-    let disk_low_queue_p99_ms = disk_res
-        .latency_4k
-        .iter()
-        .map(|probe| probe.p99_ms)
-        .reduce(f64::max);
-    let net_max_retransmits = net_res.nodes.iter().filter_map(|n| n.retransmits).max();
-    let (net_failed_nodes, net_partial_nodes) =
-        count_net_node_issues(&net_res.nodes, net_res.iperf3_used);
-    let net_median_mbps = compute_median_f64(
-        net_res
-            .nodes
-            .iter()
-            .filter_map(|n| match (n.send_mbps, n.recv_mbps) {
-                (Some(a), Some(b)) => Some((a + b) / 2.0),
-                (Some(a), None) | (None, Some(a)) => Some(a * 0.5),
-                (None, None) => None,
-            })
-            .collect(),
-    );
-    let net_median_rtt_ms = compute_median_f64(
-        net_res
-            .nodes
-            .iter()
-            .filter_map(|n| if n.reachable { n.rtt_ms } else { None })
-            .collect(),
-    );
-    let net_peak_mbps = net_res
-        .nodes
-        .iter()
-        .filter_map(|n| match (n.send_mbps, n.recv_mbps) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (Some(a), None) | (None, Some(a)) => Some(a),
-            (None, None) => None,
-        })
-        .reduce(f64::max);
-    let mem_ok = mem_res.as_ref().filter(|m| m.skipped_reason.is_none());
-    let mem_comparable = mem_ok.filter(|mem| mem.l3_bypassed == Some(true));
-    let host_observed = fp.virt.layers.as_ref().is_some_and(|layers| {
-        layers.hypervisor.value() == Some(yabs_core::model::HypervisorKind::NoneDetected)
-    });
-    let comparable_dram = mem_comparable.and_then(|mem| {
-        let verifies_backing = mem.method.as_ref().is_some_and(|method| {
-            method.latency.iter().any(|sample| {
-                sample.region == Some(yabs_core::bench_model::MemoryRegion::Dram)
-                    && sample.stable_pmd_bytes().is_some_and(|covered| covered >= sample.working_set_bytes)
-            })
-        });
-        if host_observed || verifies_backing { mem.dram_lat_ns } else { None }
-    });
-
-    let verdict = evaluate(&RatingContext {
-        scale: score_scale,
-        single_score: cpu_res.single_core_score,
-        telemetry: &tel_report.summary,
-        has_avx2: fp.arch != "x86_64" || fp.cpu.avx2_supported,
-        is_shared_low_core: fp.cpu.available_cpus.len() <= 7
-            && !matches!(envelope.isolation_mode, IsolationMode::StrictPinned { .. }),
-        cpu_cores: fp.cpu.available_cpus.len().max(1),
-        mem_avail_gib: fp.memory.effective_available_bytes.unwrap_or(0) as f64 / (1024.0 * 1024.0 * 1024.0),
-        mem_threads: mem_ok.map(|m| m.threads_used).unwrap_or(1),
-        mem_copy_gbps: mem_comparable.map(|m| m.seq_copy_gbps),
-        mem_dram_lat_ns: comparable_dram,
-        mem_measurement_incomplete: mem_res.is_some() && mem_comparable.is_none(),
-        total_disk_gib: fp.storage.total_local_disk_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
-        disk_4k_iops: disk_4k.map(|b| b.read_iops + b.write_iops),
-        disk_low_queue_p99_ms: disk_low_queue_p99_ms,
-        disk_1m_bw_mbps,
-        disk_effective_iodepth: disk_res.effective_iodepth,
-        disk_direct_io_effective: disk_res.direct_io_effective,
-        disk_psi_io_pct: disk_res.psi_io_some_pct.value(),
-        disk_skipped: skip_disk || preflight.skip_disk,
-        net_offline: net_res.offline_skipped,
-        net_iperf3_used: net_res.iperf3_used,
-        net_peak_mbps,
-        net_median_mbps,
-        net_median_rtt_ms,
-        net_max_retransmits,
-        net_failed_nodes,
-        net_partial_nodes,
-        net_total_nodes: net_res.nodes.len(),
-    });
-
-    let total_ms = run_t0.elapsed().as_millis() as u64;
-    let mut report = FullRunReport {
+    let mut report = ReportV1 {
         schema_version: REPORT_SCHEMA_VERSION.into(),
         tool_version: envelope.tool_version.clone(),
         suite_revision: SUITE_REVISION,
@@ -522,7 +423,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         memory: mem_res,
         stability: tel_report.summary,
         telemetry_series,
-        verdict,
+        verdict: Default::default(),
         disk: disk_res,
         network: net_res,
         timings: StageTimings {
@@ -531,10 +432,12 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
             memory_ms,
             disk_ms,
             network_ms,
-            total_ms,
+            total_ms: 0,
         },
     };
 
+    report.verdict = evaluate(&report);
+    report.timings.total_ms = run_t0.elapsed().as_millis() as u64;
     emit_run_outputs(
         &mut report,
         &cwd,
@@ -562,71 +465,4 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
             show_progress,
         },
     )
-}
-
-fn compute_median_f64(mut vals: Vec<f64>) -> Option<f64> {
-    if vals.is_empty() {
-        return None;
-    }
-    vals.sort_by(|a, b| a.total_cmp(b));
-    let mid = vals.len() / 2;
-    if vals.len() % 2 == 1 {
-        Some(vals[mid])
-    } else {
-        Some((vals[mid - 1] + vals[mid]) / 2.0)
-    }
-}
-
-fn count_net_node_issues(nodes: &[NetworkNodeProbe], iperf3_used: bool) -> (usize, usize) {
-    let failed = nodes
-        .iter()
-        .filter(|n| {
-            !n.reachable || (iperf3_used && n.send_mbps.is_none() && n.recv_mbps.is_none())
-        })
-        .count();
-    let partial = if iperf3_used {
-        nodes
-            .iter()
-            .filter(|n| n.reachable && (n.send_mbps.is_some() ^ n.recv_mbps.is_some()))
-            .count()
-    } else {
-        0
-    };
-    (failed, partial)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn counts_net_node_issues_correctly_for_rtt_only_and_iperf3() {
-        let mk = |reachable: bool, send: Option<f64>, recv: Option<f64>| NetworkNodeProbe {
-            region: "EU-West".to_string(),
-            provider: "Test".to_string(),
-            host: "example.com".to_string(),
-            port: 5201,
-            reachable,
-            rtt_ms: if reachable { Some(10.0) } else { None },
-            send_mbps: send,
-            recv_mbps: recv,
-            retransmits: None,
-            send_retransmits: None,
-            recv_retransmits: None,
-            failover_used: false,
-            status: "ok".to_string(),
-        };
-
-        // RTT-only 模式：可达节点吞吐为 None 不应计为失败
-        let rtt_nodes = vec![mk(true, None, None), mk(true, None, None), mk(false, None, None)];
-        assert_eq!(count_net_node_issues(&rtt_nodes, false), (1, 0));
-
-        // iperf3 模式：双空（busy）计为 failed，单向（partial）计为 partial
-        let iperf_nodes = vec![
-            mk(true, None, Some(826.0)),
-            mk(true, None, None),
-            mk(true, Some(303.0), Some(7.0)),
-        ];
-        assert_eq!(count_net_node_issues(&iperf_nodes, true), (1, 1));
-    }
 }

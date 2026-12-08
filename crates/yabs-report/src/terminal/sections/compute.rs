@@ -5,11 +5,11 @@ use crate::terminal::primitives::{
 };
 use crate::terminal::RenderCtx;
 use std::fmt::Write;
-use yabs_core::bench_model::FullRunReport;
+use yabs_core::bench_model::ReportV1;
 use yabs_core::envelope::IsolationMode;
 use yabs_core::rating::HealthStatus;
 
-pub(crate) fn render_cpu(out: &mut String, report: &FullRunReport, ctx: &RenderCtx) {
+pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
     let width = ctx.width;
     let compact = ctx.compact;
     let st = ctx.st;
@@ -252,7 +252,7 @@ pub(crate) fn render_cpu(out: &mut String, report: &FullRunReport, ctx: &RenderC
     let _ = writeln!(out);
 }
 
-pub(crate) fn render_memory(out: &mut String, report: &FullRunReport, ctx: &RenderCtx) {
+pub(crate) fn render_memory(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
     let width = ctx.width;
     let compact = ctx.compact;
     let st = ctx.st;

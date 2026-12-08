@@ -1,11 +1,11 @@
 use crate::envelope::MeasurementEnvelope;
 use crate::metric::{deserialize_legacy_metric, Metric};
 use crate::model::{PreflightPlan, SystemFingerprint};
-use crate::rating::{StabilityTelemetry, Verdict};
+use crate::rating::{ScoreScale, StabilityTelemetry, Verdict};
 use serde::{Deserialize, Serialize};
 
-pub const REPORT_SCHEMA_VERSION: &str = "1.1.0";
-pub const SUITE_REVISION: u32 = 4;
+pub const REPORT_SCHEMA_VERSION: &str = "1.2.0";
+pub const SUITE_REVISION: u32 = 5;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StageTimings {
@@ -38,6 +38,8 @@ pub struct CpuBenchResult {
     pub engine: String,
     /// Honest scale identifier: "Native Index" | "Geekbench 6" | "Geekbench 7"
     pub score_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score_scale: Option<ScoreScale>,
     pub threads_used: usize,
     pub single_core_ops_per_sec: f64,
     pub multi_core_ops_per_sec: f64,
@@ -62,11 +64,31 @@ pub struct CpuBenchResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CpuMethod {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_kernel: Option<NativeCpuKernel>,
     pub single_warmup_ms: u64,
     pub multi_warmup_ms: u64,
     pub single_window_ms: u64,
     pub multi_window_ms: u64,
     pub multi_throughput_cv_pct: Metric<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeCpuKernel {
+    Scalar,
+    Avx2Fma,
+    Neon,
+}
+
+impl NativeCpuKernel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Scalar => "Scalar",
+            Self::Avx2Fma => "AVX2",
+            Self::Neon => "NEON",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -222,7 +244,7 @@ pub struct NetworkBenchResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FullRunReport {
+pub struct ReportV1 {
     #[serde(default)]
     pub schema_version: String,
     #[serde(default)]
@@ -243,4 +265,28 @@ pub struct FullRunReport {
     pub network: NetworkBenchResult,
     #[serde(default)]
     pub timings: StageTimings,
+}
+
+/// Rust source compatibility alias used by earlier yabs-ng clients.
+pub type FullRunReport = ReportV1;
+
+impl ReportV1 {
+    /// Empty versions are historical unversioned reports. A reader can replay
+    /// their known fields, but suite compatibility is checked separately.
+    pub fn supports_schema_version(version: &str) -> bool {
+        fn decimal_component(component: &str) -> bool {
+            !component.is_empty()
+                && (component == "0" || !component.starts_with('0'))
+                && component.bytes().all(|byte| byte.is_ascii_digit())
+        }
+
+        if version.is_empty() {
+            return true;
+        }
+        let mut parts = version.split('.');
+        matches!((parts.next(), parts.next(), parts.next(), parts.next()),
+            (Some("1"), Some(minor), Some(patch), None)
+                if decimal_component(minor) && decimal_component(patch)
+        )
+    }
 }

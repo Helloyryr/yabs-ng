@@ -1,8 +1,8 @@
-use super::CacheLineNode;
 use std::io;
+use std::ptr::NonNull;
 use yabs_core::metric::{Metric, UnavailReason};
 
-pub(super) fn page_size() -> usize {
+pub fn page_size() -> usize {
     // SAFETY: sysconf takes a constant selector and has no pointer arguments.
     let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     usize::try_from(size)
@@ -11,19 +11,22 @@ pub(super) fn page_size() -> usize {
         .unwrap_or(4096)
 }
 
-#[cfg(target_os = "linux")]
-pub(super) struct RingStorage {
-    nodes: std::ptr::NonNull<CacheLineNode>,
-    count: usize,
+/// Exclusively owned, page-aligned, zero-initialized anonymous memory.
+pub struct AnonymousPages {
+    start: NonNull<u8>,
     mapped_bytes: usize,
     pub advice: Metric<bool>,
 }
 
-#[cfg(target_os = "linux")]
-impl RingStorage {
-    pub fn allocate(bytes: usize, page: usize) -> io::Result<Self> {
-        let mapped_bytes = bytes.div_ceil(page) * page;
-        // SAFETY: an anonymous private mapping has no external owner and starts zeroed.
+impl AnonymousPages {
+    pub fn allocate(bytes: usize) -> io::Result<Self> {
+        let page = page_size();
+        let mapped_bytes = bytes
+            .div_ceil(page)
+            .checked_mul(page)
+            .filter(|&len| len != 0 && len <= isize::MAX as usize)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid mapping length"))?;
+        // SAFETY: the private anonymous mapping is exclusively owned.
         let ptr = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -37,42 +40,27 @@ impl RingStorage {
         if ptr == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        let Some(nodes) = std::ptr::NonNull::new(ptr.cast::<CacheLineNode>()) else {
+        let Some(start) = NonNull::new(ptr.cast::<u8>()) else {
             // SAFETY: this address and length belong to the mapping just returned.
             unsafe { libc::munmap(ptr, mapped_bytes) };
             return Err(io::Error::other("anonymous mapping at the null address"));
         };
-        let advice = if bytes < 2 * 1024 * 1024 {
-            Metric::Unavailable(UnavailReason::NotApplicable)
-        // SAFETY: ptr is page-aligned and mapped_bytes is the length of this mapping.
-        } else if unsafe { libc::madvise(ptr, mapped_bytes, libc::MADV_HUGEPAGE) } == 0 {
-            Metric::Measured(true)
-        } else {
-            match io::Error::last_os_error().raw_os_error() {
-                Some(libc::EINVAL | libc::ENOSYS) => {
-                    Metric::Unavailable(UnavailReason::KernelUnexposed)
-                }
-                Some(libc::EACCES | libc::EPERM) => Metric::PermissionDenied,
-                _ => Metric::Measured(false),
-            }
-        };
         Ok(Self {
-            nodes,
-            count: bytes / std::mem::size_of::<CacheLineNode>(),
+            start,
             mapped_bytes,
-            advice,
+            advice: advise_huge_pages(start, mapped_bytes),
         })
     }
 
-    pub fn nodes_mut(&mut self) -> &mut [CacheLineNode] {
-        // SAFETY: the mapping is suitably aligned, initialized with valid zeroed nodes,
-        // and exclusively owned by self. The slice never exceeds the mapping.
-        unsafe { std::slice::from_raw_parts_mut(self.nodes.as_ptr(), self.count) }
+    pub fn as_mut_bytes(&mut self) -> &mut [u8] {
+        // SAFETY: self owns this readable, initialized mapping and this borrow is exclusive.
+        unsafe { std::slice::from_raw_parts_mut(self.start.as_ptr(), self.mapped_bytes) }
     }
 
+    #[cfg(target_os = "linux")]
     pub fn pmd_bytes(&self) -> Metric<u64> {
         use std::io::BufReader;
-        let start = self.nodes.as_ptr() as usize;
+        let start = self.start.as_ptr() as usize;
         let file = match std::fs::File::open("/proc/self/smaps") {
             Ok(file) => file,
             Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
@@ -89,14 +77,39 @@ impl RingStorage {
             Err(_) => Metric::Unavailable(UnavailReason::ReadFailed),
         }
     }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn pmd_bytes(&self) -> Metric<u64> {
+        Metric::Unavailable(UnavailReason::UnsupportedPlatform)
+    }
+}
+
+impl Drop for AnonymousPages {
+    fn drop(&mut self) {
+        // SAFETY: self owns the complete mapping and no borrow can outlive self.
+        unsafe { libc::munmap(self.start.as_ptr().cast(), self.mapped_bytes) };
+    }
 }
 
 #[cfg(target_os = "linux")]
-impl Drop for RingStorage {
-    fn drop(&mut self) {
-        // SAFETY: self owns the complete mapping and no slice outlives self.
-        unsafe { libc::munmap(self.nodes.as_ptr().cast(), self.mapped_bytes) };
+fn advise_huge_pages(start: NonNull<u8>, len: usize) -> Metric<bool> {
+    if len < 2 * 1024 * 1024 {
+        return Metric::Unavailable(UnavailReason::NotApplicable);
     }
+    // SAFETY: start and len identify an anonymous mapping owned by the caller.
+    if unsafe { libc::madvise(start.as_ptr().cast(), len, libc::MADV_HUGEPAGE) } == 0 {
+        return Metric::Measured(true);
+    }
+    match io::Error::last_os_error().raw_os_error() {
+        Some(libc::EINVAL | libc::ENOSYS) => Metric::Unavailable(UnavailReason::KernelUnexposed),
+        Some(libc::EACCES | libc::EPERM) => Metric::PermissionDenied,
+        _ => Metric::Measured(false),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn advise_huge_pages(_: NonNull<u8>, _: usize) -> Metric<bool> {
+    Metric::Unavailable(UnavailReason::UnsupportedPlatform)
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -128,34 +141,6 @@ fn smaps_pmd_bytes(reader: impl io::BufRead, start: usize, end: usize) -> io::Re
         }
     }
     Ok(None)
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(super) struct RingStorage {
-    nodes: Vec<CacheLineNode>,
-    pub advice: Metric<bool>,
-}
-
-#[cfg(not(target_os = "linux"))]
-impl RingStorage {
-    pub fn allocate(bytes: usize, _page: usize) -> io::Result<Self> {
-        let count = bytes / std::mem::size_of::<CacheLineNode>();
-        let mut nodes = Vec::new();
-        nodes.try_reserve_exact(count).map_err(io::Error::other)?;
-        nodes.resize(count, CacheLineNode::default());
-        Ok(Self {
-            nodes,
-            advice: Metric::Unavailable(UnavailReason::UnsupportedPlatform),
-        })
-    }
-
-    pub fn nodes_mut(&mut self) -> &mut [CacheLineNode] {
-        &mut self.nodes
-    }
-
-    pub fn pmd_bytes(&self) -> Metric<u64> {
-        Metric::Unavailable(UnavailReason::UnsupportedPlatform)
-    }
 }
 
 #[cfg(test)]

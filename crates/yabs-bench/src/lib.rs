@@ -1,3 +1,4 @@
+mod arch;
 pub mod cmd;
 pub mod cpu;
 pub mod disk;

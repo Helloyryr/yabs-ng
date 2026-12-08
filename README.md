@@ -1,6 +1,6 @@
 # yabs-ng
 
-**Deterministic Linux Performance Instrument — Offline-First, Privacy-by-Design, Single Static Binary.**
+**Deterministic Performance Instrument — Offline-First, with static Linux builds.**
 
 `yabs-ng` 是一款用 Rust + `musl` 打造的现代化 Linux 性能与稳定性体检仪器（单静态二进制约 `1.4–1.8 MB`，零运行时依赖）。它在兼容原版 YABS 行业横向标尺（`fio` / `iperf3` / 可选官方 `Geekbench 6/7`）的同时，内置 **1Hz 隔离遥测、动态稳定性降级引擎、内存吞吐与多级缓存延迟、原生 Linux `io_uring` 高队列异步磁盘引擎、默认隐私脱敏与可复现构建校验**，专治廉价/超售云主机“短跑高分、上线卡死”的痛点。
 
@@ -115,6 +115,10 @@ yabs-ng verify --file <path> --sha256 <hex>
 
 默认快速体检使用 Simple 视图。`--audit` 可以为同一测量配置显示详细报告，`--full` 默认采用 Audit 视图。`--full --simple` 适合只在终端看摘要，同时保存完整报告。使用 `--ascii` 可获得纯 ASCII 终端文本，使用 `--md-out report.md` 可指定 Markdown 路径，使用 `--no-md` 可关闭完整模式的自动 Markdown 导出。
 
+### macOS 本地运行
+
+`cargo run --release -p yabs-cli -- inspect-env` 可查看 Darwin CPU 拓扑、内存、存储与虚拟化基础信息。`cargo run --release -p yabs-cli -- run --offline --skip-disk` 可运行离线 CPU 和内存测试。Apple Silicon 会记录实际执行的 NEON 内核。macOS 的内存预算基于 Mach 空闲页，Linux 专有遥测会标明不可采集。
+
 ## 测量结果与 JSON 格式
 
 - `P95 floor` 是吞吐样本的 P05。它与 P50 的差距描述短时掉速。持续衰减比较长窗口前段均值和稳态均值，至少需要 18 个吞吐样本。短窗口仍可显示 P50，至少 5 个样本才报告 P05。
@@ -122,7 +126,7 @@ yabs-ng verify --file <path> --sha256 <hex>
 - 内存延迟的主存目标为 `max(64 MiB, 4 × LLC)`。已知可用内存时，两组带宽缓冲与各个独立延迟工作集均受 25% 预算约束，预算上限为 2 GiB。可用内存未知时采用 16 MiB 的保守预算。未确认越过相关 LLC 时，报告仍保留实测读数并说明评分资格。Audit 报告分别显示 `MADV_HUGEPAGE` 的结果和采样前后的 PMD THP 字节数。虚拟机里的延迟参与内存评分需要两次观测均确认完整覆盖。
 - 带宽评分按每组共享同一 LLC 的线程核算工作集。绑定成功后，每组的单个数组合计须达到对应 LLC 的两倍。线程未绑定且可能跨 LLC 时，按任一线程可能独占一个 LLC 的情况核算。
 - 虚拟化数据来自本地内核和硬件接口。气球驱动、KSM 扫描状态、当前气球页和 KSM 共享页分别报告。cgroup 节流周期比例使用当前 cgroup 的累计计数。
-- [报告 Schema 1](schema/yabs-report-1.schema.json) 定义了 `schema_version`、`tool_version` 和 `suite_revision`。遥测字段用 `measured`、`unavailable` 或 `permission_denied` 表示，机器消费者可使用 `value` 读取数值或缺测原因。旧报告依然可以读取。旧标尺和新标尺使用不同的套件修订号，回归门禁会检查可比性。
+- [ReportV1 契约与兼容规则](schema/README.md) 定义了版本、单位、缺测语义和旧报告读取规则。当前输出为 Schema `1.2.0`，套件修订号为 `5`。
 
 ---
 
@@ -141,10 +145,11 @@ sha256sum -c SHA256SUMS --ignore-missing
 
 ## Workspace 架构
 
-- `yabs-core`：轻量契约层（统一数据模型、测量信封 `MeasurementEnvelope` 与评分 DTO/枚举）
-- `yabs-rating`：独立多维评级与动态稳定性降级引擎（`thresholds` / `rules` / `archetype`）
-- `yabs-sys`：硬件指纹、`cgroup v1/v2`、CPU 亲和性隔离与资源预检（支持虚拟 `/proc` `/sys` 根离线测试）
-- `yabs-telemetry`：零堆分配热路径 1Hz 采样器与稳态统计
+- `yabs-core`：序列化契约 `ReportV1`，包含测量信封、三态观测和评分数据结构。
+- `yabs-pal`：Linux 与 macOS 平台接口，负责读取系统数据、CPU 亲和性、内存页及遥测计数器。
+- `yabs-sys`：使用平台数据规划资源预检、CPU 隔离策略并组装测量信封。
+- `yabs-scoring`：纯函数 `evaluate(&ReportV1)`，供实时运行和保存的报告共用。
+- `yabs-telemetry`：使用平台计数器完成 1Hz 采样与稳态统计。
 - `yabs-bench`：确定性 CPU、内存带宽/延迟、`io_uring`/多线程/`fio` 磁盘、双栈熔断网络（含独立镜像表 `net_mirrors`）与 Geekbench 调度
 - `yabs-privacy`：主机名、IP 前缀保留、UUID/序列号与容器 ID 脱敏
 - `yabs-supplychain`：SHA256 校验即销毁与 Ed25519 清单验签

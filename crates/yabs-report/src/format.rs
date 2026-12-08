@@ -185,7 +185,7 @@ pub fn format_utc_banner_time(rfc3339: &str) -> String {
 }
 
 /// 优先读取信封中记录的 run_profile；兼容旧 JSON 报告时按时长与评分口径自动推断
-pub fn resolve_run_profile(report: &yabs_core::bench_model::FullRunReport) -> String {
+pub fn resolve_run_profile(report: &yabs_core::bench_model::ReportV1) -> String {
     let explicit = report.envelope.run_profile.trim();
     if !explicit.is_empty() {
         return explicit.to_string();

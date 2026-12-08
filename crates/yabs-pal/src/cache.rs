@@ -1,16 +1,24 @@
+use crate::cpu::parse_id_list;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use yabs_core::bench_model::CacheGeometry;
-use yabs_sys::cpu::parse_id_list;
 
 #[derive(Default)]
-pub(super) struct CpuCache {
+struct CpuCache {
     pub geometry: CacheGeometry,
     pub shared_cpus: Vec<usize>,
 }
 
-pub(super) fn read_cpu_cache(root: &Path, cpu: usize) -> CpuCache {
+pub fn cache_geometry(cpu: usize) -> CacheGeometry {
+    if cfg!(target_os = "linux") {
+        read_cpu_cache(Path::new("/"), cpu).geometry
+    } else {
+        CacheGeometry::default()
+    }
+}
+
+fn read_cpu_cache(root: &Path, cpu: usize) -> CpuCache {
     let path = root.join(format!("sys/devices/system/cpu/cpu{cpu}/cache"));
     let mut cache = CpuCache::default();
     let Ok(entries) = fs::read_dir(path) else {
@@ -53,17 +61,20 @@ pub(super) fn read_cpu_cache(root: &Path, cpu: usize) -> CpuCache {
     cache
 }
 
-pub(super) struct BandwidthCachePlan {
+pub struct BandwidthCachePlan {
     pub llc_bytes: u64,
     pub target_array_bytes: u64,
 }
 
-pub(super) fn bandwidth_cache_plan(
-    root: &Path,
+pub fn bandwidth_cache_plan(
     cpus: &[usize],
     threads: usize,
     pinned: bool,
 ) -> Option<BandwidthCachePlan> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let root = Path::new("/");
     if cpus.len() == 1 {
         let bytes = read_cpu_cache(root, cpus[0]).geometry.llc_bytes?;
         return plan_for_cache_domains([(bytes, 1)], threads, false);

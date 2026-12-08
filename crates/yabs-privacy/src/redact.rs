@@ -1,5 +1,5 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use yabs_core::bench_model::FullRunReport;
+use yabs_core::bench_model::ReportV1;
 use yabs_core::model::SystemFingerprint;
 
 /// 保留归属网段语义，隐藏具体主机位：IPv4 -> /24，IPv6 -> /48
@@ -79,7 +79,7 @@ pub fn redact_system_fingerprint(fp: &mut SystemFingerprint) {
     fp.cgroup_v2_path = fp.cgroup_v2_path.as_deref().map(redact_cgroup_path);
 }
 
-pub fn redact_full_report(report: &mut FullRunReport) {
+pub fn redact_full_report(report: &mut ReportV1) {
     report.envelope.redacted = true;
     redact_system_fingerprint(&mut report.system);
 }

@@ -1,0 +1,22 @@
+# ReportV1
+
+The canonical wire format is the JSON object written by `yabs-ng run --json-out`.
+The [Draft 7 schema](yabs-report-1.schema.json) covers reports in schema major 1.
+The current writer emits schema `1.2.0`, tool version `1.0.0` and suite revision `5`.
+
+## Compatibility
+
+- Schema major 1 preserves published field names, meanings, units and enum spellings. Minor versions can add fields. Readers must tolerate unknown object fields and treat an absent field from an older minor version as unavailable or use its documented default.
+- Removing a field, changing its type or units, redefining an enum value or adding a value to a closed enum requires a new schema major. An incompatible major can still carry a readable measurement envelope. The CLI refuses to compare its performance data as ReportV1.
+- The writer uses tagged observations. `{"state":"measured","value":0}` is a measurement. `{"state":"unavailable","value":"kernel_unexposed"}` gives the reason for a missing observation. `{"state":"permission_denied"}` has no value.
+- Historical reports can still be read. Untagged legacy zeroes in migrated telemetry fields are treated as unknown because older writers used zero for missing counters. Grade aliases such as `SPlus` are accepted on read. Current reports use `S+`.
+- `suite_revision` identifies workload semantics independently of the JSON format and product version. Revision 5 uses the same floating-point reduction order on scalar, AVX2/FMA and NEON. The comparison gate checks the recorded platform, suite revision, score label, workload threads and native measurement duration.
+
+## Units and platform observations
+
+- Sizes ending in `_bytes` are bytes. Historical `buffer_mb` and `test_file_size_mb` are MiB. Durations and latency use the units in their field names.
+- Memory throughput fields ending in `_gbps` are decimal GB/s. Disk bandwidth fields ending in `_bw_mbps` are decimal MB/s. Network fields ending in `_mbps` are megabits per second.
+- On Linux, effective memory headroom uses `MemAvailable` and cgroup limits. On macOS it uses Mach free pages as a conservative allocation budget. Linux-only PSI, steal, cgroup and THP observations are unavailable on macOS.
+- Since schema `1.2.0`, `system.os` identifies the operating system and `cpu.score_scale` identifies the scoring scale. Native CPU runs record the actual implementation in `cpu.method.native_kernel`.
+
+The [fixtures](fixtures) exercise Linux grading and all three observation states, macOS with missing Linux telemetry, and previous v1.1 reports. Rust tests replay the scoring and test the JSON representation. The report crate uses the macOS fixture for its terminal snapshots.

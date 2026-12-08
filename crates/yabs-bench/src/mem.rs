@@ -1,13 +1,10 @@
-mod cache;
-mod pages;
-
 use crate::cmd::is_aborted;
 use crate::prng::ChaCha8Rng;
 use std::hint::black_box;
-use std::path::Path;
 use std::sync::{Barrier, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use yabs_pal::{cache, pages};
 use yabs_core::bench_model::{
     CacheGeometry, MemoryBenchResult, MemoryLatencySample, MemoryMethod, MemoryRegion,
 };
@@ -126,23 +123,30 @@ fn saturate_ring(nodes: &mut [CacheLineNode], seed: u64, stream_id: u64) -> bool
     true
 }
 
+fn ring_nodes(mapping: &mut [u8], bytes: usize) -> Option<&mut [CacheLineNode]> {
+    let mapping = mapping.get_mut(..bytes)?;
+    // SAFETY: every bit pattern is valid for a node and its layout has no
+    // implicit padding. align_to_mut finds any unaligned prefix and suffix.
+    let (prefix, nodes, suffix) = unsafe { mapping.align_to_mut::<CacheLineNode>() };
+    (prefix.is_empty() && suffix.is_empty()).then_some(nodes)
+}
+
 fn measure_latency(
     bytes: usize,
-    page: usize,
     region: Option<MemoryRegion>,
     seed: u64,
 ) -> Option<MemoryLatencySample> {
-    let mut storage = pages::RingStorage::allocate(bytes, page).ok()?;
-    if !saturate_ring(storage.nodes_mut(), seed, 0x4D45_0000 ^ bytes as u64) {
+    let mut storage = pages::AnonymousPages::allocate(bytes).ok()?;
+    if !saturate_ring(ring_nodes(storage.as_mut_bytes(), bytes)?, seed, 0x4D45_0000 ^ bytes as u64) {
         return None;
     }
     let mut idx = 0;
-    let nodes = storage.nodes_mut();
+    let nodes = ring_nodes(storage.as_mut_bytes(), bytes)?;
     for _ in 0..nodes.len().min(250_000) {
         idx = nodes[idx].next as usize;
     }
     let thp_pmd_bytes_before = storage.pmd_bytes();
-    let nodes = storage.nodes_mut();
+    let nodes = ring_nodes(storage.as_mut_bytes(), bytes)?;
     const WINDOWS: usize = 3;
     let duration = Duration::from_millis(if bytes >= 64 * MIB { 40 } else { 22 });
     let mut latencies = [0.0; WINDOWS];
@@ -287,7 +291,7 @@ fn measure_bandwidth(
                 }
                 drop(start);
                 let affinity_applied = cpu.map_or(true, |cpu| {
-                    yabs_sys::affinity::pin_current_thread_to_cpu(cpu).unwrap_or(false)
+                    yabs_pal::affinity::pin_current_thread_to_cpu(cpu).unwrap_or(false)
                 });
                 let init = seed.wrapping_add(tid as u64);
                 src.resize(words, init);
@@ -341,7 +345,6 @@ fn measure_bandwidth(
 }
 
 pub fn run_memory_benchmark(cfg: &MemBenchConfig<'_>) -> MemoryBenchResult {
-    let root = Path::new("/");
     let page = pages::page_size();
     let budget = memory_budget(cfg.avail_mem_bytes, page);
     let threads = cfg.threads.max(1);
@@ -351,7 +354,6 @@ pub fn run_memory_benchmark(cfg: &MemBenchConfig<'_>) -> MemoryBenchResult {
         &cfg.workload_cpus[..threads.min(cfg.workload_cpus.len())]
     };
     let bandwidth_cache = cache::bandwidth_cache_plan(
-        root,
         bandwidth_cpus,
         threads,
         cfg.workload_cpus.len() >= threads,
@@ -373,13 +375,13 @@ pub fn run_memory_benchmark(cfg: &MemBenchConfig<'_>) -> MemoryBenchResult {
     let latency = thread::scope(|scope| {
         let worker = thread::Builder::new().spawn_scoped(scope, || {
             let cpu = requested_cpu
-                .filter(|&cpu| yabs_sys::affinity::pin_current_thread_to_cpu(cpu).unwrap_or(false));
+                .filter(|&cpu| yabs_pal::affinity::pin_current_thread_to_cpu(cpu).unwrap_or(false));
             let geometry = cpu
-                .map(|cpu| cache::read_cpu_cache(root, cpu).geometry)
+                .map(|cpu| cache::cache_geometry(cpu))
                 .unwrap_or_default();
             let measurements: Vec<_> = latency_working_sets(&geometry, budget)
                 .into_iter()
-                .map_while(|(bytes, region)| measure_latency(bytes, page, region, cfg.seed))
+                .map_while(|(bytes, region)| measure_latency(bytes, region, cfg.seed))
                 .collect();
             (cpu, geometry, measurements)
         })?;

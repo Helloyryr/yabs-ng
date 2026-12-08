@@ -1,8 +1,11 @@
 [package]
-name = "yabs-rating"
+name = "yabs-scoring"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 yabs-core = { path = "../yabs-core" }
+
+[dev-dependencies]
+serde_json.workspace = true

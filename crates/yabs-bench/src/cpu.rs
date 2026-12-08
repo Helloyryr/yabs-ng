@@ -1,3 +1,4 @@
+use crate::arch::DotKernel;
 use crate::prng::ChaCha8Rng;
 use sha2::{Digest, Sha256};
 use std::hint::black_box;
@@ -10,6 +11,7 @@ use yabs_core::bench_model::{CpuBenchResult, CpuMethod};
 use yabs_core::envelope::IsolationMode;
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
+use yabs_core::rating::ScoreScale;
 use yabs_telemetry::sampler::{start_isolated_sampler, SamplerConfig};
 use yabs_telemetry::stats::TelemetryReport;
 
@@ -33,6 +35,7 @@ pub struct JitterProbeResult {
 }
 
 struct Scratchpad {
+    dot_kernel: DotKernel,
     crypto_block: [u8; 4096],
     /// Unified 1 MiB table across full and lite modes so single-core scores share one identical scale
     cache_table: Vec<u64>,
@@ -41,7 +44,7 @@ struct Scratchpad {
 }
 
 impl Scratchpad {
-    fn new(seed: u64, thread_id: u64, _lite_mode: bool) -> Self {
+    fn new(seed: u64, thread_id: u64, dot_kernel: DotKernel) -> Self {
         let mut rng = ChaCha8Rng::new(seed, 0xC0DE_0002 ^ thread_id);
         let mut crypto_block = [0u8; 4096];
         rng.fill_bytes(&mut crypto_block);
@@ -61,6 +64,7 @@ impl Scratchpad {
         }
 
         Self {
+            dot_kernel,
             crypto_block,
             cache_table,
             fp_a,
@@ -84,7 +88,7 @@ impl Scratchpad {
         }
 
         let seed_f = (acc & 0xff) as f64 * 1e-4;
-        let fp_sum = fp64_dot8(&self.fp_a, &self.fp_b, seed_f);
+        let fp_sum = self.dot_kernel.run(&self.fp_a, &self.fp_b, seed_f);
 
         *state = black_box(acc ^ fp_sum.to_bits());
     }
@@ -124,7 +128,7 @@ pub fn resolve_cpu_topology(
 
 fn run_multicore_window(
     seed: u64,
-    lite_mode: bool,
+    dot_kernel: DotKernel,
     multi_secs: u64,
     fp: &SystemFingerprint,
     isolation: &IsolationMode,
@@ -155,11 +159,11 @@ fn run_multicore_window(
             .name(format!("yabs-cpu-w{tid}"))
             .spawn(move || {
                 if let Some(cpu_id) = pin_cpu {
-                    if !yabs_sys::affinity::pin_current_thread_to_cpu(cpu_id).unwrap_or(false) {
+                    if !yabs_pal::affinity::pin_current_thread_to_cpu(cpu_id).unwrap_or(false) {
                         pin_failed_c.store(true, Ordering::Relaxed);
                     }
                 }
-                let mut pad = Scratchpad::new(seed, tid as u64 + 1, lite_mode);
+                let mut pad = Scratchpad::new(seed, tid as u64 + 1, dot_kernel);
                 let mut state = seed.wrapping_add(tid as u64);
                 let mut local_batch = 0u64;
 
@@ -223,13 +227,13 @@ pub fn run_cpu_benchmark(
     plan: &PreflightPlan,
     isolation: &IsolationMode,
 ) -> (CpuBenchResult, TelemetryReport) {
-    let lite_mode = plan.cpu_engine == "native_lite";
+    let dot_kernel = DotKernel::detect();
     let (harness_cpu, workload_cpus, multi_threads) = resolve_cpu_topology(fp, plan, isolation);
 
     let single_pin = workload_cpus.first().copied();
     let (single_ops_per_sec, single_affinity_applied, single_window_ms) = run_single_core_window(
         cfg.seed,
-        lite_mode,
+        dot_kernel,
         single_pin,
         Duration::from_secs(cfg.single_core_secs.max(1)),
     );
@@ -237,7 +241,7 @@ pub fn run_cpu_benchmark(
     let multi_secs = cfg.multi_core_secs.max(2);
     let (multi_ops_per_sec, mut tel_report, multi_window_ms) = run_multicore_window(
         cfg.seed,
-        lite_mode,
+        dot_kernel,
         multi_secs,
         fp,
         isolation,
@@ -247,7 +251,7 @@ pub fn run_cpu_benchmark(
     );
 
     tel_report.affinity_applied &= single_affinity_applied;
-    let isa_tag = active_native_isa_tag();
+    let isa_tag = dot_kernel.kind.as_str();
     let result = CpuBenchResult {
         engine: format!(
             "{} (chacha8-sha256-l3-{})",
@@ -255,6 +259,7 @@ pub fn run_cpu_benchmark(
             isa_tag.to_ascii_lowercase()
         ),
         score_label: format!("Native Index · {isa_tag}"),
+        score_scale: Some(ScoreScale::NativeIndex),
         threads_used: multi_threads,
         single_core_ops_per_sec: round1(single_ops_per_sec),
         multi_core_ops_per_sec: round1(multi_ops_per_sec),
@@ -274,6 +279,7 @@ pub fn run_cpu_benchmark(
         telemetry_samples: tel_report.samples.len(),
         result_url: None,
         method: Some(CpuMethod {
+            native_kernel: Some(dot_kernel.kind),
             single_warmup_ms: SINGLE_WARMUP_MS,
             multi_warmup_ms: MULTI_WARMUP_MS,
             single_window_ms,
@@ -293,13 +299,13 @@ pub fn run_jitter_probe(
     plan: &PreflightPlan,
     isolation: &IsolationMode,
 ) -> JitterProbeResult {
-    let lite_mode = plan.cpu_engine == "native_lite";
+    let dot_kernel = DotKernel::detect();
     let (harness_cpu, workload_cpus, multi_threads) = resolve_cpu_topology(fp, plan, isolation);
     let secs = duration_secs.max(8);
 
     let (_ops, tel_report, _window_ms) = run_multicore_window(
         seed,
-        lite_mode,
+        dot_kernel,
         secs,
         fp,
         isolation,
@@ -325,7 +331,7 @@ pub fn run_jitter_probe(
 
 fn run_single_core_window(
     seed: u64,
-    lite_mode: bool,
+    dot_kernel: DotKernel,
     pin_cpu: Option<usize>,
     duration: Duration,
 ) -> (f64, bool, u64) {
@@ -333,9 +339,9 @@ fn run_single_core_window(
         .name("yabs-cpu-sc".to_string())
         .spawn(move || {
             let affinity_applied = pin_cpu.is_none_or(|cpu_id| {
-                yabs_sys::affinity::pin_current_thread_to_cpu(cpu_id).unwrap_or(false)
+                yabs_pal::affinity::pin_current_thread_to_cpu(cpu_id).unwrap_or(false)
             });
-            let mut pad = Scratchpad::new(seed, 0, lite_mode);
+            let mut pad = Scratchpad::new(seed, 0, dot_kernel);
             let mut state = seed;
 
             let warmup_end = Instant::now() + Duration::from_millis(SINGLE_WARMUP_MS);
@@ -393,106 +399,11 @@ fn throughput_cv(report: &TelemetryReport) -> Metric<f64> {
 }
 
 pub fn active_native_isa_tag() -> &'static str {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("avx2")
-            && std::arch::is_x86_feature_detected!("fma")
-        {
-            return "AVX2";
-        }
-        return "Scalar";
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        if std::arch::is_aarch64_feature_detected!("neon") {
-            return "NEON";
-        }
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    "Scalar"
+    DotKernel::detect().kind.as_str()
 }
 
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
-}
-
-#[inline(always)]
-fn fp64_dot8(a: &[f64; 512], b: &[f64; 512], seed_f: f64) -> f64 {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::arch::is_x86_feature_detected!("avx2")
-            && std::arch::is_x86_feature_detected!("fma")
-        {
-            // SAFETY: AVX2 and FMA support verified at runtime before invoking target_feature fn
-            return unsafe { fp64_dot8_avx2(a, b, seed_f) };
-        }
-    }
-    #[cfg(target_arch = "aarch64")]
-    if std::arch::is_aarch64_feature_detected!("neon") {
-        // SAFETY: Runtime feature detection above enables the NEON implementation.
-        return unsafe { fp64_dot8_neon(a, b, seed_f) };
-    }
-    fp64_dot8_scalar(a, b, seed_f)
-}
-
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-unsafe fn fp64_dot8_neon(a: &[f64; 512], b: &[f64; 512], seed_f: f64) -> f64 {
-    use std::arch::aarch64::{vaddvq_f64, vdupq_n_f64, vfmaq_f64, vld1q_f64};
-    let mut acc = [vdupq_n_f64(seed_f); 4];
-    for base in (0..512).step_by(8) {
-        for (lane, sum) in acc.iter_mut().enumerate() {
-            let offset = base + lane * 2;
-            // SAFETY: Each offset covers two initialized elements within both arrays.
-            unsafe {
-                *sum = vfmaq_f64(
-                    *sum,
-                    vld1q_f64(a.as_ptr().add(offset)),
-                    vld1q_f64(b.as_ptr().add(offset)),
-                );
-            }
-        }
-    }
-    let [a, b, c, d] = acc.map(|lane| vaddvq_f64(lane));
-    (a + b) + (c + d)
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2", enable = "fma")]
-unsafe fn fp64_dot8_avx2(a: &[f64; 512], b: &[f64; 512], seed_f: f64) -> f64 {
-    use std::arch::x86_64::{_mm256_fmadd_pd, _mm256_loadu_pd, _mm256_set1_pd, _mm256_storeu_pd};
-    let mut acc = [_mm256_set1_pd(seed_f); 2];
-    for base in (0..512).step_by(8) {
-        for (lane, sum) in acc.iter_mut().enumerate() {
-            let offset = base + lane * 4;
-            // SAFETY: Each unaligned load covers four elements within both arrays.
-            unsafe {
-                *sum = _mm256_fmadd_pd(
-                    _mm256_loadu_pd(a.as_ptr().add(offset)),
-                    _mm256_loadu_pd(b.as_ptr().add(offset)),
-                    *sum,
-                );
-            }
-        }
-    }
-    let mut lanes = [0.0; 8];
-    // SAFETY: The two nonoverlapping stores cover exactly the eight output lanes.
-    unsafe {
-        _mm256_storeu_pd(lanes.as_mut_ptr(), acc[0]);
-        _mm256_storeu_pd(lanes.as_mut_ptr().add(4), acc[1]);
-    }
-    (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]) + (lanes[4] + lanes[5]) + (lanes[6] + lanes[7])
-}
-
-fn fp64_dot8_scalar(a: &[f64; 512], b: &[f64; 512], seed_f: f64) -> f64 {
-    let mut lanes = [seed_f; 8];
-    for chunk in 0..64 {
-        let base = chunk * 8;
-        for k in 0..8 {
-            lanes[k] = a[base + k].mul_add(b[base + k], lanes[k]);
-        }
-    }
-    (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]) + (lanes[4] + lanes[5]) + (lanes[6] + lanes[7])
 }
 
 #[cfg(test)]
@@ -501,8 +412,8 @@ mod tests {
 
     #[test]
     fn scratchpad_deterministic_execution() {
-        let mut p1 = Scratchpad::new(0x5941_4253, 0, true);
-        let mut p2 = Scratchpad::new(0x5941_4253, 0, true);
+        let mut p1 = Scratchpad::new(0x5941_4253, 0, DotKernel::detect());
+        let mut p2 = Scratchpad::new(0x5941_4253, 0, DotKernel::detect());
         let (mut s1, mut s2) = (12345u64, 12345u64);
         for _ in 0..5 {
             p1.run_one_op(&mut s1);

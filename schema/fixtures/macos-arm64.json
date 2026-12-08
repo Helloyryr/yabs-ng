@@ -1,0 +1,453 @@
+{
+  "cpu": {
+    "burst_score": {
+      "state": "unavailable",
+      "value": "insufficient_samples"
+    },
+    "burst_to_sustained_decay_pct": {
+      "state": "unavailable",
+      "value": "insufficient_samples"
+    },
+    "duration_secs": 30,
+    "engine": "native_full (chacha8-sha256-l3-neon)",
+    "method": {
+      "multi_throughput_cv_pct": {
+        "state": "measured",
+        "value": 2.3
+      },
+      "multi_warmup_ms": 400,
+      "multi_window_ms": 8000,
+      "native_kernel": "neon",
+      "single_warmup_ms": 300,
+      "single_window_ms": 2000
+    },
+    "multi_core_ops_per_sec": 297600.0,
+    "multi_core_score": 12400.0,
+    "result_url": null,
+    "score_label": "Native Index · NEON",
+    "score_scale": "native_index",
+    "single_core_ops_per_sec": 57600.0,
+    "single_core_score": 2400.0,
+    "sustained_p50_score": {
+      "state": "measured",
+      "value": 12500.0
+    },
+    "sustained_p95_floor_score": {
+      "state": "unavailable",
+      "value": "insufficient_samples"
+    },
+    "telemetry_samples": 5,
+    "threads_used": 12
+  },
+  "disk": {
+    "blocks": [],
+    "direct_io_effective": false,
+    "direct_io_requested": true,
+    "effective_iodepth": 0,
+    "engine": "native-direct-rw",
+    "engine_tier": "Unknown",
+    "latency_4k": [],
+    "psi_io_some_pct": {
+      "state": "unavailable",
+      "value": "not_applicable"
+    },
+    "queue_depth": "skipped",
+    "skipped_reason": "skipped by --skip-disk",
+    "test_file_size_mb": 0
+  },
+  "envelope": {
+    "arch": "aarch64",
+    "binary_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "cgroup_cpu_quota": null,
+    "cgroup_mem_limit_bytes": null,
+    "cpu_mitigations_hash": "unavailable",
+    "cpuset_effective": "unavailable",
+    "external_tools": [],
+    "isolation_mode": {
+      "SharedLightweight": {
+        "reason": "Thread affinity is unavailable on this platform"
+      }
+    },
+    "kernel_release": "24.1.0",
+    "numa_nodes": [],
+    "observer_cpu_overhead_pct": {
+      "state": "measured",
+      "value": 0.0412
+    },
+    "prng_seed": 1497449043,
+    "redacted": true,
+    "run_profile": "Custom",
+    "scaling_governor": "unavailable",
+    "timestamp_utc": "2026-01-21T18:00:00Z",
+    "tool_version": "1.0.0"
+  },
+  "memory": {
+    "buffer_mb": 64,
+    "dram_lat_ns": null,
+    "engine": "native-stream-chase (64B Sattolo)",
+    "l1_lat_ns": null,
+    "l2_lat_ns": null,
+    "l3_bypassed": null,
+    "l3_lat_ns": null,
+    "method": {
+      "allocation_budget_bytes": 134217728,
+      "available_memory_bytes": 536870912,
+      "bandwidth_llc_bytes": null,
+      "bandwidth_target_array_bytes": null,
+      "bytes_per_bandwidth_array": 67108864,
+      "cache": {
+        "l1d_bytes": null,
+        "l2_bytes": null,
+        "llc_bytes": null,
+        "llc_level": null
+      },
+      "dram_target_bytes": 67108864,
+      "latency": [
+        {
+          "latency_ns": 5.1,
+          "max_latency_ns": 5.4,
+          "min_latency_ns": 4.9,
+          "region": null,
+          "thp_advice": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "thp_pmd_bytes": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "thp_pmd_bytes_before": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "transition_ratio": null,
+          "working_set_bytes": 65536
+        }
+      ],
+      "latency_cpu": null
+    },
+    "seq_copy_gbps": 36.8,
+    "seq_read_gbps": 42.5,
+    "seq_write_gbps": 31.2,
+    "skipped_reason": null,
+    "threads_used": 12
+  },
+  "network": {
+    "iperf3_used": false,
+    "nodes": [],
+    "note": null,
+    "offline_skipped": true
+  },
+  "preflight": {
+    "cpu_engine": "native_full",
+    "cpu_threads": 12,
+    "degraded": false,
+    "disk_iodepth": 32,
+    "disk_test_size_mb": 2048,
+    "notes": [],
+    "skip_disk": false
+  },
+  "schema_version": "1.2.0",
+  "stability": {
+    "avg_steal_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "balloon_or_ksm_detected": false,
+    "burst_to_sustained_decay_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "cgroup_throttled_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "freq_drop_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "max_steal_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "p95_steal_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "psi_cpu_some_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "psi_io_some_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "psi_mem_some_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "steal_over_5_secs": 0,
+    "steal_over_5_time_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "sustained_jitter_bad_samples": 0,
+    "sustained_p95_floor_drop_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    }
+  },
+  "suite_revision": 5,
+  "system": {
+    "arch": "aarch64",
+    "cgroup_cpu_quota": null,
+    "cgroup_v2_path": null,
+    "clocksource": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "cpu": {
+      "aes_supported": true,
+      "available_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "avx2_supported": false,
+      "avx512_supported": false,
+      "crc32_supported": true,
+      "logical_cores": 12,
+      "max_freq_mhz": null,
+      "mitigations_hash": "unavailable",
+      "mitigations_summary": "unavailable",
+      "model_name": "Apple Silicon",
+      "neon_supported": true,
+      "numa_nodes": [],
+      "physical_cores": 12,
+      "scaling_governor": "unavailable",
+      "sve_supported": false,
+      "virt_extensions": false
+    },
+    "distro": "macOS 15.1",
+    "host": {
+      "bios_serial": null,
+      "hostname": "[REDACTED_HOST]",
+      "ipv4_nat": false,
+      "primary_ip": null,
+      "product_uuid": null
+    },
+    "kernel_release": "24.1.0",
+    "memory": {
+      "available_bytes": 536870912,
+      "cgroup_current_bytes": null,
+      "cgroup_limit_bytes": null,
+      "effective_available_bytes": 536870912,
+      "swap_total_bytes": 0,
+      "total_bytes": 25769803776
+    },
+    "os": "macos",
+    "storage": {
+      "total_local_disk_bytes": 168996225024,
+      "workdir_avail_bytes": 6442450944,
+      "zfs_detected": false,
+      "zfs_recommended_min_gb": null
+    },
+    "uptime_secs": 86400,
+    "virt": {
+      "hypervisor": "Unknown",
+      "is_container": false,
+      "ksm_enabled": false,
+      "layers": {
+        "cloud": null,
+        "containers": {
+          "state": "unavailable",
+          "value": "unsupported_platform"
+        },
+        "hypervisor": {
+          "state": "unavailable",
+          "value": "kernel_unexposed"
+        },
+        "resource_controls": {
+          "balloon_driver_present": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "balloon_reclaimed_bytes": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "cgroup_throttled_period_pct": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "ksm_enabled": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "ksm_sharing_pages": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          }
+        }
+      },
+      "oversell_signals": [],
+      "virtio_balloon_present": false
+    }
+  },
+  "telemetry_series": [
+    {
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "elapsed_ms": 1000,
+      "interval_us": 1000000,
+      "ops_score": {
+        "state": "measured",
+        "value": 4800.0
+      },
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "elapsed_ms": 2000,
+      "interval_us": 1000000,
+      "ops_score": {
+        "state": "measured",
+        "value": 4800.0
+      },
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "elapsed_ms": 3000,
+      "interval_us": 1000000,
+      "ops_score": {
+        "state": "measured",
+        "value": 4800.0
+      },
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "elapsed_ms": 4000,
+      "interval_us": 1000000,
+      "ops_score": {
+        "state": "measured",
+        "value": 4800.0
+      },
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "elapsed_ms": 5000,
+      "interval_us": 1000000,
+      "ops_score": {
+        "state": "measured",
+        "value": 4800.0
+      },
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    }
+  ],
+  "timings": {
+    "cpu_ms": 30800,
+    "disk_ms": 16400,
+    "memory_ms": 1600,
+    "network_ms": 37200,
+    "preflight_ms": 8,
+    "total_ms": 86008
+  },
+  "tool_version": "1.0.0",
+  "verdict": {
+    "archetype": "Balanced",
+    "downgraded": false,
+    "final_title": "High-End (Balanced) · [PASS] No instability observed",
+    "notes": [
+      "Memory bandwidth is ungraded because cache bypass could not be verified or the workload did not complete"
+    ],
+    "recommended_uses": "High-concurrency API gateways, heavy databases, game servers, light transcoding, CI/CD",
+    "scorecard": {
+      "cpu": {
+        "detail": "SC 2400",
+        "grade": "A",
+        "health": "Pass"
+      },
+      "disk": {
+        "detail": "skipped",
+        "grade": "-",
+        "health": "Skip"
+      },
+      "memory": {
+        "detail": "ungraded",
+        "grade": "-",
+        "health": "Watch"
+      },
+      "network": {
+        "detail": "offline",
+        "grade": "-",
+        "health": "Skip"
+      }
+    },
+    "short_label": "High-End",
+    "tier": "HighEnd",
+    "tier_name": "High-End / Performance",
+    "warnings": [],
+    "watches": []
+  }
+}

@@ -1,0 +1,21 @@
+--------------------------------------------------
+YABS-NG v1.0.0 [Custom] . 2026-01-21 18:00 UTC
+Mode: Offline-First (No-Upload) . Privacy:
+Redacted . Seed 0x59414253
+--------------------------------------------------
+
+> PERFORMANCE SUMMARY
+  System: macOS 15.1 . aarch64
+  CPU: Apple Silicon . Single 2400 . Multi 12400
+    (12T) . Native Index . NEON
+  Memory: Copy 36.80 GB/s . Cache coverage
+    unverified
+
+> RESULT
+  Scorecard: CPU [A . PASS] . MEM [- . WATCH]
+  Summary: High-End (Balanced) . [PASS] No
+    instability observed
+  Best suited: High-concurrency API gateways,
+    heavy databases, game servers, light
+    transcoding, CI/CD
+  Elapsed: 1m 26s

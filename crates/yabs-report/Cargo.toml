@@ -8,3 +8,6 @@ license.workspace = true
 libc.workspace = true
 unicode-width = "0.2"
 yabs-core = { path = "../yabs-core" }
+
+[dev-dependencies]
+serde_json.workspace = true

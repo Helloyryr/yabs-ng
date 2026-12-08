@@ -154,6 +154,8 @@ pub struct SystemFingerprint {
     #[serde(default)]
     pub host: HostIdentity,
     pub distro: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
     pub kernel_release: String,
     #[serde(default)]
     pub clocksource: Metric<String>,

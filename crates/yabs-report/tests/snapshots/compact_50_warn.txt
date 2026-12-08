@@ -1,5 +1,5 @@
 ──────────────────────────────────────────────────
-YABS-NG v0.9.0 [Full] · 2026-12-07 02:00 UTC
+YABS-NG v1.0.0 [Full] · 2026-12-07 02:00 UTC
 Mode: Net-iperf3 (No-Upload) · Privacy: Redacted ·
 Seed 0x59414253
 ──────────────────────────────────────────────────
@@ -17,7 +17,7 @@ Seed 0x59414253
   Mitigations: 6 mitigated, 1 vuln
     [mmio_stale_data]
   Host: [REDACTED_HOST] · 80.96.45.0/24
-  Report: Schema 1.1.0 · Suite revision 4 ·
+  Report: Schema 1.2.0 · Suite revision 5 ·
     Clocksource tsc
   Containers: Docker
   Hypervisor: KVM

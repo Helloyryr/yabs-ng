@@ -1,0 +1,423 @@
+{
+  "schema_version": "1.1.0",
+  "tool_version": "0.9.0",
+  "suite_revision": 4,
+  "envelope": {
+    "tool_version": "0.9.0",
+    "run_profile": "Quick",
+    "binary_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "prng_seed": 1497449043,
+    "timestamp_utc": "2026-01-21T18:00:00Z",
+    "kernel_release": "6.12.38+deb13-amd64",
+    "arch": "x86_64",
+    "isolation_mode": {
+      "SharedCoreBestEffort": {
+        "reason": "1 vCPU"
+      }
+    },
+    "observer_cpu_overhead_pct": {
+      "state": "measured",
+      "value": 0.0412
+    },
+    "cgroup_cpu_quota": null,
+    "cgroup_mem_limit_bytes": null,
+    "cpuset_effective": "0",
+    "scaling_governor": "performance",
+    "numa_nodes": [
+      0
+    ],
+    "cpu_mitigations_hash": "sha256:11223344",
+    "external_tools": [],
+    "redacted": true
+  },
+  "system": {
+    "host": {
+      "hostname": "[REDACTED_HOST]",
+      "primary_ip": null,
+      "ipv4_nat": false,
+      "product_uuid": null,
+      "bios_serial": null
+    },
+    "distro": "Debian GNU/Linux 13 (trixie)",
+    "kernel_release": "6.12.38+deb13-amd64",
+    "clocksource": {
+      "state": "measured",
+      "value": "tsc"
+    },
+    "arch": "x86_64",
+    "uptime_secs": 86400,
+    "cpu": {
+      "model_name": "Intel Xeon Processor (Skylake, IBRS)",
+      "logical_cores": 1,
+      "available_cpus": [
+        0
+      ],
+      "physical_cores": null,
+      "max_freq_mhz": 2600,
+      "scaling_governor": "performance",
+      "aes_supported": true,
+      "virt_extensions": false,
+      "avx2_supported": true,
+      "avx512_supported": true,
+      "neon_supported": false,
+      "sve_supported": false,
+      "crc32_supported": false,
+      "numa_nodes": [
+        0
+      ],
+      "mitigations_summary": "10 mitigated, 0 vuln (6 n/a)",
+      "mitigations_hash": "sha256:11223344"
+    },
+    "memory": {
+      "total_bytes": 446484480,
+      "available_bytes": 277667840,
+      "swap_total_bytes": 0,
+      "cgroup_limit_bytes": null,
+      "cgroup_current_bytes": null,
+      "effective_available_bytes": 277667840
+    },
+    "storage": {
+      "total_local_disk_bytes": 10522669875,
+      "workdir_avail_bytes": 6442450944,
+      "zfs_detected": false,
+      "zfs_recommended_min_gb": null
+    },
+    "virt": {
+      "hypervisor": "KVM",
+      "is_container": false,
+      "virtio_balloon_present": true,
+      "ksm_enabled": false,
+      "oversell_signals": [
+        "virtio_balloon active"
+      ]
+    },
+    "cgroup_cpu_quota": null,
+    "cgroup_v2_path": "[REDACTED_CGROUP]"
+  },
+  "preflight": {
+    "cpu_engine": "native_lite",
+    "cpu_threads": 1,
+    "disk_test_size_mb": 256,
+    "disk_iodepth": 16,
+    "skip_disk": false,
+    "degraded": true,
+    "notes": [
+      "Low RAM (264 MiB < 1.5 GiB) -> lite mode (1T, 256 MiB disk)"
+    ]
+  },
+  "cpu": {
+    "engine": "native-chacha-mix",
+    "score_label": "Native Index · AVX2",
+    "threads_used": 1,
+    "single_core_ops_per_sec": 1334700.0,
+    "multi_core_ops_per_sec": 1306800.0,
+    "single_core_score": 1334.7,
+    "multi_core_score": 1306.8,
+    "burst_score": {
+      "state": "unavailable",
+      "value": "insufficient_samples"
+    },
+    "sustained_p50_score": {
+      "state": "measured",
+      "value": 1304.3
+    },
+    "sustained_p95_floor_score": {
+      "state": "measured",
+      "value": 1297.7
+    },
+    "burst_to_sustained_decay_pct": {
+      "state": "unavailable",
+      "value": "insufficient_samples"
+    },
+    "duration_secs": 10,
+    "telemetry_samples": 3,
+    "result_url": null
+  },
+  "memory": {
+    "engine": "native-stream-chase (64B Sattolo)",
+    "threads_used": 1,
+    "buffer_mb": 16,
+    "seq_read_gbps": 21.76,
+    "seq_write_gbps": 19.59,
+    "seq_copy_gbps": 13.12,
+    "l1_lat_ns": 1.65,
+    "l2_lat_ns": 5.41,
+    "l3_lat_ns": 24.06,
+    "dram_lat_ns": 84.5,
+    "l3_bypassed": false,
+    "skipped_reason": null
+  },
+  "stability": {
+    "avg_steal_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "p95_steal_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "max_steal_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "steal_over_5_time_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "steal_over_5_secs": 0,
+    "cgroup_throttled_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "psi_cpu_some_pct": {
+      "state": "measured",
+      "value": 0.2
+    },
+    "psi_mem_some_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "psi_io_some_pct": {
+      "state": "unavailable",
+      "value": "insufficient_samples"
+    },
+    "freq_drop_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "burst_to_sustained_decay_pct": {
+      "state": "unavailable",
+      "value": "insufficient_samples"
+    },
+    "sustained_p95_floor_drop_pct": {
+      "state": "unavailable",
+      "value": "insufficient_samples"
+    },
+    "sustained_jitter_bad_samples": 0,
+    "balloon_or_ksm_detected": false
+  },
+  "telemetry_series": [
+    {
+      "elapsed_ms": 1000,
+      "interval_us": 1000000,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 1304.0
+      },
+      "avg_freq_mhz": {
+        "state": "measured",
+        "value": 2600
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    },
+    {
+      "elapsed_ms": 2000,
+      "interval_us": 1000000,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 1304.0
+      },
+      "avg_freq_mhz": {
+        "state": "measured",
+        "value": 2600
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    },
+    {
+      "elapsed_ms": 3000,
+      "interval_us": 1000000,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 1304.0
+      },
+      "avg_freq_mhz": {
+        "state": "measured",
+        "value": 2600
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    }
+  ],
+  "verdict": {
+    "tier": "MidRange",
+    "tier_name": "Mid-Range / Balanced",
+    "short_label": "Mid-Range",
+    "archetype": "Balanced",
+    "scorecard": {
+      "cpu": {
+        "grade": "B",
+        "health": "Pass",
+        "detail": "SC 1334.7"
+      },
+      "memory": {
+        "grade": "B",
+        "health": "Pass",
+        "detail": "13.12 GB/s"
+      },
+      "disk": {
+        "grade": "S",
+        "health": "Pass",
+        "detail": "4K 103.6k"
+      },
+      "network": {
+        "grade": "RTT",
+        "health": "Pass",
+        "detail": "RTT 50.7 ms"
+      }
+    },
+    "downgraded": false,
+    "final_title": "Mid-Range (Balanced) · [PASS] No instability observed",
+    "warnings": [],
+    "watches": [],
+    "notes": [],
+    "recommended_uses": "Web apps (WordPress/Node/Go), small-to-medium databases, Docker microservices, staging"
+  },
+  "disk": {
+    "engine": "fio (YABS-compat, incompressible)",
+    "queue_depth": "QD=8x2 (16, io_uring)",
+    "effective_iodepth": 16,
+    "engine_tier": "FioAsync",
+    "test_file_size_mb": 256,
+    "direct_io_requested": true,
+    "direct_io_effective": true,
+    "psi_io_some_pct": {
+      "state": "measured",
+      "value": 50.4
+    },
+    "skipped_reason": null,
+    "blocks": [
+      {
+        "block_size": "4K",
+        "read_bw_mbps": 212.07,
+        "write_bw_mbps": 212.26,
+        "read_iops": 51800.0,
+        "write_iops": 51800.0,
+        "latency_p50_ms": 0.14,
+        "latency_p99_ms": 0.37,
+        "effective_iodepth": 16,
+        "engine_tier": "FioAsync"
+      },
+      {
+        "block_size": "64K",
+        "read_bw_mbps": 1536.0,
+        "write_bw_mbps": 1536.0,
+        "read_iops": 22900.0,
+        "write_iops": 22900.0,
+        "latency_p50_ms": 0.32,
+        "latency_p99_ms": 0.97,
+        "effective_iodepth": 16,
+        "engine_tier": "FioAsync"
+      },
+      {
+        "block_size": "512K",
+        "read_bw_mbps": 2099.2,
+        "write_bw_mbps": 2078.72,
+        "read_iops": 3900.0,
+        "write_iops": 3900.0,
+        "latency_p50_ms": 1.74,
+        "latency_p99_ms": 6.65,
+        "effective_iodepth": 16,
+        "engine_tier": "FioAsync"
+      },
+      {
+        "block_size": "1M",
+        "read_bw_mbps": 2068.48,
+        "write_bw_mbps": 2068.48,
+        "read_iops": 1900.0,
+        "write_iops": 1900.0,
+        "latency_p50_ms": 3.57,
+        "latency_p99_ms": 10.16,
+        "effective_iodepth": 16,
+        "engine_tier": "FioAsync"
+      }
+    ],
+    "latency_4k": [
+      {
+        "iodepth": 1,
+        "p50_ms": 0.18,
+        "p99_ms": 0.71,
+        "operations": 1024
+      }
+    ]
+  },
+  "network": {
+    "offline_skipped": false,
+    "iperf3_used": false,
+    "note": "iperf3 not installed locally; showing TCP RTT probes only (install iperf3 or pass --fetch-tools for throughput)",
+    "nodes": [
+      {
+        "region": "EU-West",
+        "provider": "Example",
+        "host": "benchmark.example",
+        "port": 5200,
+        "reachable": true,
+        "rtt_ms": 134.7,
+        "send_mbps": null,
+        "recv_mbps": null,
+        "retransmits": null,
+        "send_retransmits": null,
+        "recv_retransmits": null,
+        "failover_used": false,
+        "status": "rtt/v6"
+      },
+      {
+        "region": "US-East",
+        "provider": "Example",
+        "host": "benchmark.example",
+        "port": 5201,
+        "reachable": true,
+        "rtt_ms": 50.7,
+        "send_mbps": null,
+        "recv_mbps": null,
+        "retransmits": null,
+        "send_retransmits": null,
+        "recv_retransmits": null,
+        "failover_used": false,
+        "status": "rtt/v6"
+      },
+      {
+        "region": "AP-East",
+        "provider": "Example",
+        "host": "benchmark.example",
+        "port": 5201,
+        "reachable": true,
+        "rtt_ms": 169.7,
+        "send_mbps": null,
+        "recv_mbps": null,
+        "retransmits": null,
+        "send_retransmits": null,
+        "recv_retransmits": null,
+        "failover_used": false,
+        "status": "rtt/v6"
+      }
+    ]
+  },
+  "timings": {
+    "preflight_ms": 4,
+    "cpu_ms": 10700,
+    "memory_ms": 1200,
+    "disk_ms": 10300,
+    "network_ms": 181,
+    "total_ms": 22400
+  }
+}

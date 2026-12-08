@@ -23,7 +23,7 @@ impl From<ColorArg> for ColorMode {
 #[command(
     name = "yabs-ng",
     version,
-    about = "Deterministic Linux Performance Instrument (Offline-First & Privacy-by-Design)"
+    about = "Deterministic Performance Instrument (Offline-First & Privacy-by-Design)"
 )]
 pub struct Cli {
     #[command(subcommand)]

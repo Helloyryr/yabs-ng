@@ -16,27 +16,44 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
         }
     }
 
-    let eff_mem_mib = fp.memory.effective_available_bytes.map(|bytes| bytes / (1024 * 1024));
+    let eff_mem_mib = fp
+        .memory
+        .effective_available_bytes
+        .map(|bytes| bytes / (1024 * 1024));
     let avail_disk_mib = fp.storage.workdir_avail_bytes / (1024 * 1024);
+    // Darwin supplies a free-page floor. Reserve for the 1 MiB private CPU
+    // scratchpads and runtime overhead without applying the Linux MemAvailable threshold.
+    let darwin = fp.os.as_deref() == Some("macos");
+    let lite_threshold = if darwin {
+        (cpu_threads as u64).saturating_mul(4).max(64)
+    } else {
+        LITE_MEM_THRESHOLD_MIB
+    };
 
-    let (cpu_engine, mut disk_test_size_mb, disk_iodepth) =
-        if let Some(eff_mem_mib) = eff_mem_mib.filter(|&mib| mib < LITE_MEM_THRESHOLD_MIB) {
-            degraded = true;
-            cpu_threads = cpu_threads.min(2);
-            let disk_mb = 256u64;
-            notes.push(format!(
-                "Low RAM ({eff_mem_mib} MiB < 1.5 GiB) -> lite mode ({cpu_threads}T, {disk_mb} MiB disk)"
-            ));
-            ("native_lite".to_string(), disk_mb, 16usize)
+    let (cpu_engine, mut disk_test_size_mb, disk_iodepth) = if let Some(eff_mem_mib) =
+        eff_mem_mib.filter(|&mib| mib < lite_threshold)
+    {
+        degraded = true;
+        cpu_threads = cpu_threads.min(2);
+        let disk_mb = 256u64;
+        let threshold = if darwin {
+            format!("{lite_threshold} MiB")
         } else {
-            // 内存充裕（>= 1.5 GiB 或非 Linux 开发环境返回 0）：统一按 2048 MiB / QD=32 规划，不受 aarch64 歧视
-            let target_mb = if eff_mem_mib.map_or(true, |mib| mib >= 2048) {
-                2048u64
-            } else {
-                1024u64
-            };
-            ("native_full".to_string(), target_mb, 32usize)
+            "1.5 GiB".into()
         };
+        notes.push(format!(
+                "Low RAM ({eff_mem_mib} MiB < {threshold}) -> lite mode ({cpu_threads}T, {disk_mb} MiB disk)"
+            ));
+        ("native_lite".to_string(), disk_mb, 16usize)
+    } else {
+        // 内存充裕（>= 1.5 GiB 或非 Linux 开发环境返回 0）：统一按 2048 MiB / QD=32 规划，不受 aarch64 歧视
+        let target_mb = if darwin || eff_mem_mib.map_or(true, |mib| mib >= 2048) {
+            2048u64
+        } else {
+            1024u64
+        };
+        ("native_full".to_string(), target_mb, 32usize)
+    };
 
     // 根据工作目录实际可用空间自动收缩或跳过磁盘压测，防止打满根分区
     let mut skip_disk = false;
@@ -84,10 +101,16 @@ mod tests {
     use super::*;
     use yabs_core::model::{CpuInfo, HostIdentity, MemoryInfo, StorageInfo, VirtInfo};
 
-    fn mock_fp(arch: &str, cores: usize, eff_mem_gib: u64, free_disk_gib: u64) -> SystemFingerprint {
+    fn mock_fp(
+        arch: &str,
+        cores: usize,
+        eff_mem_gib: u64,
+        free_disk_gib: u64,
+    ) -> SystemFingerprint {
         SystemFingerprint {
             host: HostIdentity::default(),
             distro: "Ubuntu 24.04 LTS".to_string(),
+            os: None,
             kernel_release: "6.8.0".to_string(),
             clocksource: Default::default(),
             arch: arch.to_string(),
@@ -136,6 +159,16 @@ mod tests {
             cgroup_cpu_quota: None,
             cgroup_v2_path: None,
         }
+    }
+
+    #[test]
+    fn darwin_free_page_floor_only_limits_workers_for_small_budgets() {
+        let mut fp = mock_fp("aarch64", 12, 24, 10);
+        fp.os = Some("macos".into());
+        fp.memory.effective_available_bytes = Some(300 * 1024 * 1024);
+        assert_eq!(build_preflight_plan(&fp).cpu_threads, 12);
+        fp.memory.effective_available_bytes = Some(20 * 1024 * 1024);
+        assert_eq!(build_preflight_plan(&fp).cpu_threads, 2);
     }
 
     #[test]
