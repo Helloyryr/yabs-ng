@@ -1,7 +1,11 @@
+use crate::metric::{deserialize_legacy_metric, Metric};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum IsolationMode {
+    SharedLightweight {
+        reason: String,
+    },
     StrictPinned {
         harness_cpu: usize,
         workload_cpus: Vec<usize>,
@@ -12,6 +16,17 @@ pub enum IsolationMode {
     SharedCoreBestEffort {
         reason: String,
     },
+}
+
+impl IsolationMode {
+    pub fn harness_cpu(&self) -> Option<usize> {
+        match self {
+            Self::StrictPinned { harness_cpu, .. } | Self::LogicalSeparated { harness_cpu } => {
+                Some(*harness_cpu)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -33,7 +48,8 @@ pub struct MeasurementEnvelope {
     pub kernel_release: String,
     pub arch: String,
     pub isolation_mode: IsolationMode,
-    pub observer_cpu_overhead_pct: f64,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub observer_cpu_overhead_pct: Metric<f64>,
     pub cgroup_cpu_quota: Option<f64>,
     pub cgroup_mem_limit_bytes: Option<u64>,
     pub cpuset_effective: String,

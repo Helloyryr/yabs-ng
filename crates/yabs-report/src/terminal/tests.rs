@@ -155,6 +155,8 @@ fn narrow_compact_cards_never_overflow_terminal_width() {
         write_iops: 28_150.0,
         latency_p50_ms: 0.09,
         latency_p99_ms: 0.48,
+        effective_iodepth: None,
+        engine_tier: None,
     }];
     let nodes = vec![NetworkNodeProbe {
         region: "EU-West".to_string(),

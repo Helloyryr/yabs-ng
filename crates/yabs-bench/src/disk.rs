@@ -1,16 +1,19 @@
 use crate::hist::LatencyHistogram;
 use crate::prng::ChaCha8Rng;
 use serde_json::Value;
-use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
+use std::alloc::{alloc_zeroed, dealloc, handle_alloc_error, Layout};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::ops::{Deref, DerefMut};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{DirBuilderExt, FileExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
-use yabs_core::bench_model::{DiskBenchResult, DiskBlockResult};
+use yabs_core::bench_model::{DiskBenchResult, DiskBlockResult, DiskEngineTier, DiskLatencyProbe};
+use yabs_core::metric::{Metric, UnavailReason};
+use yabs_telemetry::reader::HotReaders;
 
 #[cfg(target_os = "linux")]
 use crate::cmd::{command_exists, run_with_timeout};
@@ -40,7 +43,7 @@ impl AlignedBuf {
         assert!(size > 0 && size % ALIGNMENT == 0);
         let layout = Layout::from_size_align(size, ALIGNMENT).expect("invalid aligned layout");
         // SAFETY: layout size is non-zero and 4096-byte aligned; handle_alloc_error guards null
-        let ptr = unsafe { alloc(layout) };
+        let ptr = unsafe { alloc_zeroed(layout) };
         if ptr.is_null() {
             handle_alloc_error(layout);
         }
@@ -70,11 +73,26 @@ impl Drop for AlignedBuf {
     }
 }
 
-struct TempFileGuard(PathBuf);
+struct DiskWorkdir(PathBuf);
 
-impl Drop for TempFileGuard {
+impl DiskWorkdir {
+    fn new(base: &Path) -> std::io::Result<Self> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let path = base.join(format!(".yabs-ng-disk-{}-{seq}", std::process::id()));
+            match fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+    }
+}
+
+impl Drop for DiskWorkdir {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -90,9 +108,18 @@ pub struct DiskBenchConfig {
 
 /// 三级磁盘基准调度：
 /// 1) Linux 存在 fio 且未强制原生时优先调用 fio（io_uring -> libaio -> psync）；
-/// 2) 否则在 Linux 5.1+ 优先使用零外部依赖原生 `io_uring` 高队列异步引擎（QD=64）；
+/// 2) 否则在 Linux 5.1+ 优先使用内置 `io_uring`（吞吐工作负载最高 QD=32）；
 /// 3) 在旧内核（如 Rocky 8 4.18）、禁用 io_uring 的容器或 macOS 上，无缝回退至多线程并发 O_DIRECT（QD=8）。
 pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
+    let workdir = match DiskWorkdir::new(&cfg.workdir) {
+        Ok(guard) => guard,
+        Err(err) => {
+            return disk_unavailable(
+                cfg.file_size_mb,
+                format!("could not create disk workspace: {err}"),
+            )
+        }
+    };
     #[cfg(target_os = "linux")]
     if !cfg.force_native {
         let fio_cmd = cfg
@@ -101,15 +128,17 @@ pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
             .filter(|s| !s.is_empty())
             .or_else(|| if command_exists("fio") { Some("fio") } else { None });
         if let Some(cmd) = fio_cmd {
-            if let Some(fio_res) = run_fio_benchmark(cfg, cmd) {
+            let path = workdir.0.join("fio.bin");
+            if let Some(fio_res) = run_fio_benchmark(cfg, cmd, &path) {
                 return fio_res;
             }
+            let _ = fs::remove_file(path);
         }
     }
     #[cfg(not(target_os = "linux"))]
     let _ = &cfg.fio_bin;
 
-    run_native_disk_benchmark(cfg)
+    run_native_disk_benchmark(cfg, &workdir.0.join("native.bin"))
 }
 
 #[cfg(target_os = "linux")]
@@ -139,23 +168,21 @@ fn select_fio_ioengine(fio_cmd: &str, path_str: &str) -> Option<(&'static str, b
 }
 
 #[cfg(target_os = "linux")]
-fn run_fio_benchmark(cfg: &DiskBenchConfig, fio_cmd: &str) -> Option<DiskBenchResult> {
-    let file_size_mb = cfg.file_size_mb.max(64);
+fn run_fio_benchmark(
+    cfg: &DiskBenchConfig,
+    fio_cmd: &str,
+    test_path: &Path,
+) -> Option<DiskBenchResult> {
+    let file_size_mb = cfg.file_size_mb.max(4);
     let runtime_s = cfg.secs_per_block_size.max(2);
-    let test_path = cfg.workdir.join(format!(
-        ".yabs-ng-fio-{}-{}.bin",
-        std::process::id(),
-        cfg.seed & 0xffff
-    ));
-    let _guard = TempFileGuard(test_path.clone());
-    let path_str = test_path.to_string_lossy().into_owned();
-
-    let (ioengine, async_qd) = select_fio_ioengine(fio_cmd, &path_str)?;
-    let per_job_qd = if async_qd { (cfg.iodepth / 2).max(1) } else { 1 };
-    let total_qd = per_job_qd * 2;
-
+    let path_str = test_path.to_str()?;
+    let (ioengine, async_qd) = select_fio_ioengine(fio_cmd, path_str)?;
+    let tier = if async_qd {
+        DiskEngineTier::FioAsync
+    } else {
+        DiskEngineTier::FioPsync
+    };
     let size_arg = format!("--size={file_size_mb}M");
-    let depth_arg = format!("--iodepth={per_job_qd}");
     let rt_arg = format!("--runtime={runtime_s}");
     let file_arg = format!("--filename={path_str}");
     let seed_arg = format!("--randseed={}", cfg.seed & 0xffff_ffff);
@@ -164,10 +191,18 @@ fn run_fio_benchmark(cfg: &DiskBenchConfig, fio_cmd: &str) -> Option<DiskBenchRe
     let specs = [("4K", "4k"), ("64K", "64k"), ("512K", "512k"), ("1M", "1m")];
     let mut blocks = Vec::new();
 
-    let psi_start = read_psi_io_some_total_us();
+    let mut psi_reader = HotReaders::open(None, &[]);
+    let psi_start = psi_reader.sample_psi_io_some_us();
     let wall_start = Instant::now();
 
     for (label, bs_val) in specs {
+        let requested_qd = throughput_qd(cfg.iodepth, label);
+        let per_job_qd = if async_qd {
+            (requested_qd / 2).max(1)
+        } else {
+            1
+        };
+        let depth_arg = format!("--iodepth={per_job_qd}");
         let bs_arg = format!("--bs={bs_val}");
         let args = [
             "--name=yabs_randrw",
@@ -194,39 +229,37 @@ fn run_fio_benchmark(cfg: &DiskBenchConfig, fio_cmd: &str) -> Option<DiskBenchRe
         if !out.success {
             return None;
         }
-        if let Some(blk) = parse_fio_json(label, &out.stdout) {
-            blocks.push(blk);
-        }
+        let mut block = parse_fio_json(label, &out.stdout)?;
+        block.effective_iodepth = Some(per_job_qd * 2);
+        block.engine_tier = Some(tier);
+        blocks.push(block);
     }
 
-    if blocks.is_empty() {
-        return None;
-    }
-
-    let wall_us = wall_start.elapsed().as_micros().max(1) as f64;
-    let psi_io_pct = compute_psi_io_pct(psi_start, read_psi_io_some_total_us(), wall_us);
-
-    let qd_desc = if async_qd {
-        format!("QD={per_job_qd}x2 ({total_qd}, {ioengine})")
-    } else {
-        format!("QD=1x2 ({ioengine} fallback)")
+    let latency_4k = match open_direct_rw(test_path) {
+        Ok((file, true)) => measure_low_queue_latency(&file, file.metadata().ok()?.len(), cfg.seed),
+        _ => Vec::new(),
     };
-
+    let psi_io_pct = compute_psi_io_pct(
+        psi_start,
+        psi_reader.sample_psi_io_some_us(),
+        wall_start.elapsed(),
+    );
+    let effective_iodepth = blocks
+        .iter()
+        .find(|block| block.block_size == "4K")?
+        .effective_iodepth?;
     Some(DiskBenchResult {
         engine: "fio (YABS-compat, incompressible)".to_string(),
-        queue_depth: qd_desc,
-        effective_iodepth: if async_qd { total_qd } else { 2 },
-        engine_tier: if async_qd {
-            yabs_core::bench_model::DiskEngineTier::FioAsync
-        } else {
-            yabs_core::bench_model::DiskEngineTier::FioPsync
-        },
+        queue_depth: format!("{ioengine}, 4K QD={effective_iodepth}"),
+        effective_iodepth,
+        engine_tier: tier,
         test_file_size_mb: file_size_mb,
         direct_io_requested: true,
         direct_io_effective: true,
         psi_io_some_pct: psi_io_pct,
         skipped_reason: None,
         blocks,
+        latency_4k,
     })
 }
 
@@ -269,6 +302,8 @@ pub fn parse_fio_json(label: &str, raw_json: &str) -> Option<DiskBlockResult> {
         write_iops: round1(write_iops),
         latency_p50_ms: round2(p50_ms),
         latency_p99_ms: round2(p99_ms),
+        effective_iodepth: None,
+        engine_tier: None,
     })
 }
 
@@ -289,77 +324,63 @@ fn extract_fio_lat_ms(section: &Value, pct_key: &str) -> Option<f64> {
         .map(|us| us / 1_000.0)
 }
 
-fn read_psi_io_some_total_us() -> Option<u64> {
-    let text = fs::read_to_string("/proc/pressure/io").ok()?;
-    for line in text.lines() {
-        if line.starts_with("some ") {
-            if let Some(pos) = line.find("total=") {
-                return line[pos + 6..]
-                    .split_whitespace()
-                    .next()
-                    .and_then(|s| s.parse::<u64>().ok());
-            }
-        }
-    }
-    None
+fn compute_psi_io_pct(start: Metric<u64>, end: Metric<u64>, duration: Duration) -> Metric<f64> {
+    end.and_then(|end| {
+        start.and_then(|start| {
+            end.checked_sub(start)
+                .map(|delta| {
+                    Metric::Measured(round1(
+                        delta as f64 / duration.as_micros().max(1) as f64 * 100.0,
+                    ))
+                })
+                .unwrap_or(Metric::Unavailable(UnavailReason::CounterReset))
+        })
+    })
 }
 
-fn compute_psi_io_pct(start: Option<u64>, end: Option<u64>, wall_us: f64) -> Option<f64> {
-    match (start, end) {
-        (Some(s), Some(e)) => Some(round1((e.saturating_sub(s) as f64 / wall_us) * 100.0)),
-        _ => None,
+fn disk_unavailable(file_size_mb: u64, reason: String) -> DiskBenchResult {
+    DiskBenchResult {
+        engine: "unavailable".into(),
+        queue_depth: "N/A".into(),
+        effective_iodepth: 0,
+        engine_tier: DiskEngineTier::Unknown,
+        test_file_size_mb: file_size_mb,
+        direct_io_requested: true,
+        direct_io_effective: false,
+        psi_io_some_pct: Metric::Unavailable(UnavailReason::NotApplicable),
+        skipped_reason: Some(reason),
+        blocks: Vec::new(),
+        latency_4k: Vec::new(),
     }
 }
 
-fn run_native_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
+fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBenchResult {
     let file_size_mb = cfg.file_size_mb.max(4);
-    let file_bytes = file_size_mb * 1024 * 1024;
-
-    let test_path = cfg.workdir.join(format!(
-        ".yabs-ng-disk-{}-{}.bin",
-        std::process::id(),
-        cfg.seed & 0xffff
-    ));
-    let _guard = TempFileGuard(test_path.clone());
-
+    let Some(file_bytes) = file_size_mb.checked_mul(1024 * 1024) else {
+        return disk_unavailable(file_size_mb, "disk test size is out of range".into());
+    };
     let mut pool = AlignedBuf::new(4 * 1024 * 1024);
     let mut rng = ChaCha8Rng::new(cfg.seed, 0xD15C_0001);
     rng.fill_bytes(&mut pool);
 
-    if let Err(e) = create_incompressible_file(&test_path, file_bytes, &pool) {
-        return DiskBenchResult {
-            engine: "native-direct-mt".to_string(),
-            queue_depth: "error".to_string(),
-            effective_iodepth: 0,
-            engine_tier: yabs_core::bench_model::DiskEngineTier::Unknown,
-            test_file_size_mb: file_size_mb,
-            direct_io_requested: true,
-            direct_io_effective: false,
-            psi_io_some_pct: None,
-            skipped_reason: Some(format!("failed to create disk test file: {e}")),
-            blocks: Vec::new(),
-        };
+    if let Err(err) = create_incompressible_file(test_path, file_bytes, &pool) {
+        return disk_unavailable(
+            file_size_mb,
+            format!("failed to create disk test file: {err}"),
+        );
     }
-
-    let (file, direct_effective) = match open_direct_rw(&test_path) {
+    let (file, direct_effective) = match open_direct_rw(test_path) {
         Ok(pair) => pair,
-        Err(e) => {
-            return DiskBenchResult {
-                engine: "native-direct-mt".to_string(),
-                queue_depth: "error".to_string(),
-                effective_iodepth: 0,
-                engine_tier: yabs_core::bench_model::DiskEngineTier::Unknown,
-                test_file_size_mb: file_size_mb,
-                direct_io_requested: true,
-                direct_io_effective: false,
-                psi_io_some_pct: None,
-                skipped_reason: Some(format!("failed to open disk test file: {e}")),
-                blocks: Vec::new(),
-            };
+        Err(err) => {
+            return disk_unavailable(
+                file_size_mb,
+                format!("failed to open disk test file: {err}"),
+            )
         }
     };
 
-    let psi_start = read_psi_io_some_total_us();
+    let mut psi_reader = HotReaders::open(None, &[]);
+    let psi_start = psi_reader.sample_psi_io_some_us();
     let wall_start = Instant::now();
 
     let specs: &[(&str, usize)] = &[
@@ -372,89 +393,144 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
 
     // 优先尝试 Linux 原生 io_uring 高队列引擎；不可用时无缝回退至多线程并发 pread/pwrite
     #[cfg(target_os = "linux")]
-    let mut use_uring = uring::probe_supported();
-    #[cfg(not(target_os = "linux"))]
-    let use_uring = false;
+    let mut use_uring = direct_effective && uring::probe_supported();
 
     let mut blocks = Vec::new();
-    let mt_threads = cfg.iodepth.clamp(1, 8);
+    let latency_4k = if direct_effective {
+        measure_low_queue_latency(&file, file_bytes, cfg.seed)
+    } else {
+        Vec::new()
+    };
 
     for &(label, bs) in specs {
+        if crate::cmd::is_aborted() {
+            break;
+        }
+        let qd = throughput_qd(cfg.iodepth, label);
         if (bs as u64) > file_bytes {
             continue;
         }
         #[cfg(target_os = "linux")]
         if use_uring {
-            if let Some(res) = uring::run_uring_mixed_random_rw(
-                &file,
-                file_bytes,
-                bs,
-                label,
-                cfg.seed,
-                &pool,
-                cfg.iodepth,
-                dur,
+            match uring::run_uring_mixed_random_rw(
+                &file, file_bytes, bs, label, cfg.seed, &pool, qd, dur,
             ) {
-                blocks.push(res);
-                continue;
+                uring::UringOutcome::Completed(res) => {
+                    blocks.push(res);
+                    continue;
+                }
+                uring::UringOutcome::Failed => use_uring = false,
+                uring::UringOutcome::TeardownPending => {
+                    return disk_unavailable(
+                        file_size_mb,
+                        "io_uring did not finish draining requests".into(),
+                    );
+                }
             }
-            // 若底层文件系统拒绝 io_uring，后续块全部回退至多线程并发引擎
-            use_uring = false;
         }
 
-        if let Some(res) = run_mt_mixed_random_rw(
+        if let Some((res, _)) = run_mt_mixed_random_rw(
             &file,
             file_bytes,
             bs,
             label,
             cfg.seed,
             &pool,
-            mt_threads,
+            qd.clamp(1, 8),
             dur,
         ) {
             blocks.push(res);
         }
     }
 
-    let wall_us = wall_start.elapsed().as_micros().max(1) as f64;
-    let psi_io_pct = compute_psi_io_pct(psi_start, read_psi_io_some_total_us(), wall_us);
-
-    let (engine, queue_depth, effective_iodepth, engine_tier) = if use_uring {
-        let qd = cfg.iodepth.clamp(4, 64);
-        (
-            "native-io_uring (incompressible-chacha8)".to_string(),
-            format!("QD={qd} (native io_uring)"),
-            qd,
-            yabs_core::bench_model::DiskEngineTier::NativeUring,
-        )
+    let psi_io_pct = compute_psi_io_pct(
+        psi_start,
+        psi_reader.sample_psi_io_some_us(),
+        wall_start.elapsed(),
+    );
+    let four_k = blocks.iter().find(|block| block.block_size == "4K");
+    let effective_iodepth = four_k
+        .and_then(|block| block.effective_iodepth)
+        .unwrap_or(0);
+    let engine_tier = four_k
+        .and_then(|block| block.engine_tier)
+        .unwrap_or_default();
+    let engine = if blocks
+        .iter()
+        .any(|block| block.engine_tier != Some(engine_tier))
+    {
+        "native mixed engines (see per-block results)"
+    } else if engine_tier == DiskEngineTier::NativeUring {
+        "native-io_uring (incompressible-chacha8)"
     } else {
-        (
-            "native-direct-mt (incompressible-chacha8)".to_string(),
-            format!("QD={mt_threads} (sync-mt {mt_threads}T)"),
-            mt_threads,
-            yabs_core::bench_model::DiskEngineTier::NativeMt,
-        )
+        "native-direct-mt (incompressible-chacha8)"
     };
+    let skipped_reason = blocks
+        .is_empty()
+        .then(|| "no disk throughput workloads completed".into());
 
     DiskBenchResult {
-        engine,
-        queue_depth,
+        engine: engine.to_string(),
+        queue_depth: format!("4K QD={effective_iodepth}, depth varies by workload"),
         effective_iodepth,
         engine_tier,
         test_file_size_mb: file_size_mb,
         direct_io_requested: true,
         direct_io_effective: direct_effective,
         psi_io_some_pct: psi_io_pct,
-        skipped_reason: None,
+        skipped_reason,
         blocks,
+        latency_4k,
     }
 }
 
+fn throughput_qd(planned: usize, label: &str) -> usize {
+    let maximum = if label == "1M" { 4 } else { 32 };
+    planned.clamp(1, maximum)
+}
+
+fn measure_low_queue_latency(file: &File, bytes: u64, seed: u64) -> Vec<DiskLatencyProbe> {
+    if crate::cmd::is_aborted() {
+        return Vec::new();
+    }
+    let mut rng = ChaCha8Rng::new(seed, 0xD15C_4000);
+    let mut pool = vec![0; 16 * 1024];
+    rng.fill_bytes(&mut pool);
+    [1, 4]
+        .into_iter()
+        .filter_map(|iodepth| {
+            let (result, operations) = run_mt_mixed_random_rw(
+                file,
+                bytes,
+                4096,
+                "4K",
+                seed,
+                &pool,
+                iodepth,
+                Duration::from_secs(if iodepth == 1 { 2 } else { 1 }),
+            )?;
+            // Below 100 operations the nearest-rank P99 collapses to a maximum.
+            if operations < 100 {
+                return None;
+            }
+            Some(DiskLatencyProbe {
+                iodepth,
+                p50_ms: result.latency_p50_ms,
+                p99_ms: result.latency_p99_ms,
+                operations,
+            })
+        })
+        .collect()
+}
+
 fn create_incompressible_file(path: &Path, total_bytes: u64, pool: &[u8]) -> std::io::Result<()> {
-    let mut f = File::create(path)?;
+    let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
     let mut written = 0u64;
     let mut chunk_idx = 0usize;
     while written < total_bytes {
+        if crate::cmd::is_aborted() {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+        }
         let remaining = (total_bytes - written) as usize;
         let to_write = remaining.min(pool.len());
         let shift = (chunk_idx * 4096) % pool.len();
@@ -510,7 +586,7 @@ fn run_mt_mixed_random_rw(
     pool: &[u8],
     threads: usize,
     duration: Duration,
-) -> Option<DiskBlockResult> {
+) -> Option<(DiskBlockResult, u64)> {
     let num_blocks = file_bytes / bs as u64;
     if num_blocks == 0 {
         return None;
@@ -519,7 +595,7 @@ fn run_mt_mixed_random_rw(
     let n_threads = threads.clamp(1, 8);
     let barrier = Arc::new(Barrier::new(n_threads));
 
-    let per_thread: Vec<(u64, u64, LatencyHistogram)> = thread::scope(|s| {
+    let per_thread: Vec<_> = thread::scope(|s| {
         let mut handles = Vec::with_capacity(n_threads);
         for tid in 0..n_threads {
             let bar = Arc::clone(&barrier);
@@ -538,11 +614,12 @@ fn run_mt_mixed_random_rw(
                 let mut writes = 0u64;
 
                 bar.wait();
-                let deadline = Instant::now() + duration;
+                let start = Instant::now();
+                let deadline = start + duration;
 
                 while Instant::now() < deadline && !crate::cmd::is_aborted() {
                     let r = rng.next_u64();
-                    let blk_idx = r % num_blocks;
+                    let blk_idx = (r >> 1) % num_blocks;
                     let offset = blk_idx * bs as u64;
                     let is_read = (r & 1) == 0;
 
@@ -553,7 +630,7 @@ fn run_mt_mixed_random_rw(
                         write_all_at(file, &io_buf, offset).is_ok()
                     };
                     if !ok {
-                        break;
+                        return None;
                     }
                     hist.record(op_t0.elapsed().as_micros() as u64);
                     if is_read {
@@ -562,41 +639,49 @@ fn run_mt_mixed_random_rw(
                         writes += 1;
                     }
                 }
-                (reads, writes, hist)
+                Some((reads, writes, hist, start.elapsed()))
             }));
         }
         handles
             .into_iter()
-            .map(|h| h.join().unwrap_or((0, 0, LatencyHistogram::new())))
+            .map(|h| h.join().ok().flatten())
             .collect()
     });
 
-    let _ = file.sync_data();
+    file.sync_data().ok()?;
+    let mut elapsed = Duration::ZERO;
     let mut total_reads = 0u64;
     let mut total_writes = 0u64;
     let mut merged_hist = LatencyHistogram::new();
-    for (r, w, h) in per_thread {
+    for worker in per_thread {
+        let (r, w, h, duration) = worker?;
+        elapsed = elapsed.max(duration);
         total_reads += r;
         total_writes += w;
         merged_hist.merge(&h);
     }
 
-    if total_reads + total_writes == 0 {
+    if total_reads + total_writes == 0 || crate::cmd::is_aborted() {
         return None;
     }
 
-    let elapsed_s = duration.as_secs_f64().max(0.001);
+    let elapsed_s = elapsed.as_secs_f64().max(0.001);
     let mb_per_op = bs as f64 / 1_000_000.0;
 
-    Some(DiskBlockResult {
-        block_size: label.to_string(),
-        read_bw_mbps: round2(total_reads as f64 * mb_per_op / elapsed_s),
-        write_bw_mbps: round2(total_writes as f64 * mb_per_op / elapsed_s),
-        read_iops: round1(total_reads as f64 / elapsed_s),
-        write_iops: round1(total_writes as f64 / elapsed_s),
-        latency_p50_ms: merged_hist.percentile_ms(0.50),
-        latency_p99_ms: merged_hist.percentile_ms(0.99),
-    })
+    Some((
+        DiskBlockResult {
+            block_size: label.to_string(),
+            read_bw_mbps: round2(total_reads as f64 * mb_per_op / elapsed_s),
+            write_bw_mbps: round2(total_writes as f64 * mb_per_op / elapsed_s),
+            read_iops: round1(total_reads as f64 / elapsed_s),
+            write_iops: round1(total_writes as f64 / elapsed_s),
+            latency_p50_ms: merged_hist.percentile_ms(0.50),
+            latency_p99_ms: merged_hist.percentile_ms(0.99),
+            effective_iodepth: Some(n_threads),
+            engine_tier: Some(DiskEngineTier::NativeMt),
+        },
+        total_reads + total_writes,
+    ))
 }
 
 fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {

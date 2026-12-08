@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use yabs_core::bench_model::CpuBenchResult;
 use yabs_core::envelope::IsolationMode;
+use yabs_core::metric::Metric;
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 use yabs_telemetry::sampler::{start_isolated_sampler, SamplerConfig};
 use yabs_telemetry::stats::TelemetryReport;
@@ -22,10 +23,10 @@ pub struct CpuBenchConfig {
 }
 
 pub struct JitterProbeResult {
-    pub burst_score: f64,
-    pub sustained_p50_score: f64,
-    pub sustained_p95_floor_score: f64,
-    pub burst_to_sustained_decay_pct: f64,
+    pub burst_score: Metric<f64>,
+    pub sustained_p50_score: Metric<f64>,
+    pub sustained_p95_floor_score: Metric<f64>,
+    pub burst_to_sustained_decay_pct: Metric<f64>,
     pub telemetry: TelemetryReport,
 }
 
@@ -87,7 +88,7 @@ impl Scratchpad {
     }
 }
 
-fn resolve_cpu_topology(
+pub fn resolve_cpu_topology(
     fp: &SystemFingerprint,
     plan: &PreflightPlan,
     isolation: &IsolationMode,
@@ -113,7 +114,7 @@ fn resolve_cpu_topology(
             }
             (Some(*harness_cpu), work, plan.cpu_threads.max(1))
         }
-        IsolationMode::SharedCoreBestEffort { .. } => {
+        IsolationMode::SharedCoreBestEffort { .. } | IsolationMode::SharedLightweight { .. } => {
             (None, fp.cpu.available_cpus.clone(), plan.cpu_threads.max(1))
         }
     }
@@ -131,6 +132,7 @@ fn run_multicore_window(
 ) -> (f64, TelemetryReport) {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let ops_counter = Arc::new(AtomicU64::new(0));
+    let pin_failed = Arc::new(AtomicBool::new(false));
     let ready_barrier = Arc::new(Barrier::new(multi_threads + 1));
     let start_barrier = Arc::new(Barrier::new(multi_threads + 1));
 
@@ -139,6 +141,7 @@ fn run_multicore_window(
         let stop_c = Arc::clone(&stop_flag);
         let ops_c = Arc::clone(&ops_counter);
         let ready_c = Arc::clone(&ready_barrier);
+        let pin_failed_c = Arc::clone(&pin_failed);
         let start_c = Arc::clone(&start_barrier);
         let pin_cpu = if matches!(isolation, IsolationMode::StrictPinned { .. }) {
             workload_cpus.get(tid % workload_cpus.len()).copied()
@@ -150,7 +153,9 @@ fn run_multicore_window(
             .name(format!("yabs-cpu-w{tid}"))
             .spawn(move || {
                 if let Some(cpu_id) = pin_cpu {
-                    let _ = yabs_sys::affinity::pin_current_thread_to_cpu(cpu_id);
+                    if !yabs_sys::affinity::pin_current_thread_to_cpu(cpu_id).unwrap_or(false) {
+                        pin_failed_c.store(true, Ordering::Relaxed);
+                    }
                 }
                 let mut pad = Scratchpad::new(seed, tid as u64 + 1, lite_mode);
                 let mut state = seed.wrapping_add(tid as u64);
@@ -192,11 +197,11 @@ fn run_multicore_window(
             expected_secs: multi_secs as usize,
             balloon_or_ksm_detected: !fp.virt.oversell_signals.is_empty(),
         },
-        Arc::clone(&ops_counter),
+        Some(Arc::clone(&ops_counter)),
     );
 
     let _ = crate::cmd::interruptible_sleep(Duration::from_secs(multi_secs));
-    let tel_report = sampler.stop_and_collect();
+    let mut tel_report = sampler.stop_and_collect();
     let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
     let total_multi_ops = ops_counter.load(Ordering::Relaxed).saturating_sub(ops_start);
     stop_flag.store(true, Ordering::Release);
@@ -205,6 +210,7 @@ fn run_multicore_window(
         let _ = w.join();
     }
 
+    tel_report.affinity_applied &= !pin_failed.load(Ordering::Relaxed);
     (total_multi_ops as f64 / elapsed_s, tel_report)
 }
 
@@ -218,7 +224,7 @@ pub fn run_cpu_benchmark(
     let (harness_cpu, workload_cpus, multi_threads) = resolve_cpu_topology(fp, plan, isolation);
 
     let single_pin = workload_cpus.first().copied();
-    let single_ops_per_sec = run_single_core_window(
+    let (single_ops_per_sec, single_affinity_applied) = run_single_core_window(
         cfg.seed,
         lite_mode,
         single_pin,
@@ -226,7 +232,7 @@ pub fn run_cpu_benchmark(
     );
 
     let multi_secs = cfg.multi_core_secs.max(2);
-    let (multi_ops_per_sec, tel_report) = run_multicore_window(
+    let (multi_ops_per_sec, mut tel_report) = run_multicore_window(
         cfg.seed,
         lite_mode,
         multi_secs,
@@ -237,6 +243,7 @@ pub fn run_cpu_benchmark(
         multi_threads,
     );
 
+    tel_report.affinity_applied &= single_affinity_applied;
     let isa_tag = active_native_isa_tag();
     let result = CpuBenchResult {
         engine: format!(
@@ -250,10 +257,16 @@ pub fn run_cpu_benchmark(
         multi_core_ops_per_sec: round1(multi_ops_per_sec),
         single_core_score: round1(single_ops_per_sec / NATIVE_OPS_PER_INDEX_PT),
         multi_core_score: round1(multi_ops_per_sec / NATIVE_OPS_PER_INDEX_PT),
-        burst_score: round1(tel_report.burst_ops_avg / NATIVE_OPS_PER_INDEX_PT),
-        sustained_p50_score: round1(tel_report.sustained_ops_p50 / NATIVE_OPS_PER_INDEX_PT),
-        sustained_p95_floor_score: round1(tel_report.sustained_ops_p05 / NATIVE_OPS_PER_INDEX_PT),
-        burst_to_sustained_decay_pct: round1(tel_report.summary.burst_to_sustained_decay_pct),
+        burst_score: tel_report
+            .burst_ops_avg
+            .map(|ops| round1(ops / NATIVE_OPS_PER_INDEX_PT)),
+        sustained_p50_score: tel_report
+            .sustained_ops_p50
+            .map(|ops| round1(ops / NATIVE_OPS_PER_INDEX_PT)),
+        sustained_p95_floor_score: tel_report
+            .sustained_ops_p05
+            .map(|ops| round1(ops / NATIVE_OPS_PER_INDEX_PT)),
+        burst_to_sustained_decay_pct: tel_report.summary.burst_to_sustained_decay_pct.map(round1),
         duration_secs: cfg.single_core_secs.max(1) + multi_secs,
         telemetry_samples: tel_report.samples.len(),
         result_url: None,
@@ -286,10 +299,16 @@ pub fn run_jitter_probe(
     );
 
     JitterProbeResult {
-        burst_score: round1(tel_report.burst_ops_avg / NATIVE_OPS_PER_INDEX_PT),
-        sustained_p50_score: round1(tel_report.sustained_ops_p50 / NATIVE_OPS_PER_INDEX_PT),
-        sustained_p95_floor_score: round1(tel_report.sustained_ops_p05 / NATIVE_OPS_PER_INDEX_PT),
-        burst_to_sustained_decay_pct: round1(tel_report.summary.burst_to_sustained_decay_pct),
+        burst_score: tel_report
+            .burst_ops_avg
+            .map(|ops| round1(ops / NATIVE_OPS_PER_INDEX_PT)),
+        sustained_p50_score: tel_report
+            .sustained_ops_p50
+            .map(|ops| round1(ops / NATIVE_OPS_PER_INDEX_PT)),
+        sustained_p95_floor_score: tel_report
+            .sustained_ops_p05
+            .map(|ops| round1(ops / NATIVE_OPS_PER_INDEX_PT)),
+        burst_to_sustained_decay_pct: tel_report.summary.burst_to_sustained_decay_pct.map(round1),
         telemetry: tel_report,
     }
 }
@@ -299,13 +318,13 @@ fn run_single_core_window(
     lite_mode: bool,
     pin_cpu: Option<usize>,
     duration: Duration,
-) -> f64 {
+) -> (f64, bool) {
     let handle = thread::Builder::new()
         .name("yabs-cpu-sc".to_string())
         .spawn(move || {
-            if let Some(cpu_id) = pin_cpu {
-                let _ = yabs_sys::affinity::pin_current_thread_to_cpu(cpu_id);
-            }
+            let affinity_applied = pin_cpu.is_none_or(|cpu_id| {
+                yabs_sys::affinity::pin_current_thread_to_cpu(cpu_id).unwrap_or(false)
+            });
             let mut pad = Scratchpad::new(seed, 0, lite_mode);
             let mut state = seed;
 
@@ -333,19 +352,20 @@ fn run_single_core_window(
                 }
             }
             if slice_rates.is_empty() {
-                return 0.0;
+                return (0.0, affinity_applied);
             }
             slice_rates.sort_by(|a, b| a.total_cmp(b));
             let mid = slice_rates.len() / 2;
-            if slice_rates.len() % 2 == 1 {
+            let median = if slice_rates.len() % 2 == 1 {
                 slice_rates[mid]
             } else {
                 (slice_rates[mid - 1] + slice_rates[mid]) / 2.0
-            }
+            };
+            (median, affinity_applied)
         })
         .expect("failed to spawn single-core cpu worker");
 
-    handle.join().unwrap_or(0.0)
+    handle.join().unwrap_or((0.0, false))
 }
 
 pub fn active_native_isa_tag() -> &'static str {
@@ -360,12 +380,12 @@ pub fn active_native_isa_tag() -> &'static str {
     }
     #[cfg(target_arch = "aarch64")]
     {
-        return "NEON";
+        if std::arch::is_aarch64_feature_detected!("neon") {
+            return "NEON";
+        }
     }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    {
-        "Scalar"
-    }
+    #[cfg(not(target_arch = "x86_64"))]
+    "Scalar"
 }
 
 fn round1(v: f64) -> f64 {
@@ -383,18 +403,59 @@ fn fp64_dot8(a: &[f64; 512], b: &[f64; 512], seed_f: f64) -> f64 {
             return unsafe { fp64_dot8_avx2(a, b, seed_f) };
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        // SAFETY: Runtime feature detection above enables the NEON implementation.
+        return unsafe { fp64_dot8_neon(a, b, seed_f) };
+    }
     fp64_dot8_scalar(a, b, seed_f)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn fp64_dot8_neon(a: &[f64; 512], b: &[f64; 512], seed_f: f64) -> f64 {
+    use std::arch::aarch64::{vaddvq_f64, vdupq_n_f64, vfmaq_f64, vld1q_f64};
+    let mut acc = [vdupq_n_f64(seed_f); 4];
+    for base in (0..512).step_by(8) {
+        for (lane, sum) in acc.iter_mut().enumerate() {
+            let offset = base + lane * 2;
+            // SAFETY: Each offset covers two initialized elements within both arrays.
+            unsafe {
+                *sum = vfmaq_f64(
+                    *sum,
+                    vld1q_f64(a.as_ptr().add(offset)),
+                    vld1q_f64(b.as_ptr().add(offset)),
+                );
+            }
+        }
+    }
+    let [a, b, c, d] = acc.map(|lane| vaddvq_f64(lane));
+    (a + b) + (c + d)
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2", enable = "fma")]
 unsafe fn fp64_dot8_avx2(a: &[f64; 512], b: &[f64; 512], seed_f: f64) -> f64 {
-    let mut lanes = [seed_f; 8];
-    for chunk in 0..64 {
-        let base = chunk * 8;
-        for k in 0..8 {
-            lanes[k] = a[base + k].mul_add(b[base + k], lanes[k]);
+    use std::arch::x86_64::{_mm256_fmadd_pd, _mm256_loadu_pd, _mm256_set1_pd, _mm256_storeu_pd};
+    let mut acc = [_mm256_set1_pd(seed_f); 2];
+    for base in (0..512).step_by(8) {
+        for (lane, sum) in acc.iter_mut().enumerate() {
+            let offset = base + lane * 4;
+            // SAFETY: Each unaligned load covers four elements within both arrays.
+            unsafe {
+                *sum = _mm256_fmadd_pd(
+                    _mm256_loadu_pd(a.as_ptr().add(offset)),
+                    _mm256_loadu_pd(b.as_ptr().add(offset)),
+                    *sum,
+                );
+            }
         }
+    }
+    let mut lanes = [0.0; 8];
+    // SAFETY: The two nonoverlapping stores cover exactly the eight output lanes.
+    unsafe {
+        _mm256_storeu_pd(lanes.as_mut_ptr(), acc[0]);
+        _mm256_storeu_pd(lanes.as_mut_ptr().add(4), acc[1]);
     }
     (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]) + (lanes[4] + lanes[5]) + (lanes[6] + lanes[7])
 }

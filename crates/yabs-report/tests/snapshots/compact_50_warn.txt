@@ -4,7 +4,7 @@ Mode: Net-iperf3 (No-Upload) · Privacy: Redacted ·
 Seed 0x59414253
 ──────────────────────────────────────────────────
 
-▸ MEASUREMENT ENVELOPE (Reproducibility Proof)
+▸ MEASUREMENT ENVELOPE (Environment & Provenance)
   Binary SHA256: 088570f3...572b (Runtime
     Self-Hashed)
   Isolation: StrictPinned (Harness CPU 3, Workload
@@ -24,16 +24,18 @@ Seed 0x59414253
 ▸ CPU BENCHMARK & STABILITY TELEMETRY (30.0s
 Seeded Deterministic Suite)
   Processor: ARM Neoverse N2 (Hetzner CAX /
-    Cobalt) (4 logical) · AES ✔ · NEON ✔ · SVE ✔ ·
-    CRC32 ✔
+    Cobalt) (4 logical available) · AES ✔ · NEON ✔
+    · SVE ✔ · CRC32 ✔
   Score: Single-Core 1850.4 · Multi-Core 4920.8
-    (3T) [Native Index · AVX2]
-  Burst vs Sust: 5210.0 -> P50 4810.2 · P95-Floor
-    4120.5 (-7.7% decay)
-  %Steal (1Hz): ▁▁▁▂▃▄▂▁▁▁ Avg 1.2% · P95 4.5% ·
-    Peak 7.2% · 10.0% time > 5%
-  Throttling: cgroup 0.0% · CPU PSI 18.4% · Mem
-    PSI 0.3% · Freq drop 16.2%
+    (3T) [Native Index · AVX2] · 2.66x scaling
+  Sustained: P50 4810.2 · P95 floor 4120.5 (14.3%
+    below P50)
+  CPU Trend: Early mean 5210.0 · Sustained decay
+    7.7%
+  %Steal (1Hz): ▁▁▁▂▃▄▂▁▁▁ · Avg 1.2% · P95 4.5% ·
+    Peak 7.2% · 10 samples
+  Throttling: cgroup 0.0% · System CPU PSI 18.4% ·
+    System Mem PSI 0.3% · Freq drop 16.2%
 
 ▸ MEMORY BANDWIDTH & CACHE LATENCY
 (native-stream-chase (64B Sattolo))
@@ -44,7 +46,8 @@ Seeded Deterministic Suite)
 
 ▸ DISK I/O (fio (YABS-compat, incompressible))
   Profile: QD=32x2 (64, io_uring) · 2048 MiB ·
-    Direct-IO ON · PSI I/O 15.6%
+    Direct-IO ON · System I/O PSI 15.6%
+  4K response: QD1 P99 0.71 ms
   4K
     R 212.07 MB/s (51.8k)
     W 212.26 MB/s (51.8k)

@@ -17,6 +17,9 @@ pub struct CpuInfo {
     pub model_name: String,
     pub logical_cores: usize,
     pub available_cpus: Vec<usize>,
+    /// Physical cores represented in the effective CPU affinity mask.
+    #[serde(default)]
+    pub physical_cores: Option<usize>,
     pub max_freq_mhz: Option<u32>,
     pub scaling_governor: String,
     pub aes_supported: bool,

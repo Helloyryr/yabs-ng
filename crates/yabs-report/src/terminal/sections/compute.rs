@@ -1,10 +1,13 @@
-use std::fmt::Write;
-use crate::format::{format_duration_ms};
-use crate::terminal::primitives::{color_metric, color_opt_metric, compact_spaces, render_colored_sparkline, write_kv_plain, write_kv_segments, write_section_header};
-use yabs_core::bench_model::{FullRunReport};
-use yabs_core::envelope::IsolationMode;
-use yabs_core::rating::{HealthStatus};
+use crate::format::{format_duration_ms, format_metric};
+use crate::terminal::primitives::{
+    color_metric, compact_spaces, render_colored_sparkline, write_kv_plain, write_kv_segments,
+    write_section_header,
+};
 use crate::terminal::RenderCtx;
+use std::fmt::Write;
+use yabs_core::bench_model::FullRunReport;
+use yabs_core::envelope::IsolationMode;
+use yabs_core::rating::HealthStatus;
 
 pub(crate) fn render_cpu(out: &mut String, report: &FullRunReport, ctx: &RenderCtx) {
     let width = ctx.width;
@@ -17,8 +20,16 @@ pub(crate) fn render_cpu(out: &mut String, report: &FullRunReport, ctx: &RenderC
     let tel = &report.stability;
 
     // 2. CPU & STABILITY TELEMETRY
-    let steals: Vec<f32> = report.telemetry_series.iter().map(|p| p.steal_pct).collect();
-    let spark = render_colored_sparkline(&steals, if compact { 12 } else { 16 }, st);
+    let steals: Vec<f32> = report
+        .telemetry_series
+        .iter()
+        .filter_map(|point| point.steal_pct.value().map(|v| v as f32))
+        .collect();
+    let metric = |v, warn, critical| {
+        format_metric(v, ctx.full_audit, |pct| {
+            color_metric(st, pct, warn, critical, "%")
+        })
+    };
     let flag_mark = |b: bool| if b { st.green("✔") } else { st.dim("✖") };
     let is_gb = cpu.score_label.starts_with("Geekbench");
 
@@ -64,6 +75,11 @@ pub(crate) fn render_cpu(out: &mut String, report: &FullRunReport, ctx: &RenderC
             flag_mark(sys.cpu.avx512_supported),
         )
     };
+    let available = sys.cpu.available_cpus.len();
+    let topology = sys.cpu.physical_cores.map_or_else(
+        || format!("{available} logical available"),
+        |physical| format!("{physical}P/{available}L available"),
+    );
     write_kv_segments(
         out,
         width,
@@ -71,7 +87,7 @@ pub(crate) fn render_cpu(out: &mut String, report: &FullRunReport, ctx: &RenderC
         st,
         "Processor    ",
         &[
-            format!("{} ({} logical)", st.bold(&clean_model), sys.cpu.logical_cores),
+            format!("{} ({topology})", st.bold(&clean_model)),
             flags_group,
         ],
         sep,
@@ -94,6 +110,14 @@ pub(crate) fn render_cpu(out: &mut String, report: &FullRunReport, ctx: &RenderC
                 cpu.threads_used,
                 st.dim(&format!("[{}]", cpu.score_label))
             ),
+            if cpu.single_core_score > 0.0 {
+                format!(
+                    "{:.2}x scaling",
+                    cpu.multi_core_score / cpu.single_core_score
+                )
+            } else {
+                "Scaling N/A".to_string()
+            },
         ],
         sep,
     );
@@ -103,58 +127,38 @@ pub(crate) fn render_cpu(out: &mut String, report: &FullRunReport, ctx: &RenderC
     } else {
         String::new()
     };
-    let floor_styled = if tel.sustained_p95_floor_drop_pct > 30.0 {
-        st.yellow(&format!("{:.1}", cpu.sustained_p95_floor_score))
-    } else {
-        st.cyan(&format!("{:.1}", cpu.sustained_p95_floor_score))
-    };
-    if cpu.burst_score > 0.0 {
-        let decay_str = if cpu.burst_to_sustained_decay_pct < 0.05 {
-            st.green("0.0% decay")
-        } else if cpu.burst_to_sustained_decay_pct > 20.0 {
-            st.bold_red(&format!("-{:.1}% decay", cpu.burst_to_sustained_decay_pct))
-        } else {
-            st.yellow(&format!("-{:.1}% decay", cpu.burst_to_sustained_decay_pct))
-        };
+    if let Some(p50) = cpu.sustained_p50_score.value() {
+        let mut values = vec![format!("P50 {}", st.cyan(&format!("{p50:.1}")))];
+        if let Some(floor) = cpu.sustained_p95_floor_score.value() {
+            let mut label = format!("P95 floor {}", st.cyan(&format!("{floor:.1}")));
+            if let Some(drop) = tel.sustained_p95_floor_drop_pct.value() {
+                label.push_str(&format!(" ({drop:.1}% below P50)"));
+            }
+            values.push(label);
+        } else if ctx.full_audit {
+            values.push(format!(
+                "P95 floor {}",
+                format_metric(cpu.sustained_p95_floor_score, true, |v| format!("{v:.1}"))
+            ));
+        }
+        if is_gb {
+            values.push(probe_tag.trim().to_string());
+        }
+        write_kv_segments(out, width, compact, st, "Sustained    ", &values, sep);
+    }
+    if let (Some(burst), Some(decay)) = (
+        cpu.burst_score.value(),
+        cpu.burst_to_sustained_decay_pct.value(),
+    ) {
         write_kv_segments(
             out,
             width,
             compact,
             st,
-            "Burst vs Sust",
+            "CPU Trend    ",
             &[
-                format!(
-                    "{} -> P50 {}",
-                    st.cyan(&format!("{:.1}", cpu.burst_score)),
-                    st.cyan(&format!("{:.1}", cpu.sustained_p50_score))
-                ),
-                format!("P95-Floor {floor_styled} ({decay_str}){probe_tag}"),
-            ],
-            sep,
-        );
-    } else if cpu.sustained_p50_score > 0.0 && cpu.sustained_p95_floor_score > 0.0 {
-        write_kv_segments(
-            out,
-            width,
-            compact,
-            st,
-            "Sustained    ",
-            &[
-                format!("P50 {}", st.cyan(&format!("{:.1}", cpu.sustained_p50_score))),
-                format!("P95-Floor {floor_styled}{probe_tag}"),
-            ],
-            sep,
-        );
-    } else if cpu.sustained_p50_score > 0.0 {
-        write_kv_segments(
-            out,
-            width,
-            compact,
-            st,
-            "Short Burst  ",
-            &[
-                format!("P50 {}", st.cyan(&format!("{:.1}", cpu.sustained_p50_score))),
-                format!("P95-Floor {}", st.dim("N/A (<5s window)")),
+                format!("Early mean {burst:.1}"),
+                format!("Sustained decay {decay:.1}%"),
             ],
             sep,
         );
@@ -165,47 +169,43 @@ pub(crate) fn render_cpu(out: &mut String, report: &FullRunReport, ctx: &RenderC
         });
     }
 
-    let steal_avg_s = color_metric(st, tel.avg_steal_pct, 2.0, 5.0, "%");
-    let steal_p95_s = color_metric(st, tel.p95_steal_pct, 5.0, 10.0, "%");
-    let steal_peak_s = color_metric(
-        st,
-        tel.max_steal_pct.max(tel.p95_steal_pct),
-        5.0,
-        10.0,
-        "%",
-    );
-    let steal_gt5_s = color_metric(st, tel.steal_over_5_time_pct, 5.0, 15.0, "%");
+    let mut steal_segments = vec![format!("Avg {}", metric(tel.avg_steal_pct, 2.0, 5.0))];
+    if !steals.is_empty() {
+        if steals.len() >= 5 && steals.len() == report.telemetry_series.len() {
+            steal_segments.insert(
+                0,
+                render_colored_sparkline(&steals, if compact { 12 } else { 16 }, st),
+            );
+        }
+        if steals.len() >= 5 || ctx.full_audit {
+            steal_segments.push(format!("P95 {}", metric(tel.p95_steal_pct, 5.0, 10.0)));
+        }
+        steal_segments.push(format!("Peak {}", metric(tel.max_steal_pct, 5.0, 10.0)));
+        steal_segments.push(format!("{} samples", steals.len()));
+    }
     write_kv_segments(
         out,
         width,
         compact,
         st,
         "%Steal (1Hz) ",
-        &[
-            format!("{spark}  Avg {steal_avg_s}"),
-            format!("P95 {steal_p95_s}"),
-            format!("Peak {steal_peak_s}"),
-            format!("{steal_gt5_s} time > 5%"),
-        ],
+        &steal_segments,
         sep,
     );
     let is_low_core = matches!(
         env.isolation_mode,
-        IsolationMode::SharedCoreBestEffort { .. } | IsolationMode::LogicalSeparated { .. }
-    ) || sys.cpu.available_cpus.len() <= 2;
-    let cpu_psi_styled = match tel.psi_cpu_some_pct {
-        Some(v) => {
-            let raw = format!("{v:.1}%");
-            if v > 15.0 && report.verdict.scorecard.cpu.health == HealthStatus::Warn {
-                st.bold_red(&raw)
-            } else if (!is_low_core && v > 10.0) || (is_low_core && v > 45.0) {
-                st.yellow(&raw)
-            } else {
-                st.green(&raw)
-            }
+        IsolationMode::SharedCoreBestEffort { .. } | IsolationMode::SharedLightweight { .. }
+    ) && sys.cpu.available_cpus.len() <= 7;
+    let cpu_psi_styled = format_metric(tel.psi_cpu_some_pct, ctx.full_audit, |v| {
+        let raw = format!("{v:.1}%");
+        if v > 15.0 && report.verdict.scorecard.cpu.health == HealthStatus::Warn {
+            st.bold_red(&raw)
+        } else if (!is_low_core && v > 10.0) || (is_low_core && v > 45.0) {
+            st.yellow(&raw)
+        } else {
+            st.green(&raw)
         }
-        None => st.dim("N/A"),
-    };
+    });
     write_kv_segments(
         out,
         width,
@@ -213,32 +213,29 @@ pub(crate) fn render_cpu(out: &mut String, report: &FullRunReport, ctx: &RenderC
         st,
         "Throttling   ",
         &[
+            format!("cgroup {}", metric(tel.cgroup_throttled_pct, 2.0, 5.0)),
+            format!("System CPU PSI {cpu_psi_styled}"),
+            format!("System Mem PSI {}", metric(tel.psi_mem_some_pct, 2.0, 5.0)),
             format!(
-                "cgroup {}",
-                color_metric(st, tel.cgroup_throttled_pct, 2.0, 5.0, "%")
+                "Freq drop {}",
+                format_metric(tel.freq_drop_pct, ctx.full_audit, |pct| {
+                    let raw = format!("{pct:.1}%");
+                    if pct >= 35.0
+                        || (pct >= 15.0
+                            && report.verdict.scorecard.cpu.health == HealthStatus::Warn)
+                    {
+                        st.bold_red(&raw)
+                    } else if pct >= 10.0
+                        && report.verdict.scorecard.cpu.health != HealthStatus::Pass
+                    {
+                        st.yellow(&raw)
+                    } else if pct >= 10.0 {
+                        st.dim(&raw)
+                    } else {
+                        st.green(&raw)
+                    }
+                })
             ),
-            format!("CPU PSI {cpu_psi_styled}"),
-            format!(
-                "Mem PSI {}",
-                color_opt_metric(st, tel.psi_mem_some_pct, 2.0, 5.0, "%")
-            ),
-            format!("Freq drop {}", {
-                let raw = format!("{:.1}%", tel.freq_drop_pct);
-                if tel.freq_drop_pct >= 35.0
-                    || (tel.freq_drop_pct >= 15.0
-                        && report.verdict.scorecard.cpu.health == HealthStatus::Warn)
-                {
-                    st.bold_red(&raw)
-                } else if tel.freq_drop_pct >= 10.0
-                    && report.verdict.scorecard.cpu.health != HealthStatus::Pass
-                {
-                    st.yellow(&raw)
-                } else if tel.freq_drop_pct >= 10.0 {
-                    st.dim(&raw)
-                } else {
-                    st.green(&raw)
-                }
-            }),
         ],
         sep,
     );

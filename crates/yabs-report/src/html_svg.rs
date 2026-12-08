@@ -1,6 +1,6 @@
 use crate::format::{
     escape_html, format_bw_mbps, format_bytes, format_duration_ms, format_iops, format_lat_ms,
-    format_net_mbps, resolve_run_profile, short_hash,
+    format_metric, format_net_mbps, resolve_run_profile, short_hash,
 };
 use std::fmt::Write;
 use yabs_core::bench_model::{FullRunReport, TelemetryPoint};
@@ -48,7 +48,8 @@ pub fn render_html(report: &FullRunReport) -> String {
     let iso_badge = match &env.isolation_mode {
         IsolationMode::StrictPinned { harness_cpu, .. } => format!("StrictPinned (CPU {harness_cpu})"),
         IsolationMode::LogicalSeparated { harness_cpu } => format!("LogicalSeparated (CPU {harness_cpu})"),
-        IsolationMode::SharedCoreBestEffort { .. } => "Shared-1vCPU".to_string(),
+        IsolationMode::SharedCoreBestEffort { .. } => "Best effort".to_string(),
+        IsolationMode::SharedLightweight { .. } => "SharedLightweight".to_string(),
     };
 
     let fmt_badge = |name: &str, sub: &SubScore| -> String {
@@ -97,13 +98,10 @@ pub fn render_html(report: &FullRunReport) -> String {
     let disk_section = render_disk_html(report);
     let net_section = render_net_html(report);
     let env_rows = render_envelope_rows(report);
-    let psi_io_str = report
-        .disk
-        .psi_io_some_pct
-        .map(|v| format!("{v:.1}%"))
-        .unwrap_or_else(|| "N/A".to_string());
+    let pct = |metric| format_metric(metric, true, |v| format!("{v:.1}%"));
+    let psi_io_str = pct(report.disk.psi_io_some_pct);
     let disk_title = format!(
-        "{} · {} · PSI I/O {}",
+        "{} · {} · System I/O PSI {}",
         report.disk.engine, report.disk.queue_depth, psi_io_str
     );
 
@@ -134,16 +132,10 @@ pub fn render_html(report: &FullRunReport) -> String {
         .replace("{{CPU_THREADS}}", &cpu.threads_used.to_string())
         .replace(
             "{{STEAL_SUMMARY}}",
-            &format!("{:.1}% / {:.1}%", st.avg_steal_pct, st.p95_steal_pct),
+            &format!("{} / {}", pct(st.avg_steal_pct), pct(st.p95_steal_pct)),
         )
-        .replace(
-            "{{DECAY_SUMMARY}}",
-            &if cpu.burst_score > 0.0 {
-                format!("-{:.1}%", cpu.burst_to_sustained_decay_pct)
-            } else {
-                "N/A (Ext)".to_string()
-            },
-        )
+        .replace("{{DECAY_SUMMARY}}", &pct(cpu.burst_to_sustained_decay_pct))
+        .replace("{{FLOOR_SUMMARY}}", &pct(st.sustained_p95_floor_drop_pct))
         .replace("{{SVG_TELEMETRY}}", &svg_telemetry)
         .replace("{{SVG_RADAR}}", &svg_radar)
         .replace("{{DISK_ENGINE}}", &escape_html(&disk_title))
@@ -153,29 +145,31 @@ pub fn render_html(report: &FullRunReport) -> String {
         .replace("{{ENVELOPE_ROWS}}", &env_rows)
 }
 
-fn downsample_telemetry(series: &[TelemetryPoint], max_pts: usize) -> Vec<TelemetryPoint> {
-    if series.len() <= max_pts || max_pts == 0 {
-        return series.to_vec();
-    }
-    let n = series.len();
-    (0..max_pts)
+fn downsample_telemetry(series: &[TelemetryPoint]) -> Vec<(u64, Option<f64>, Option<f64>)> {
+    let len = series.len();
+    let points = len.min(MAX_SVG_POINTS);
+    (0..points)
         .map(|i| {
-            let start = i * n / max_pts;
-            let end = ((i + 1) * n / max_pts).max(start + 1).min(n);
-            let slice = &series[start..end];
-            let max_steal = slice.iter().map(|p| p.steal_pct).fold(0.0f32, f32::max);
-            let avg_ops = slice.iter().map(|p| p.ops_score).sum::<f64>() / slice.len() as f64;
-            let avg_freq =
-                (slice.iter().map(|p| p.avg_freq_mhz as u64).sum::<u64>() / slice.len() as u64)
-                    as u32;
-            let sum_thr = slice.iter().map(|p| p.cgroup_throttled_ms).sum::<f64>();
-            TelemetryPoint {
-                elapsed_ms: slice.last().unwrap().elapsed_ms,
-                steal_pct: max_steal,
-                ops_score: avg_ops,
-                avg_freq_mhz: avg_freq,
-                cgroup_throttled_ms: sum_thr,
-            }
+            let window = &series[i * len / points..(i + 1) * len / points];
+            let peak_steal = window
+                .iter()
+                .filter_map(|p| p.steal_pct.value())
+                .reduce(f64::max);
+            let (total, interval) = window
+                .iter()
+                .filter_map(|p| {
+                    p.ops_score
+                        .value()
+                        .map(|ops| (ops, p.interval_us.max(1) as f64))
+                })
+                .fold((0.0, 0.0), |(total, interval), (ops, us)| {
+                    (total + ops * us, interval + us)
+                });
+            (
+                window.last().unwrap().elapsed_ms,
+                peak_steal,
+                (interval > 0.0).then(|| total / interval),
+            )
         })
         .collect()
 }
@@ -197,50 +191,54 @@ fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
     }
 
     let raw_count = series.len();
-    let plotted = downsample_telemetry(series, MAX_SVG_POINTS);
-    let max_ops = plotted
+    let plotted = downsample_telemetry(series);
+    let peak_ops = plotted
         .iter()
-        .map(|p| p.ops_score)
-        .fold(100.0f64, f64::max)
-        * 1.15;
-    let max_steal = plotted
+        .filter_map(|(_, _, ops)| *ops)
+        .reduce(f64::max);
+    let peak_steal = plotted
         .iter()
-        .map(|p| p.steal_pct as f64)
-        .fold(20.0f64, f64::max);
+        .filter_map(|(_, steal, _)| *steal)
+        .reduce(f64::max);
+    let ops_scale = peak_ops.unwrap_or(0.0).max(1.0) * 1.15;
+    let steal_scale = peak_steal.unwrap_or(0.0).max(20.0);
+    let elapsed = series.last().unwrap().elapsed_ms.max(1) as f64;
+    let y_steal = |v: f64| pad_t + plot_h * (1.0 - (v / steal_scale).clamp(0.0, 1.0));
 
-    let n = plotted.len();
-    let x_for = |i: usize| -> f64 {
-        if n <= 1 {
-            pad_l + plot_w / 2.0
-        } else {
-            pad_l + (i as f64 / (n - 1) as f64) * plot_w
-        }
-    };
-    let y_ops = |v: f64| -> f64 { pad_t + plot_h * (1.0 - (v / max_ops).clamp(0.0, 1.0)) };
-    let y_steal = |v: f64| -> f64 { pad_t + plot_h * (1.0 - (v / max_steal).clamp(0.0, 1.0)) };
-
-    let mut ops_pts = String::new();
+    let mut ops_path = String::new();
     let mut steal_bars = String::new();
-    let bar_w = (plot_w / (n.max(1) as f64) * 0.55).clamp(2.0, 26.0);
+    let mut consecutive_ops = false;
+    let bar_w = (plot_w / plotted.len() as f64 * 0.55).clamp(2.0, 26.0);
+    for (ms, steal, ops) in plotted {
+        let x = pad_l + (ms as f64 / elapsed) * plot_w;
+        if let Some(ops) = ops {
+            let y = pad_t + plot_h * (1.0 - (ops / ops_scale).clamp(0.0, 1.0));
+            let cmd = if consecutive_ops { 'L' } else { 'M' };
+            let _ = write!(ops_path, "{cmd}{x:.1},{y:.1} ");
+        }
+        consecutive_ops = ops.is_some();
 
-    for (i, p) in plotted.iter().enumerate() {
-        let x = x_for(i);
-        let yo = y_ops(p.ops_score);
-        let _ = write!(ops_pts, "{x:.1},{yo:.1} ");
-
-        let ys = y_steal(p.steal_pct as f64);
-        let bh = (pad_t + plot_h - ys).max(1.0);
-        let color = if p.steal_pct > 5.0 { "#ef4444" } else { "#f59e0b" };
-        let _ = write!(
-            steal_bars,
-            "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"{color}\" fill-opacity=\"0.38\" rx=\"1.5\"/>",
-            x - bar_w / 2.0,
-            ys,
-            bar_w,
-            bh
-        );
+        if let Some(steal) = steal {
+            let y = y_steal(steal);
+            let bottom = pad_t + plot_h;
+            let height = (bottom - y).max(1.0);
+            let color = if steal > 5.0 { "#ef4444" } else { "#f59e0b" };
+            let _ = write!(
+                steal_bars,
+                r#"<rect x="{:.1}" y="{:.1}" width="{bar_w:.1}" height="{height:.1}" fill="{color}" fill-opacity="0.38" rx="1.5"/>"#,
+                x - bar_w / 2.0,
+                bottom - height,
+            );
+        }
     }
-
+    let ops_label = peak_ops.map_or_else(
+        || "Throughput N/A".to_string(),
+        |v| format!("Throughput (max {v:.0})"),
+    );
+    let steal_label = peak_steal.map_or_else(
+        || "%Steal N/A".to_string(),
+        |v| format!("%Steal (max {v:.0}%)"),
+    );
     let warn_y = y_steal(5.0);
     format!(
         "<svg viewBox=\"0 0 {w} {h}\" role=\"img\" aria-label=\"1Hz Telemetry Chart\">\
@@ -249,9 +247,9 @@ fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
          <line x1=\"{pad_l}\" y1=\"{warn_y:.1}\" x2=\"{r}\" y2=\"{warn_y:.1}\" stroke=\"#ef4444\" stroke-dasharray=\"4 3\" stroke-width=\"1\"/>\
          <text x=\"{r}\" y=\"{wl:.1}\" text-anchor=\"end\" fill=\"#ef4444\" font-size=\"10\">5% Steal Threshold</text>\
          {steal_bars}\
-         <polyline fill=\"none\" stroke=\"#60a5fa\" stroke-width=\"2.4\" points=\"{ops_pts}\"/>\
-         <text x=\"{pad_l}\" y=\"12\" fill=\"#60a5fa\" font-size=\"10\">Throughput (max {max_ops:.0})</text>\
-         <text x=\"{r}\" y=\"12\" text-anchor=\"end\" fill=\"#f59e0b\" font-size=\"10\">%Steal (max {max_steal:.0}%)</text>\
+         <path fill=\"none\" stroke=\"#60a5fa\" stroke-width=\"2.4\" d=\"{ops_path}\"/>\
+         <text x=\"{pad_l}\" y=\"12\" fill=\"#60a5fa\" font-size=\"10\">{ops_label}</text>\
+         <text x=\"{r}\" y=\"12\" text-anchor=\"end\" fill=\"#f59e0b\" font-size=\"10\">{steal_label}</text>\
          <text x=\"{mid}\" y=\"{lbl_y}\" text-anchor=\"middle\" fill=\"#93a3c8\" font-size=\"10\">Elapsed Seconds (1Hz Samples: {raw_count})</text>\
          </svg>",
         b = pad_t + plot_h,
@@ -274,23 +272,23 @@ fn render_radar_svg(report: &FullRunReport) -> String {
     } else {
         0.5
     };
-    let stability_penalty = (report.stability.avg_steal_pct * 4.0
-        + report.stability.cgroup_throttled_pct * 3.0
-        + report.stability.psi_cpu_some_pct.unwrap_or(0.0) * 2.0
-        + report.cpu.burst_to_sustained_decay_pct * 2.0)
-        / 100.0;
-    let stab_norm = (1.0 - stability_penalty).clamp(0.08, 1.0);
-    let disk_4k_iops = report
+    let cpu_health = report.verdict.scorecard.cpu.health;
+    let stab_norm = match cpu_health {
+        HealthStatus::Pass => 1.0,
+        HealthStatus::Watch => 0.6,
+        HealthStatus::Warn => 0.2,
+        HealthStatus::Skip => 0.0,
+    };
+    let Some(disk_4k) = report
         .disk
         .blocks
-        .first()
-        .map(|b| b.read_iops + b.write_iops)
-        .unwrap_or(0.0);
-    let disk_norm = if disk_4k_iops > 0.0 {
-        (disk_4k_iops / 40_000.0).clamp(0.1, 1.0)
-    } else {
-        0.1
+        .iter()
+        .find(|b| b.block_size == "4K")
+        .filter(|_| report.disk.direct_io_effective)
+    else {
+        return "<p>Capability profile requires a direct 4K disk result.</p>".to_string();
     };
+    let disk_norm = ((disk_4k.read_iops + disk_4k.write_iops) / 40_000.0).clamp(0.0, 1.0);
 
     let p_top = (cx, cy - radius * sc_norm);
     let p_right = (cx + radius * stab_norm, cy);
@@ -322,7 +320,7 @@ fn render_radar_svg(report: &FullRunReport) -> String {
          <line x1=\"{le}\" y1=\"{cy}\" x2=\"{ri}\" y2=\"{cy}\" stroke=\"#334155\" stroke-width=\"1\"/>\
          <polygon points=\"{poly}\" fill=\"#60a5fa\" fill-opacity=\"0.32\" stroke=\"#60a5fa\" stroke-width=\"2.2\"/>\
          <text x=\"{cx}\" y=\"20\" text-anchor=\"middle\" fill=\"#93a3c8\" font-size=\"11\">Single-Core ({sc:.0}%)</text>\
-         <text x=\"378\" y=\"{cy}\" text-anchor=\"end\" fill=\"#93a3c8\" font-size=\"11\">Stability ({st:.0}%)</text>\
+         <text x=\"378\" y=\"{cy}\" text-anchor=\"end\" fill=\"#93a3c8\" font-size=\"11\">CPU health ({health})</text>\
          <text x=\"{cx}\" y=\"212\" text-anchor=\"middle\" fill=\"#93a3c8\" font-size=\"11\">4K Disk I/O ({dk:.0}%)</text>\
          <text x=\"22\" y=\"{cy}\" text-anchor=\"start\" fill=\"#93a3c8\" font-size=\"11\">MC Scaling ({mc:.0}%)</text>\
          </svg>",
@@ -331,7 +329,7 @@ fn render_radar_svg(report: &FullRunReport) -> String {
         le = cx - radius,
         ri = cx + radius,
         sc = sc_norm * 100.0,
-        st = stab_norm * 100.0,
+        health = cpu_health.as_str(),
         dk = disk_norm * 100.0,
         mc = mc_eff * 100.0
     )
@@ -364,16 +362,16 @@ fn render_memory_html(report: &FullRunReport) -> String {
 
 fn render_disk_html(report: &FullRunReport) -> String {
     if let Some(reason) = &report.disk.skipped_reason {
-        return format!("<p class=\"mono\">Skipped: {}</p>", escape_html(reason));
+        return format!("<p class=\"mono\">{}</p>", escape_html(reason));
     }
     let mut s = String::from(
-        "<table><thead><tr><th>Block</th><th class=\"num\">Read BW (IOPS)</th><th class=\"num\">Write BW (IOPS)</th><th class=\"num\">P50 Lat</th><th class=\"num\">P99 Lat</th></tr></thead><tbody>",
+        "<table><thead><tr><th>Block/QD</th><th class=\"num\">Read BW (IOPS)</th><th class=\"num\">Write BW (IOPS)</th><th class=\"num\">P50 Lat</th><th class=\"num\">P99 Lat</th></tr></thead><tbody>",
     );
     for b in &report.disk.blocks {
         let _ = write!(
             s,
             "<tr><td class=\"mono\">{}</td><td class=\"num\">{} ({})</td><td class=\"num\">{} ({})</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
-            escape_html(&b.block_size),
+            escape_html(&b.effective_iodepth.map_or_else(|| b.block_size.clone(), |qd| format!("{}/{qd}", b.block_size))),
             format_bw_mbps(b.read_bw_mbps),
             format_iops(b.read_iops),
             format_bw_mbps(b.write_bw_mbps),
@@ -383,6 +381,21 @@ fn render_disk_html(report: &FullRunReport) -> String {
         );
     }
     s.push_str("</tbody></table>");
+    if !report.disk.latency_4k.is_empty() {
+        s.push_str("<p>Direct 4K response (low queue depth)</p><table><thead><tr><th>QD</th><th>P50</th><th>P99</th><th>Operations</th></tr></thead><tbody>");
+        for probe in &report.disk.latency_4k {
+            let _ = write!(
+                s,
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                probe.iodepth,
+                format_lat_ms(probe.p50_ms),
+                format_lat_ms(probe.p99_ms),
+                probe.operations
+            );
+        }
+        s.push_str("</tbody></table>");
+    }
+
     s
 }
 
@@ -481,7 +494,7 @@ fn render_envelope_rows(report: &FullRunReport) -> String {
         ("Scaling Governor", e.scaling_governor.clone()),
         ("Mitigations Summary", s.cpu.mitigations_summary.clone()),
         ("Mitigations Digest", e.cpu_mitigations_hash.clone()),
-        ("Observer Overhead", format!("{:.4}%", e.observer_cpu_overhead_pct)),
+        ("Observer Overhead", format_metric(e.observer_cpu_overhead_pct, true, |v| format!("{v:.4}%"))),
         (
             "Memory Bench",
             match &report.memory {
@@ -527,6 +540,7 @@ fn render_envelope_rows(report: &FullRunReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yabs_core::metric::Metric;
 
     #[test]
     fn telemetry_svg_contains_threshold_and_downsamples_long_runs() {
@@ -534,10 +548,11 @@ mod tests {
         for i in 0..1205 {
             pts.push(TelemetryPoint {
                 elapsed_ms: (i + 1) * 1000,
-                steal_pct: if i == 500 { 14.0 } else { 0.5 },
-                ops_score: 1800.0,
-                avg_freq_mhz: 2800,
-                cgroup_throttled_ms: 0.0,
+                interval_us: 1_000_000,
+                steal_pct: Metric::Measured(if i == 500 { 14.0 } else { 0.5 }),
+                ops_score: Metric::Measured(1800.0),
+                avg_freq_mhz: Metric::Measured(2800),
+                cgroup_throttled_ms: Metric::Measured(0.0),
             });
         }
         let svg = render_telemetry_svg(&pts);

@@ -2,11 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::atomic::AtomicU64;
-use std::sync::Arc;
 use std::time::Duration;
 use yabs_core::bench_model::FullRunReport;
 use yabs_core::envelope::{diff_envelopes, IsolationMode, MeasurementEnvelope};
+use yabs_core::metric::Metric;
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 use yabs_core::rating::{ScoreScale, StabilityTelemetry};
 use yabs_privacy::redact::redact_system_fingerprint;
@@ -64,11 +63,7 @@ pub fn run_inspect_env(seed: u64, probe_secs: u64, no_redact: bool) -> ExitCode 
     let preflight = yabs_sys::preflight::build_preflight_plan(&fp);
 
     if probe_secs > 0 {
-        let harness_cpu = match &envelope.isolation_mode {
-            IsolationMode::StrictPinned { harness_cpu, .. } => Some(*harness_cpu),
-            IsolationMode::LogicalSeparated { harness_cpu } => Some(*harness_cpu),
-            IsolationMode::SharedCoreBestEffort { .. } => None,
-        };
+        let harness_cpu = envelope.isolation_mode.harness_cpu();
         let handle = start_isolated_sampler(
             SamplerConfig {
                 harness_cpu,
@@ -77,12 +72,18 @@ pub fn run_inspect_env(seed: u64, probe_secs: u64, no_redact: bool) -> ExitCode 
                 expected_secs: probe_secs as usize,
                 balloon_or_ksm_detected: !fp.virt.oversell_signals.is_empty(),
             },
-            Arc::new(AtomicU64::new(0)),
+            None,
         );
         std::thread::sleep(Duration::from_secs(probe_secs));
         let report = handle.stop_and_collect();
-        envelope.observer_cpu_overhead_pct =
-            (report.observer_cpu_overhead_pct * 10_000.0).round() / 10_000.0;
+        if harness_cpu.is_some() && !report.affinity_applied {
+            envelope.isolation_mode = IsolationMode::SharedLightweight {
+                reason: "Sampler CPU affinity could not be applied".into(),
+            };
+        }
+        envelope.observer_cpu_overhead_pct = report
+            .observer_cpu_overhead_pct
+            .map(|v| (v * 10_000.0).round() / 10_000.0);
     }
 
     if redact_enabled {
@@ -137,45 +138,79 @@ pub fn run_diff(
     let drifts = diff_envelopes(&base.envelope, &curr.envelope);
     let has_breaking_drift = drifts.iter().any(|d| d.severity == "BREAKING");
 
-    let perf_delta = match (
-        serde_json::from_str::<FullRunReport>(&base_raw),
-        serde_json::from_str::<FullRunReport>(&curr_raw),
-    ) {
-        (Ok(b), Ok(c)) => {
-            let sc_pct = pct_change(b.cpu.single_core_score, c.cpu.single_core_score);
-            let mc_pct = pct_change(b.cpu.multi_core_score, c.cpu.multi_core_score);
-            let reg = sc_pct <= -regression_threshold_pct
-                || mc_pct <= -regression_threshold_pct
-                || (!b.verdict.downgraded && c.verdict.downgraded);
-            Some(PerfDelta {
-                single_core_delta_pct: sc_pct,
-                multi_core_delta_pct: mc_pct,
-                baseline_verdict: b.verdict.final_title,
-                current_verdict: c.verdict.final_title,
-                regression_detected: reg,
-            })
-        }
-        _ => None,
-    };
-
+    let performance = compare_performance(&base_raw, &curr_raw, regression_threshold_pct);
     let summary = serde_json::json!({
         "envelope_drifts": drifts,
-        "performance_delta": perf_delta,
+        "performance_delta": performance.as_ref().ok(),
+        "performance_unavailable_reason": performance.as_ref().err(),
     });
     println!("{}", serde_json::to_string_pretty(&summary).unwrap());
 
     if fail_on_drift && has_breaking_drift {
         return ExitCode::from(3);
     }
-    if fail_on_regression
-        && perf_delta
-            .as_ref()
-            .map(|p| p.regression_detected)
-            .unwrap_or(false)
-    {
-        return ExitCode::from(5);
+    if fail_on_regression {
+        match performance {
+            Ok(delta) if delta.regression_detected => return ExitCode::from(5),
+            Err(err) => {
+                eprintln!("Performance regression cannot be evaluated: {err}");
+                return ExitCode::FAILURE;
+            }
+            _ => {}
+        }
     }
     ExitCode::SUCCESS
+}
+
+fn compare_performance(
+    baseline: &str,
+    current: &str,
+    threshold_pct: f64,
+) -> Result<PerfDelta, String> {
+    if !threshold_pct.is_finite() || threshold_pct <= 0.0 {
+        return Err("regression threshold must be finite and positive".into());
+    }
+    let b: FullRunReport = serde_json::from_str(baseline)
+        .map_err(|err| format!("baseline is not a complete run report ({err})"))?;
+    let c: FullRunReport = serde_json::from_str(current)
+        .map_err(|err| format!("current input is not a complete run report ({err})"))?;
+    if b.suite_revision != c.suite_revision
+        || b.cpu.score_label != c.cpu.score_label
+        || b.cpu.threads_used != c.cpu.threads_used
+        || (!b.cpu.score_label.starts_with("Geekbench")
+            && b.cpu.duration_secs != c.cpu.duration_secs)
+    {
+        return Err(
+            "suite revision, CPU score label, thread count and measurement window must match"
+                .into(),
+        );
+    }
+    let scores = [
+        b.cpu.single_core_score,
+        b.cpu.multi_core_score,
+        c.cpu.single_core_score,
+        c.cpu.multi_core_score,
+    ];
+    if scores
+        .iter()
+        .any(|score| !score.is_finite() || *score <= 0.0)
+    {
+        return Err("both reports must have finite positive CPU scores".into());
+    }
+    let sc_pct = pct_change(b.cpu.single_core_score, c.cpu.single_core_score);
+    let mc_pct = pct_change(b.cpu.multi_core_score, c.cpu.multi_core_score);
+    if !sc_pct.is_finite() || !mc_pct.is_finite() {
+        return Err("performance delta exceeds the representable range".into());
+    }
+    Ok(PerfDelta {
+        single_core_delta_pct: (sc_pct * 10.0).round() / 10.0,
+        multi_core_delta_pct: (mc_pct * 10.0).round() / 10.0,
+        baseline_verdict: b.verdict.final_title,
+        current_verdict: c.verdict.final_title,
+        regression_detected: sc_pct <= -threshold_pct
+            || mc_pct <= -threshold_pct
+            || (!b.verdict.downgraded && c.verdict.downgraded),
+    })
 }
 
 pub fn run_verify(
@@ -222,10 +257,10 @@ pub fn run_verify(
 
 pub fn run_demo_verdict() -> ExitCode {
     let sample = StabilityTelemetry {
-        avg_steal_pct: 9.4,
-        p95_steal_pct: 19.2,
-        steal_over_5_time_pct: 26.7,
-        cgroup_throttled_pct: 6.2,
+        avg_steal_pct: Metric::Measured(9.4),
+        p95_steal_pct: Metric::Measured(19.2),
+        steal_over_5_time_pct: Metric::Measured(26.7),
+        cgroup_throttled_pct: Metric::Measured(6.2),
         ..Default::default()
     };
     let verdict = evaluate(&RatingContext {
@@ -241,12 +276,11 @@ pub fn run_demo_verdict() -> ExitCode {
         mem_dram_lat_ns: Some(68.0),
         total_disk_gib: 80.0,
         disk_4k_iops: Some(25_000.0),
-        disk_4k_p99_ms: Some(1.2),
+        disk_low_queue_p99_ms: Some(1.2),
         disk_1m_bw_mbps: Some(900.0),
         disk_effective_iodepth: 64,
         disk_direct_io_effective: true,
         disk_psi_io_pct: Some(0.4),
-        disk_max_p99_ms: Some(8.5),
         disk_skipped: false,
         net_offline: true,
         net_iperf3_used: false,
@@ -263,8 +297,5 @@ pub fn run_demo_verdict() -> ExitCode {
 }
 
 fn pct_change(base: f64, curr: f64) -> f64 {
-    if base <= 0.0 {
-        return 0.0;
-    }
-    (((curr - base) / base) * 1000.0).round() / 10.0
+    (curr - base) / base * 100.0
 }

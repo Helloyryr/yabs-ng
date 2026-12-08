@@ -55,11 +55,15 @@ def fmt_opt_pct(val: Any) -> str:
         return "N/A"
 
 
+def metric_value(value: Any) -> int | float | None:
+    if isinstance(value, dict):
+        return value.get("value") if value.get("state") == "measured" else None
+    # Historical scalar zero did not distinguish missing observation from zero.
+    return value if isinstance(value, (int, float)) and value != 0 else None
+
+
 def load_entries(input_dir: Path) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
-    if not input_dir.exists():
-        return entries
-
     for meta_path in sorted(input_dir.rglob("meta.json")):
         folder = meta_path.parent
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -86,6 +90,15 @@ def load_entries(input_dir: Path) -> list[dict[str, Any]]:
             }
         )
 
+    received = {entry["image"] for entry in entries}
+    entries.extend({
+        "image": image,
+        "pkg": "-",
+        "slug": image,
+        "exit_code": None,
+        "report": None,
+        "terminal": "",
+    } for image in DISTRO_ORDER if image not in received)
     entries.sort(key=lambda e: order_key(e["image"]))
     return entries
 
@@ -93,12 +106,14 @@ def load_entries(input_dir: Path) -> list[dict[str, Any]]:
 def extract_row(entry: dict[str, Any]) -> dict[str, Any]:
     rep = entry["report"]
     passed = entry["exit_code"] == 0 and rep is not None
+    status = "PASS" if passed else "MISSING" if entry["exit_code"] is None else "FAIL"
     if not rep:
         return {
             "image": entry["image"],
             "pkg": entry["pkg"],
             "passed": False,
-            "distro": "FAILED",
+            "status": status,
+            "distro": "-",
             "kernel": "-",
             "cpu": "-",
             "sc": None,
@@ -107,7 +122,7 @@ def extract_row(entry: dict[str, Any]) -> dict[str, Any]:
             "steal": None,
             "cpu_psi": None,
             "freq_drop": None,
-            "verdict": f"exit {entry['exit_code']}",
+            "verdict": "No smoke-test artifact" if status == "MISSING" else f"exit {entry['exit_code']}",
             "elapsed_ms": None,
         }
 
@@ -120,6 +135,8 @@ def extract_row(entry: dict[str, Any]) -> dict[str, Any]:
     timings = rep.get("timings", {})
 
     grade = sc_cpu.get("grade", "-")
+    if not rep.get("schema_version"):
+        grade = {"SPlus": "S+", "Rtt": "RTT", "Na": "-"}.get(grade, grade)
     health = str(sc_cpu.get("health", "-")).upper()
     short_label = verdict.get("short_label", "")
     archetype = verdict.get("archetype", "")
@@ -129,15 +146,16 @@ def extract_row(entry: dict[str, Any]) -> dict[str, Any]:
         "image": entry["image"],
         "pkg": entry["pkg"],
         "passed": passed,
+        "status": status,
         "distro": sys_info.get("distro", "-"),
         "kernel": sys_info.get("kernel_release", "-"),
         "cpu": " ".join(str(cpu_info.get("model_name", "-")).split()),
         "sc": cpu_res.get("single_core_score"),
         "mc": cpu_res.get("multi_core_score"),
         "threads": cpu_res.get("threads_used"),
-        "steal": stab.get("avg_steal_pct"),
-        "cpu_psi": stab.get("psi_cpu_some_pct"),
-        "freq_drop": stab.get("freq_drop_pct"),
+        "steal": metric_value(stab.get("avg_steal_pct")),
+        "cpu_psi": metric_value(stab.get("psi_cpu_some_pct")),
+        "freq_drop": metric_value(stab.get("freq_drop_pct")),
         "verdict": verdict_short,
         "elapsed_ms": timings.get("total_ms"),
     }
@@ -157,14 +175,14 @@ def render_summary_md(
     passed = sum(1 for r in rows if r["passed"])
     lines: list[str] = []
 
-    lines.append(f"# YABS-NG v{version} CI Distro Matrix Summary")
+    lines.append(f"# YABS-NG v{version} Distribution Package Smoke Tests")
     lines.append("")
     meta_parts = [
         f"**Version:** `v{version}`",
         f"**Ref:** `{ref_name}`",
         f"**Commit:** `{sha_short}`",
         f"**Date (UTC):** `{timestamp_utc}`",
-        f"**Passed:** `{passed}/{total}`",
+        f"**Installation and smoke tests passed:** `{passed}/{total}`",
     ]
     if run_url:
         meta_parts.append(f"**Workflow:** [GitHub Actions Run]({run_url})")
@@ -175,15 +193,18 @@ def render_summary_md(
         lines.append("> No distro-matrix results were collected in this run.")
         return "\n".join(lines) + "\n"
 
+    lines.append("Each container uses the runner kernel and runs a short CPU-only measurement. "
+                 "Scores are observations on the assigned runners.")
+    lines.append("")
     lines.append(
-        "| Status | Image | Pkg | Detected Distro | CPU Model | SC | MC | Steal | CPU PSI | Freq Drop | Verdict |"
+        "| Smoke test | Image | Pkg | Detected Distro | CPU Model | SC | MC | Steal | CPU PSI | Freq Drop | Verdict |"
     )
     lines.append(
         "| :---: | :--- | :---: | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |"
     )
 
     for r in rows:
-        status = "PASS" if r["passed"] else "FAIL"
+        status = r["status"]
         sc_s = f"{r['sc']:.1f}" if isinstance(r["sc"], (int, float)) else "-"
         if isinstance(r["mc"], (int, float)):
             t_sfx = f" ({r['threads']}T)" if r["threads"] else ""
@@ -201,7 +222,7 @@ def render_summary_md(
     lines.append("## Detailed Terminal Outputs")
     lines.append("")
     for entry, r in zip(entries, rows):
-        status = "PASS" if r["passed"] else "FAIL"
+        status = r["status"]
         sc_tag = f"SC {r['sc']:.1f}" if isinstance(r["sc"], (int, float)) else "no score"
         summary_label = (
             f"[{status}] {r['image']} ({r['distro']}) — {sc_tag} · {r['verdict']}"

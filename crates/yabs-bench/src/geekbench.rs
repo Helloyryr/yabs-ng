@@ -5,8 +5,6 @@ use crate::cmd::{
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use yabs_core::bench_model::CpuBenchResult;
 use yabs_core::envelope::{IsolationMode, ToolProvenance};
@@ -229,11 +227,7 @@ pub fn run_geekbench_with_telemetry(
         }
     }
 
-    let harness_cpu = match isolation {
-        IsolationMode::StrictPinned { harness_cpu, .. } => Some(*harness_cpu),
-        IsolationMode::LogicalSeparated { harness_cpu } => Some(*harness_cpu),
-        IsolationMode::SharedCoreBestEffort { .. } => None,
-    };
+    let harness_cpu = isolation.harness_cpu();
     let timeout_secs = cfg.timeout_secs.max(120);
     let sampler = start_isolated_sampler(
         SamplerConfig {
@@ -243,7 +237,7 @@ pub fn run_geekbench_with_telemetry(
             expected_secs: timeout_secs.min(1800) as usize,
             balloon_or_ksm_detected: !fp.virt.oversell_signals.is_empty(),
         },
-        Arc::new(AtomicU64::new(0)),
+        None,
     );
 
     let mode_flag = if cfg.allow_upload {
@@ -275,9 +269,9 @@ pub fn run_geekbench_with_telemetry(
     if out.timed_out {
         let stage = truncate_stage(&out.last_line, 48);
         return Err(format!(
-            "{bin_name} timed out after {timeout_secs}s (last stage: \"{stage}\"; Avg %st={:.1}%, CPU PSI={}) — increase limit with --gb-timeout <secs>",
-            tel_report.summary.avg_steal_pct,
-            tel_report.summary.psi_cpu_some_pct.map(|v| format!("{v:.1}%")).unwrap_or_else(|| "N/A".to_string())
+            "{bin_name} timed out after {timeout_secs}s (last stage: \"{stage}\"; Avg %st={}, CPU PSI={}) — increase limit with --gb-timeout <secs>",
+            tel_report.summary.avg_steal_pct.value().map(|v| format!("{v:.1}%")).unwrap_or_else(|| "N/A".to_string()),
+            tel_report.summary.psi_cpu_some_pct.value().map(|v| format!("{v:.1}%")).unwrap_or_else(|| "N/A".to_string())
         ));
     }
     if !out.success {
@@ -299,10 +293,10 @@ pub fn run_geekbench_with_telemetry(
         multi_core_ops_per_sec: 0.0,
         single_core_score: parsed.single_core,
         multi_core_score: parsed.multi_core,
-        burst_score: 0.0,
-        sustained_p50_score: 0.0,
-        sustained_p95_floor_score: 0.0,
-        burst_to_sustained_decay_pct: 0.0,
+        burst_score: Default::default(),
+        sustained_p50_score: Default::default(),
+        sustained_p95_floor_score: Default::default(),
+        burst_to_sustained_decay_pct: Default::default(),
         duration_secs: elapsed_secs,
         telemetry_samples: tel_report.samples.len(),
         result_url: if cfg.allow_upload {

@@ -490,19 +490,6 @@ pub(crate) fn render_colored_sparkline(values: &[f32], max_width: usize, st: Sty
     out
 }
 
-pub(crate) fn color_opt_metric(
-    st: Styler,
-    val: Option<f64>,
-    warn_at: f64,
-    crit_at: f64,
-    suffix: &str,
-) -> String {
-    match val {
-        Some(v) => color_metric(st, v, warn_at, crit_at, suffix),
-        None => st.dim("N/A"),
-    }
-}
-
 pub(crate) fn color_metric(st: Styler, val: f64, warn_at: f64, crit_at: f64, suffix: &str) -> String {
     let raw = format!("{val:.1}{suffix}");
     if val >= crit_at {

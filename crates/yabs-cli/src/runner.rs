@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 use yabs_bench::cpu::{
-    run_cpu_benchmark, run_jitter_probe, CpuBenchConfig, NATIVE_OPS_PER_INDEX_PT,
+    resolve_cpu_topology, run_cpu_benchmark, run_jitter_probe, CpuBenchConfig,
+    NATIVE_OPS_PER_INDEX_PT,
 };
 use yabs_bench::disk::{run_disk_benchmark, DiskBenchConfig};
 use yabs_bench::geekbench::{run_geekbench_with_telemetry, GeekbenchConfig};
@@ -15,10 +16,13 @@ use yabs_bench::net::{run_network_benchmark, IpFamily, NetBenchConfig};
 use yabs_bench::tools::{resolve_external_tools, ToolResolveConfig};
 use yabs_core::bench_model::{
     DiskBenchResult, DiskEngineTier, FullRunReport, NetworkNodeProbe, StageTimings, TelemetryPoint,
+    REPORT_SCHEMA_VERSION, SUITE_REVISION,
 };
 use yabs_core::envelope::IsolationMode;
+use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::rating::ScoreScale;
 use yabs_rating::{evaluate, RatingContext};
+use yabs_telemetry::stats::summarize;
 
 pub fn execute_run(args: RunArgs) -> ExitCode {
     let RunArgs {
@@ -44,6 +48,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         no_redact,
         seed,
         cpu_secs,
+        isolate,
         disk_mb,
         disk_dir,
         force_native_disk,
@@ -123,14 +128,23 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     let mut envelope =
         yabs_sys::build_envelope(env!("CARGO_PKG_VERSION"), seed, redact_enabled, &fp);
     envelope.run_profile = profile_name.clone();
+    if gb.is_some() {
+        envelope.isolation_mode = IsolationMode::SharedLightweight {
+            reason: "Geekbench controls its own worker affinity".into(),
+        };
+    } else if isolate {
+        envelope.isolation_mode = yabs_sys::affinity::plan_isolation(&fp.cpu.available_cpus, true);
+    }
     let mut preflight = yabs_sys::preflight::build_preflight_plan(&fp);
+    let (_, workload_cpus, workload_threads) =
+        resolve_cpu_topology(&fp, &preflight, &envelope.isolation_mode);
     if let Some(note) = disk_dir_note {
         preflight.notes.push(note);
     }
 
     let resolved_tools = resolve_external_tools(&ToolResolveConfig {
         fetch_missing: fetch_tools,
-        offline: offline_net && !fetch_tools,
+        offline,
         allow_unverified: allow_unverified_download,
         manifest: verified_manifest.as_ref(),
         need_fio: !skip_disk && !preflight.skip_disk && !force_native_disk,
@@ -144,7 +158,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
 
     // Phase 2: CPU Benchmark
     let cpu_t0 = Instant::now();
-    let (cpu_res, mut tel_report, score_scale) = if let Some(gb_ver) = gb {
+    let (cpu_res, tel_report, score_scale) = if let Some(gb_ver) = gb {
         progress(&format!(
             "[2/5] Running official Geekbench {gb_ver} with 1Hz isolated telemetry..."
         ));
@@ -173,21 +187,23 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
                 res.sustained_p95_floor_score = jitter.sustained_p95_floor_score;
                 res.burst_to_sustained_decay_pct = jitter.burst_to_sustained_decay_pct;
 
-                let js = &jitter.telemetry.summary;
-                tel.summary.p95_steal_pct = tel.summary.p95_steal_pct.max(js.p95_steal_pct);
-                tel.summary.max_steal_pct = tel.summary.max_steal_pct.max(js.max_steal_pct);
-                tel.summary.steal_over_5_secs =
-                    tel.summary.steal_over_5_secs.saturating_add(js.steal_over_5_secs);
-                tel.summary.cgroup_throttled_pct =
-                    tel.summary.cgroup_throttled_pct.max(js.cgroup_throttled_pct);
-                tel.summary.psi_cpu_some_pct =
-                    opt_max_f64(tel.summary.psi_cpu_some_pct, js.psi_cpu_some_pct);
-                tel.summary.psi_mem_some_pct =
-                    opt_max_f64(tel.summary.psi_mem_some_pct, js.psi_mem_some_pct);
-                tel.summary.freq_drop_pct = tel.summary.freq_drop_pct.max(js.freq_drop_pct);
-                tel.summary.burst_to_sustained_decay_pct = js.burst_to_sustained_decay_pct;
-                tel.summary.sustained_p95_floor_drop_pct = js.sustained_p95_floor_drop_pct;
-                tel.summary.sustained_jitter_bad_samples = js.sustained_jitter_bad_samples;
+                let probe = jitter.telemetry;
+                let offset_ms = tel.samples.last().map_or(0, |sample| sample.elapsed_ms);
+                tel.samples.extend(probe.samples.into_iter().map(|mut sample| {
+                    sample.elapsed_ms += offset_ms;
+                    sample
+                }));
+                res.telemetry_samples = tel.samples.len();
+                let freq_drop = tel.summary.freq_drop_pct.max(probe.summary.freq_drop_pct);
+                let mut tel = summarize(
+                    tel.samples,
+                    tel.summary.balloon_or_ksm_detected,
+                    tel.observer_cpu_overhead_pct.max(probe.observer_cpu_overhead_pct),
+                    tel.affinity_applied && probe.affinity_applied,
+                );
+                // Compare frequencies within each workload so the change from
+                // Geekbench to the native probe cannot look like a frequency dip.
+                tel.summary.freq_drop_pct = freq_drop;
 
                 let scale = if gb_ver == 7 {
                     ScoreScale::Geekbench7
@@ -223,18 +239,29 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     };
     let cpu_ms = cpu_t0.elapsed().as_millis() as u64;
 
-    envelope.observer_cpu_overhead_pct =
-        (tel_report.observer_cpu_overhead_pct * 10_000.0).round() / 10_000.0;
+    if envelope.isolation_mode.harness_cpu().is_some() && !tel_report.affinity_applied {
+        envelope.isolation_mode = IsolationMode::SharedCoreBestEffort {
+            reason: "CPU affinity could not be verified for every benchmark thread".into(),
+        };
+    }
+    envelope.observer_cpu_overhead_pct = tel_report
+        .observer_cpu_overhead_pct
+        .map(|v| (v * 10_000.0).round() / 10_000.0);
 
     let telemetry_series: Vec<TelemetryPoint> = tel_report
         .samples
         .iter()
         .map(|s| TelemetryPoint {
             elapsed_ms: s.elapsed_ms,
-            steal_pct: (s.steal_pct * 10.0).round() / 10.0,
-            ops_score: ((s.ops_delta as f64 / NATIVE_OPS_PER_INDEX_PT) * 10.0).round() / 10.0,
+            interval_us: s.interval_us,
+            steal_pct: s.steal_pct.map(|v| (v * 10.0).round() / 10.0),
+            ops_score: s
+                .ops_per_sec()
+                .map(|v| ((v / NATIVE_OPS_PER_INDEX_PT) * 10.0).round() / 10.0),
             avg_freq_mhz: s.avg_freq_mhz,
-            cgroup_throttled_ms: (s.cgroup_throttled_us as f64 / 1000.0 * 100.0).round() / 100.0,
+            cgroup_throttled_ms: s
+                .cgroup_throttled_us
+                .map(|us| (us as f64 / 10.0).round() / 100.0),
         })
         .collect();
 
@@ -257,7 +284,13 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         ));
         Some(run_memory_benchmark(&MemBenchConfig {
             seed,
-            threads: preflight.cpu_threads,
+            threads: workload_threads,
+            workload_cpus: if matches!(envelope.isolation_mode, IsolationMode::StrictPinned { .. })
+            {
+                &workload_cpus
+            } else {
+                &[]
+            },
             lite_mode: preflight.cpu_engine == "native_lite",
             avail_mem_bytes: fp.memory.effective_available_bytes,
         }))
@@ -284,16 +317,28 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
             test_file_size_mb: 0,
             direct_io_requested: true,
             direct_io_effective: false,
-            psi_io_some_pct: None,
+            psi_io_some_pct: Metric::Unavailable(UnavailReason::NotApplicable),
             skipped_reason: Some(if skip_disk {
                 "skipped by --skip-disk".to_string()
             } else {
                 "skipped by preflight storage guard".to_string()
             }),
             blocks: Vec::new(),
+            latency_4k: Vec::new(),
         }
     } else {
-        let size_mb = disk_mb.unwrap_or(preflight.disk_test_size_mb);
+        let requested_mb = disk_mb.unwrap_or(preflight.disk_test_size_mb).max(4);
+        let free_mib = fp.storage.workdir_avail_bytes / (1024 * 1024);
+        let size_mb = if free_mib > 256 {
+            requested_mb.min(free_mib - 256)
+        } else {
+            requested_mb.min(preflight.disk_test_size_mb)
+        };
+        if size_mb != requested_mb {
+            preflight.notes.push(format!(
+                "Disk test size reduced from {requested_mb} to {size_mb} MiB by the space guard"
+            ));
+        }
         progress(&format!(
             "[4/5] [{profile_name}] Running incompressible direct disk I/O ({size_mb} MiB, {effective_disk_secs}s/blk)..."
         ));
@@ -363,18 +408,19 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     }
 
     // Rating Evaluation
-    tel_report.summary.psi_io_some_pct =
-        opt_max_f64(tel_report.summary.psi_io_some_pct, disk_res.psi_io_some_pct);
-    let disk_4k = disk_res.blocks.first();
+    let disk_4k = disk_res
+        .blocks
+        .iter()
+        .find(|block| block.block_size == "4K");
     let disk_1m_bw_mbps = disk_res
         .blocks
         .iter()
         .find(|b| b.block_size == "1M")
         .map(|b| (b.read_bw_mbps + b.write_bw_mbps) / 2.0);
-    let disk_max_p99_ms = disk_res
-        .blocks
+    let disk_low_queue_p99_ms = disk_res
+        .latency_4k
         .iter()
-        .map(|b| b.latency_p99_ms)
+        .map(|probe| probe.p99_ms)
         .reduce(f64::max);
     let net_max_retransmits = net_res.nodes.iter().filter_map(|n| n.retransmits).max();
     let (net_failed_nodes, net_partial_nodes) =
@@ -413,7 +459,8 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         single_score: cpu_res.single_core_score,
         telemetry: &tel_report.summary,
         has_avx2: fp.arch != "x86_64" || fp.cpu.avx2_supported,
-        is_shared_low_core: !matches!(envelope.isolation_mode, IsolationMode::StrictPinned { .. }),
+        is_shared_low_core: fp.cpu.available_cpus.len() <= 7
+            && !matches!(envelope.isolation_mode, IsolationMode::StrictPinned { .. }),
         cpu_cores: fp.cpu.available_cpus.len().max(1),
         mem_avail_gib: fp.memory.effective_available_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
         mem_threads: mem_ok.map(|m| m.threads_used).unwrap_or(1),
@@ -421,13 +468,12 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         mem_dram_lat_ns: mem_ok.map(|m| m.dram_lat_ns),
         total_disk_gib: fp.storage.total_local_disk_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
         disk_4k_iops: disk_4k.map(|b| b.read_iops + b.write_iops),
-        disk_4k_p99_ms: disk_4k.map(|b| b.latency_p99_ms),
+        disk_low_queue_p99_ms: disk_low_queue_p99_ms,
         disk_1m_bw_mbps,
         disk_effective_iodepth: disk_res.effective_iodepth,
         disk_direct_io_effective: disk_res.direct_io_effective,
-        disk_psi_io_pct: disk_res.psi_io_some_pct,
-        disk_max_p99_ms,
-        disk_skipped: disk_res.skipped_reason.is_some(),
+        disk_psi_io_pct: disk_res.psi_io_some_pct.value(),
+        disk_skipped: skip_disk || preflight.skip_disk,
         net_offline: net_res.offline_skipped,
         net_iperf3_used: net_res.iperf3_used,
         net_peak_mbps,
@@ -441,6 +487,9 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
 
     let total_ms = run_t0.elapsed().as_millis() as u64;
     let mut report = FullRunReport {
+        schema_version: REPORT_SCHEMA_VERSION.into(),
+        tool_version: envelope.tool_version.clone(),
+        suite_revision: SUITE_REVISION,
         envelope,
         system: fp,
         preflight,
@@ -478,14 +527,6 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
             show_progress,
         },
     )
-}
-
-fn opt_max_f64(a: Option<f64>, b: Option<f64>) -> Option<f64> {
-    match (a, b) {
-        (Some(x), Some(y)) => Some(x.max(y)),
-        (Some(x), None) | (None, Some(x)) => Some(x),
-        (None, None) => None,
-    }
 }
 
 fn compute_median_f64(mut vals: Vec<f64>) -> Option<f64> {

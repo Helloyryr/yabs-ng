@@ -5,6 +5,7 @@ use yabs_core::bench_model::{
     MemoryBenchResult, NetworkBenchResult, NetworkNodeProbe, StageTimings, TelemetryPoint,
 };
 use yabs_core::envelope::{IsolationMode, MeasurementEnvelope, ToolProvenance};
+use yabs_core::metric::Metric;
 use yabs_core::model::{
     CpuInfo, HostIdentity, MemoryInfo, PreflightPlan, StorageInfo, SystemFingerprint, VirtInfo,
 };
@@ -62,6 +63,9 @@ fn assert_snapshot(name: &str, actual: &str) {
 
 fn quick_pass_fixture() -> FullRunReport {
     FullRunReport {
+        schema_version: yabs_core::bench_model::REPORT_SCHEMA_VERSION.into(),
+        tool_version: "0.7.3".into(),
+        suite_revision: yabs_core::bench_model::SUITE_REVISION,
         envelope: MeasurementEnvelope {
             tool_version: "0.7.3".to_string(),
             run_profile: "Quick".to_string(),
@@ -74,7 +78,7 @@ fn quick_pass_fixture() -> FullRunReport {
             isolation_mode: IsolationMode::SharedCoreBestEffort {
                 reason: "1 vCPU".to_string(),
             },
-            observer_cpu_overhead_pct: 0.0412,
+            observer_cpu_overhead_pct: Metric::Measured(0.0412),
             cgroup_cpu_quota: None,
             cgroup_mem_limit_bytes: None,
             cpuset_effective: "0".to_string(),
@@ -101,6 +105,7 @@ fn quick_pass_fixture() -> FullRunReport {
                 model_name: "Intel Xeon Processor (Skylake, IBRS)".to_string(),
                 logical_cores: 1,
                 available_cpus: vec![0],
+                physical_cores: None,
                 max_freq_mhz: Some(2600),
                 scaling_governor: "performance".to_string(),
                 aes_supported: true,
@@ -155,10 +160,10 @@ fn quick_pass_fixture() -> FullRunReport {
             multi_core_ops_per_sec: 1_306_800.0,
             single_core_score: 1334.7,
             multi_core_score: 1306.8,
-            burst_score: 0.0,
-            sustained_p50_score: 1304.3,
-            sustained_p95_floor_score: 1297.7,
-            burst_to_sustained_decay_pct: 0.0,
+            burst_score: Metric::default(),
+            sustained_p50_score: Metric::Measured(1304.3),
+            sustained_p95_floor_score: Metric::Measured(1297.7),
+            burst_to_sustained_decay_pct: Metric::default(),
             duration_secs: 10,
             telemetry_samples: 8,
             result_url: None,
@@ -178,23 +183,24 @@ fn quick_pass_fixture() -> FullRunReport {
             skipped_reason: None,
         }),
         stability: StabilityTelemetry {
-            avg_steal_pct: 0.0,
-            p95_steal_pct: 0.0,
-            max_steal_pct: 0.0,
-            steal_over_5_time_pct: 0.0,
-            cgroup_throttled_pct: 0.0,
-            psi_cpu_some_pct: Some(0.2),
-            psi_mem_some_pct: Some(0.0),
-            freq_drop_pct: 0.0,
+            avg_steal_pct: Metric::Measured(0.0),
+            p95_steal_pct: Metric::Measured(0.0),
+            max_steal_pct: Metric::Measured(0.0),
+            steal_over_5_time_pct: Metric::Measured(0.0),
+            cgroup_throttled_pct: Metric::Measured(0.0),
+            psi_cpu_some_pct: Metric::Measured(0.2),
+            psi_mem_some_pct: Metric::Measured(0.0),
+            freq_drop_pct: Metric::Measured(0.0),
             ..Default::default()
         },
         telemetry_series: (0..8)
             .map(|i| TelemetryPoint {
                 elapsed_ms: (i + 1) * 1000,
-                steal_pct: 0.0,
-                ops_score: 1304.0,
-                avg_freq_mhz: 2600,
-                cgroup_throttled_ms: 0.0,
+                interval_us: 1_000_000,
+                steal_pct: Metric::Measured(0.0),
+                ops_score: Metric::Measured(1304.0),
+                avg_freq_mhz: Metric::Measured(2600),
+                cgroup_throttled_ms: Metric::Measured(0.0),
             })
             .collect(),
         verdict: Verdict {
@@ -225,7 +231,7 @@ fn quick_pass_fixture() -> FullRunReport {
                 },
             },
             downgraded: false,
-            final_title: "Mid-Range (Balanced) · [PASS] Stable Performance".to_string(),
+            final_title: "Mid-Range (Balanced) · [PASS] No instability observed".to_string(),
             warnings: Vec::new(),
             watches: Vec::new(),
             notes: Vec::new(),
@@ -234,6 +240,12 @@ fn quick_pass_fixture() -> FullRunReport {
                     .to_string(),
         },
         disk: DiskBenchResult {
+            latency_4k: vec![yabs_core::bench_model::DiskLatencyProbe {
+                iodepth: 1,
+                p50_ms: 0.18,
+                p99_ms: 0.71,
+                operations: 1024,
+            }],
             engine: "fio (YABS-compat, incompressible)".to_string(),
             queue_depth: "QD=8x2 (16, io_uring)".to_string(),
             effective_iodepth: 16,
@@ -241,7 +253,7 @@ fn quick_pass_fixture() -> FullRunReport {
             test_file_size_mb: 256,
             direct_io_requested: true,
             direct_io_effective: true,
-            psi_io_some_pct: Some(50.4),
+            psi_io_some_pct: Metric::Measured(50.4),
             skipped_reason: None,
             blocks: vec![
                 DiskBlockResult {
@@ -251,7 +263,7 @@ fn quick_pass_fixture() -> FullRunReport {
                     read_iops: 51_800.0,
                     write_iops: 51_800.0,
                     latency_p50_ms: 0.14,
-                    latency_p99_ms: 0.37,
+                    latency_p99_ms: 0.37,                    effective_iodepth: None,                    engine_tier: None,
                 },
                 DiskBlockResult {
                     block_size: "64K".to_string(),
@@ -260,7 +272,7 @@ fn quick_pass_fixture() -> FullRunReport {
                     read_iops: 22_900.0,
                     write_iops: 22_900.0,
                     latency_p50_ms: 0.32,
-                    latency_p99_ms: 0.97,
+                    latency_p99_ms: 0.97,                    effective_iodepth: None,                    engine_tier: None,
                 },
                 DiskBlockResult {
                     block_size: "512K".to_string(),
@@ -269,7 +281,7 @@ fn quick_pass_fixture() -> FullRunReport {
                     read_iops: 3_900.0,
                     write_iops: 3_900.0,
                     latency_p50_ms: 1.74,
-                    latency_p99_ms: 6.65,
+                    latency_p99_ms: 6.65,                    effective_iodepth: None,                    engine_tier: None,
                 },
                 DiskBlockResult {
                     block_size: "1M".to_string(),
@@ -278,7 +290,7 @@ fn quick_pass_fixture() -> FullRunReport {
                     read_iops: 1_900.0,
                     write_iops: 1_900.0,
                     latency_p50_ms: 3.57,
-                    latency_p99_ms: 10.16,
+                    latency_p99_ms: 10.16,                    effective_iodepth: None,                    engine_tier: None,
                 },
             ],
         },
@@ -386,6 +398,7 @@ fn full_warn_fixture() -> FullRunReport {
         model_name: "ARM Neoverse N2 (Hetzner CAX / Cobalt)".to_string(),
         logical_cores: 4,
         available_cpus: vec![0, 1, 2, 3],
+        physical_cores: None,
         max_freq_mhz: Some(3000),
         scaling_governor: "schedutil".to_string(),
         aes_supported: true,
@@ -410,10 +423,10 @@ fn full_warn_fixture() -> FullRunReport {
     r.cpu.threads_used = 3;
     r.cpu.single_core_score = 1850.4;
     r.cpu.multi_core_score = 4920.8;
-    r.cpu.burst_score = 5210.0;
-    r.cpu.sustained_p50_score = 4810.2;
-    r.cpu.sustained_p95_floor_score = 4120.5;
-    r.cpu.burst_to_sustained_decay_pct = 7.7;
+    r.cpu.burst_score = Metric::Measured(5210.0);
+    r.cpu.sustained_p50_score = Metric::Measured(4810.2);
+    r.cpu.sustained_p95_floor_score = Metric::Measured(4120.5);
+    r.cpu.burst_to_sustained_decay_pct = Metric::Measured(7.7);
     r.cpu.duration_secs = 30;
 
     r.memory = Some(MemoryBenchResult {
@@ -432,34 +445,35 @@ fn full_warn_fixture() -> FullRunReport {
     });
 
     r.stability = StabilityTelemetry {
-        avg_steal_pct: 1.2,
-        p95_steal_pct: 4.5,
-        max_steal_pct: 7.2,
-        steal_over_5_time_pct: 10.0,
-        cgroup_throttled_pct: 0.0,
-        psi_cpu_some_pct: Some(18.4),
-        psi_mem_some_pct: Some(0.3),
-        freq_drop_pct: 16.2,
-        burst_to_sustained_decay_pct: 7.7,
-        sustained_p95_floor_drop_pct: 14.3,
+        avg_steal_pct: Metric::Measured(1.2),
+        p95_steal_pct: Metric::Measured(4.5),
+        max_steal_pct: Metric::Measured(7.2),
+        steal_over_5_time_pct: Metric::Measured(10.0),
+        cgroup_throttled_pct: Metric::Measured(0.0),
+        psi_cpu_some_pct: Metric::Measured(18.4),
+        psi_mem_some_pct: Metric::Measured(0.3),
+        freq_drop_pct: Metric::Measured(16.2),
+        burst_to_sustained_decay_pct: Metric::Measured(7.7),
+        sustained_p95_floor_drop_pct: Metric::Measured(14.3),
         ..Default::default()
     };
     r.telemetry_series = [0.2, 0.5, 1.0, 2.5, 6.2, 7.2, 1.8, 0.8, 0.4, 0.3]
         .iter()
         .enumerate()
         .map(|(i, &st)| TelemetryPoint {
-            elapsed_ms: ((i + 1) * 1000) as u32,
-            steal_pct: st,
-            ops_score: 4800.0,
-            avg_freq_mhz: 2510,
-            cgroup_throttled_ms: 0.0,
+            elapsed_ms: ((i + 1) * 1000) as u64,
+            interval_us: 1_000_000,
+            steal_pct: Metric::Measured(f64::from(st)),
+            ops_score: Metric::Measured(4800.0),
+            avg_freq_mhz: Metric::Measured(2510),
+            cgroup_throttled_ms: Metric::Measured(0.0),
         })
         .collect();
 
     r.disk.queue_depth = "QD=32x2 (64, io_uring)".to_string();
     r.disk.effective_iodepth = 64;
     r.disk.test_file_size_mb = 2048;
-    r.disk.psi_io_some_pct = Some(15.6);
+    r.disk.psi_io_some_pct = Metric::Measured(15.6);
     r.disk.blocks[3].latency_p99_ms = 354.42;
 
     r.network = NetworkBenchResult {
@@ -585,8 +599,8 @@ fn cpu_only_fixture() -> FullRunReport {
     r.network.nodes.clear();
     r.cpu.duration_secs = 4;
     r.cpu.telemetry_samples = 2;
-    r.cpu.sustained_p95_floor_score = 0.0;
-    r.stability.freq_drop_pct = 19.2;
+    r.cpu.sustained_p95_floor_score = Metric::default();
+    r.stability.freq_drop_pct = Metric::Measured(19.2);
     r.verdict = Verdict {
         tier: Tier::Flagship,
         tier_name: "Flagship / Extreme".to_string(),
@@ -615,7 +629,7 @@ fn cpu_only_fixture() -> FullRunReport {
             },
         },
         downgraded: false,
-        final_title: "Flagship (CPU-Only) · [PASS] Stable Performance".to_string(),
+        final_title: "Flagship (CPU-Only) · [PASS] No instability observed".to_string(),
         warnings: Vec::new(),
         watches: Vec::new(),
         notes: vec![

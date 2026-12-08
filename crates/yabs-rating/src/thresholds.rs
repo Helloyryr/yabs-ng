@@ -2,6 +2,8 @@ use yabs_core::rating::{Grade, ScoreScale, Tier};
 
 pub const MEM_DRAM_HIGH_LAT_NS: f64 = 130.0;
 pub const MEM_DRAM_FAST_LAT_NS: f64 = 55.0;
+pub const DISK_LOW_QUEUE_P99_WATCH_MS: f64 = 5.0;
+pub const DISK_LOW_QUEUE_P99_WARN_MS: f64 = 20.0;
 
 pub const NET_RTT_WATCH_MS: f64 = 220.0;
 pub const NET_RETR_WATCH: u64 = 2_000;

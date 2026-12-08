@@ -1,4 +1,13 @@
 #![allow(dead_code)]
+
+use yabs_core::bench_model::DiskBlockResult;
+
+pub enum UringOutcome {
+    Completed(DiskBlockResult),
+    Failed,
+    TeardownPending,
+}
+
 /// 在触发 SYS_IO_URING_SETUP 前先检查 sysctl 与容器 seccomp，避免加固镜像/严格 seccomp 下触发 SIGSYS
 pub fn should_skip_uring_probe(
     io_uring_disabled: Option<&str>,
@@ -114,7 +123,7 @@ mod linux_impl {
     use std::ptr;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::{Duration, Instant};
-    use yabs_core::bench_model::DiskBlockResult;
+    use yabs_core::bench_model::DiskEngineTier;
 
     const SYS_IO_URING_SETUP: libc::c_long = 425;
     const SYS_IO_URING_ENTER: libc::c_long = 426;
@@ -283,11 +292,24 @@ mod linux_impl {
                     return Ok(rc as u32);
                 }
                 let err = io::Error::last_os_error();
-                if err.kind() == io::ErrorKind::Interrupted {
+                if err.kind() == io::ErrorKind::Interrupted && !crate::cmd::is_aborted() {
                     continue;
                 }
                 return Err(err);
             }
+        }
+
+        fn wait_for_completion(&self) -> io::Result<()> {
+            let mut descriptor = libc::pollfd {
+                fd: self.fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: poll reads and updates one initialized pollfd.
+            if unsafe { libc::poll(&mut descriptor, 1, 50) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            self.enter(0, 0, IORING_ENTER_GETEVENTS).map(|_| ())
         }
     }
 
@@ -337,7 +359,7 @@ mod linux_impl {
         is_read: bool,
     }
 
-    /// 使用原生 Linux io_uring 以高队列深度（最高 QD=64）执行 50/50 不可压缩随机读写
+    /// 使用原生 Linux io_uring 执行 50/50 随机读写。
     pub fn run_uring_mixed_random_rw(
         file: &File,
         file_bytes: u64,
@@ -347,18 +369,18 @@ mod linux_impl {
         pool: &[u8],
         qd: usize,
         duration: Duration,
-    ) -> Option<DiskBlockResult> {
+    ) -> UringOutcome {
         let num_blocks = file_bytes / bs as u64;
         if num_blocks == 0 {
-            return None;
+            return UringOutcome::Failed;
         }
 
-        // 大文件（>= 1 GiB）放宽对齐缓冲上限至 64 MiB 使 1M 块也能跑满 QD=64；小内存保守控制在 32 MiB
-        let max_buf_bytes = if file_bytes >= 1024 * 1024 * 1024 { 64 * 1024 * 1024 } else { 32 * 1024 * 1024 };
-        let max_qd_by_mem = (max_buf_bytes / bs).clamp(4, 64);
-        let eff_qd = qd.clamp(4, max_qd_by_mem);
+        let max_qd_by_mem = (32 * 1024 * 1024 / bs).clamp(1, 32);
+        let eff_qd = qd.clamp(1, max_qd_by_mem);
         let ring_entries = (eff_qd.next_power_of_two() as u32).clamp(16, 128);
-        let ring = NativeIoUring::new(ring_entries).ok()?;
+        let Ok(ring) = NativeIoUring::new(ring_entries) else {
+            return UringOutcome::Failed;
+        };
 
         let mut bufs: Vec<AlignedBuf> = Vec::with_capacity(eff_qd);
         let mut iovecs: Vec<libc::iovec> = Vec::with_capacity(eff_qd);
@@ -392,6 +414,8 @@ mod linux_impl {
         let mut writes = 0u64;
         let mut in_flight = 0usize;
         let mut io_errors = 0u64;
+        let mut pending = 0u32;
+        let mut submission_failed = false;
 
         let start = Instant::now();
         let deadline = start + duration;
@@ -432,7 +456,7 @@ mod linux_impl {
             unsafe { (*ring.cq_head).store(*cq_head, Ordering::Release) };
         };
 
-        while Instant::now() < deadline {
+        while Instant::now() < deadline && !crate::cmd::is_aborted() {
             let sq_head = unsafe { (*ring.sq_head).load(Ordering::Acquire) };
             let sq_space = (ring.sq_mask + 1).saturating_sub(sq_tail.wrapping_sub(sq_head)) as usize;
             let mut to_submit = 0u32;
@@ -440,7 +464,7 @@ mod linux_impl {
             while !free_slots.is_empty() && (to_submit as usize) < sq_space {
                 let slot_id = free_slots.pop().unwrap();
                 let r = rng.next_u64();
-                let blk_idx = r % num_blocks;
+                let blk_idx = (r >> 1) % num_blocks;
                 let offset = blk_idx * bs as u64;
                 let is_read = (r & 1) == 0;
 
@@ -473,11 +497,17 @@ mod linux_impl {
                 unsafe { (*ring.sq_tail).store(sq_tail, Ordering::Release) };
             }
 
-            let min_complete = if in_flight > 0 { 1 } else { 0 };
-            if ring
-                .enter(to_submit, min_complete, IORING_ENTER_GETEVENTS)
-                .is_err()
-            {
+            pending += to_submit;
+            if pending > 0 {
+                match ring.enter(pending, 0, 0) {
+                    Ok(submitted) if submitted > 0 && submitted <= pending => pending -= submitted,
+                    _ => {
+                        submission_failed = true;
+                        break;
+                    }
+                }
+            } else if in_flight > 0 && ring.wait_for_completion().is_err() {
+                submission_failed = true;
                 break;
             }
 
@@ -499,8 +529,18 @@ mod linux_impl {
         }
 
         // 退出前必须排空所有在途请求，确保内核不再引用 bufs / iovecs
-        while in_flight > 0 {
-            if ring.enter(0, 1, IORING_ENTER_GETEVENTS).is_err() {
+        let drain_deadline = Instant::now() + Duration::from_secs(1);
+        while !submission_failed
+            && in_flight > 0
+            && !crate::cmd::is_aborted()
+            && Instant::now() < drain_deadline
+        {
+            if pending > 0 {
+                match ring.enter(pending, 0, 0) {
+                    Ok(submitted) if submitted > 0 && submitted <= pending => pending -= submitted,
+                    _ => break,
+                }
+            } else if ring.wait_for_completion().is_err() {
                 break;
             }
             drain_cqes(
@@ -515,17 +555,24 @@ mod linux_impl {
             );
         }
 
-        // 保持 bufs 生命周期覆盖整个排空过程
-        drop(bufs);
-
-        let _ = file.sync_data();
-        if reads + writes == 0 {
-            return None;
+        if in_flight > 0 {
+            // Ring close can cancel requests asynchronously. Keep the bounded
+            // allocations alive until process exit if completion is unconfirmed.
+            drop(ring);
+            std::mem::forget(bufs);
+            std::mem::forget(iovecs);
+            return UringOutcome::TeardownPending;
+        }
+        if reads + writes == 0 || io_errors > 0 || submission_failed || crate::cmd::is_aborted() {
+            return UringOutcome::Failed;
         }
 
         let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
+        if file.sync_data().is_err() {
+            return UringOutcome::Failed;
+        }
         let mb_per_op = bs as f64 / 1_000_000.0;
-        Some(DiskBlockResult {
+        UringOutcome::Completed(DiskBlockResult {
             block_size: label.to_string(),
             read_bw_mbps: ((reads as f64 * mb_per_op / elapsed_s) * 100.0).round() / 100.0,
             write_bw_mbps: ((writes as f64 * mb_per_op / elapsed_s) * 100.0).round() / 100.0,
@@ -533,6 +580,8 @@ mod linux_impl {
             write_iops: ((writes as f64 / elapsed_s) * 10.0).round() / 10.0,
             latency_p50_ms: hist.percentile_ms(0.50),
             latency_p99_ms: hist.percentile_ms(0.99),
+            effective_iodepth: Some(eff_qd),
+            engine_tier: Some(DiskEngineTier::NativeUring),
         })
     }
 }
@@ -561,8 +610,8 @@ pub fn run_uring_mixed_random_rw(
     _pool: &[u8],
     _qd: usize,
     _duration: std::time::Duration,
-) -> Option<yabs_core::bench_model::DiskBlockResult> {
-    None
+) -> UringOutcome {
+    UringOutcome::Failed
 }
 
 #[cfg(test)]

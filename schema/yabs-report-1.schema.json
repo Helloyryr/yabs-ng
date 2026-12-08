@@ -1,0 +1,183 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "yabs-ng run report, schema major version 1",
+  "type": "object",
+  "required": [
+    "schema_version", "tool_version", "suite_revision", "envelope", "system", "preflight",
+    "cpu", "memory", "stability", "telemetry_series", "verdict", "disk", "network", "timings"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "pattern": "^1\\.[0-9]+\\.[0-9]+$" },
+    "tool_version": { "type": "string", "minLength": 1 },
+    "suite_revision": { "type": "integer", "minimum": 1 },
+    "envelope": {
+      "type": "object",
+      "required": ["tool_version", "binary_sha256", "prng_seed", "kernel_release", "arch", "isolation_mode", "redacted", "observer_cpu_overhead_pct"],
+      "properties": { "observer_cpu_overhead_pct": { "$ref": "#/definitions/metric" } }
+    },
+    "system": { "type": "object", "required": ["cpu", "memory", "storage", "virt", "distro"] },
+    "preflight": { "type": "object" },
+    "cpu": {
+      "type": "object",
+      "required": [
+        "score_label", "threads_used", "single_core_score", "multi_core_score", "telemetry_samples",
+        "burst_score", "sustained_p50_score", "sustained_p95_floor_score", "burst_to_sustained_decay_pct"
+      ],
+      "properties": {
+        "score_label": { "type": "string", "minLength": 1 },
+        "threads_used": { "type": "integer", "minimum": 1 },
+        "single_core_score": { "$ref": "#/definitions/nonnegative" },
+        "multi_core_score": { "$ref": "#/definitions/nonnegative" },
+        "telemetry_samples": { "type": "integer", "minimum": 0 },
+        "burst_score": { "$ref": "#/definitions/metric" },
+        "sustained_p50_score": { "$ref": "#/definitions/metric" },
+        "sustained_p95_floor_score": { "$ref": "#/definitions/metric" },
+        "burst_to_sustained_decay_pct": { "$ref": "#/definitions/metric" }
+      }
+    },
+    "memory": {
+      "type": ["object", "null"],
+      "properties": { "seq_copy_gbps": { "$ref": "#/definitions/nonnegative" } }
+    },
+    "stability": {
+      "type": "object",
+      "required": [
+        "avg_steal_pct", "p95_steal_pct", "max_steal_pct", "steal_over_5_time_pct",
+        "cgroup_throttled_pct", "psi_cpu_some_pct", "psi_mem_some_pct", "psi_io_some_pct",
+        "freq_drop_pct", "burst_to_sustained_decay_pct", "sustained_p95_floor_drop_pct"
+      ],
+      "properties": {
+        "avg_steal_pct": { "$ref": "#/definitions/metric" },
+        "p95_steal_pct": { "$ref": "#/definitions/metric" },
+        "max_steal_pct": { "$ref": "#/definitions/metric" },
+        "steal_over_5_time_pct": { "$ref": "#/definitions/metric" },
+        "cgroup_throttled_pct": { "$ref": "#/definitions/metric" },
+        "psi_cpu_some_pct": { "$ref": "#/definitions/metric" },
+        "psi_mem_some_pct": { "$ref": "#/definitions/metric" },
+        "psi_io_some_pct": { "$ref": "#/definitions/metric" },
+        "freq_drop_pct": { "$ref": "#/definitions/metric" },
+        "burst_to_sustained_decay_pct": { "$ref": "#/definitions/metric" },
+        "sustained_p95_floor_drop_pct": { "$ref": "#/definitions/metric" }
+      }
+    },
+    "telemetry_series": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["elapsed_ms", "interval_us", "steal_pct", "ops_score", "avg_freq_mhz", "cgroup_throttled_ms"],
+        "properties": {
+          "elapsed_ms": { "type": "integer", "minimum": 0 },
+          "interval_us": { "type": "integer", "minimum": 1 },
+          "steal_pct": { "$ref": "#/definitions/metric" },
+          "ops_score": { "$ref": "#/definitions/metric" },
+          "avg_freq_mhz": { "$ref": "#/definitions/metric" },
+          "cgroup_throttled_ms": { "$ref": "#/definitions/metric" }
+        }
+      }
+    },
+    "verdict": {
+      "type": "object",
+      "required": ["downgraded", "final_title", "scorecard"],
+      "properties": {
+        "downgraded": { "type": "boolean" },
+        "final_title": { "type": "string" },
+        "scorecard": {
+          "type": "object",
+          "required": ["cpu", "memory", "disk", "network"],
+          "properties": {
+            "cpu": { "$ref": "#/definitions/subscore" },
+            "memory": { "$ref": "#/definitions/subscore" },
+            "disk": { "$ref": "#/definitions/subscore" },
+            "network": { "$ref": "#/definitions/subscore" }
+          }
+        }
+      }
+    },
+    "disk": {
+      "type": "object",
+      "required": ["engine", "direct_io_effective", "psi_io_some_pct", "blocks", "latency_4k"],
+      "properties": {
+        "engine": { "type": "string" },
+        "direct_io_effective": { "type": "boolean" },
+        "psi_io_some_pct": { "$ref": "#/definitions/metric" },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "block_size", "effective_iodepth", "engine_tier", "read_bw_mbps", "write_bw_mbps",
+              "read_iops", "write_iops", "latency_p50_ms", "latency_p99_ms"
+            ],
+            "properties": {
+              "block_size": { "enum": ["4K", "64K", "512K", "1M"] },
+              "effective_iodepth": { "type": "integer", "minimum": 1 },
+              "engine_tier": { "enum": ["FioAsync", "NativeUring", "NativeMt", "FioPsync"] },
+              "read_bw_mbps": { "$ref": "#/definitions/nonnegative" },
+              "write_bw_mbps": { "$ref": "#/definitions/nonnegative" },
+              "read_iops": { "$ref": "#/definitions/nonnegative" },
+              "write_iops": { "$ref": "#/definitions/nonnegative" },
+              "latency_p50_ms": { "$ref": "#/definitions/nonnegative" },
+              "latency_p99_ms": { "$ref": "#/definitions/nonnegative" }
+            }
+          }
+        },
+        "latency_4k": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["iodepth", "p50_ms", "p99_ms", "operations"],
+            "properties": {
+              "iodepth": { "enum": [1, 4] },
+              "p50_ms": { "$ref": "#/definitions/nonnegative" },
+              "p99_ms": { "$ref": "#/definitions/nonnegative" },
+              "operations": { "type": "integer", "minimum": 100 }
+            }
+          }
+        }
+      }
+    },
+    "network": { "type": "object" },
+    "timings": { "type": "object" }
+  },
+  "definitions": {
+    "nonnegative": { "type": "number", "minimum": 0 },
+    "subscore": {
+      "type": "object",
+      "required": ["grade", "health", "detail"],
+      "properties": {
+        "grade": { "enum": ["-", "RTT", "D", "C", "B", "A", "S", "S+"] },
+        "health": { "enum": ["Pass", "Watch", "Warn", "Skip"] },
+        "detail": { "type": "string" }
+      }
+    },
+    "metric": {
+      "type": "object",
+      "oneOf": [
+        {
+          "required": ["state", "value"],
+          "properties": {
+            "state": { "const": "measured" },
+            "value": { "$ref": "#/definitions/nonnegative" }
+          }
+        },
+        {
+          "required": ["state", "value"],
+          "properties": {
+            "state": { "const": "unavailable" },
+            "value": {
+              "enum": [
+                "kernel_unexposed", "unsupported_platform", "read_failed", "invalid_data",
+                "counter_reset", "insufficient_samples", "not_applicable"
+              ]
+            }
+          }
+        },
+        {
+          "required": ["state"],
+          "properties": { "state": { "const": "permission_denied" } },
+          "not": { "required": ["value"] }
+        }
+      ]
+    }
+  }
+}

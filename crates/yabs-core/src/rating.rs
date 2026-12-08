@@ -1,3 +1,4 @@
+use crate::metric::{deserialize_legacy_metric, Metric};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -17,18 +18,33 @@ pub enum Tier {
     Flagship,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Grade {
     #[default]
+    #[serde(rename = "-", alias = "Na")]
     Na,
     /// Network RTT-only mode (no bandwidth letter grade assigned)
+    #[serde(rename = "RTT", alias = "Rtt")]
     Rtt,
     D,
     C,
     B,
     A,
     S,
+    #[serde(rename = "S+", alias = "SPlus")]
     SPlus,
+}
+
+impl Serialize for Grade {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl std::fmt::Display for Grade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 impl Grade {
@@ -95,24 +111,30 @@ pub struct Scorecard {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StabilityTelemetry {
-    pub avg_steal_pct: f64,
-    pub p95_steal_pct: f64,
-    #[serde(default)]
-    pub max_steal_pct: f64,
-    pub steal_over_5_time_pct: f64,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub avg_steal_pct: Metric<f64>,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub p95_steal_pct: Metric<f64>,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub max_steal_pct: Metric<f64>,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub steal_over_5_time_pct: Metric<f64>,
     #[serde(default)]
     pub steal_over_5_secs: usize,
-    pub cgroup_throttled_pct: f64,
-    #[serde(default)]
-    pub psi_cpu_some_pct: Option<f64>,
-    #[serde(default)]
-    pub psi_mem_some_pct: Option<f64>,
-    #[serde(default)]
-    pub psi_io_some_pct: Option<f64>,
-    pub freq_drop_pct: f64,
-    pub burst_to_sustained_decay_pct: f64,
-    #[serde(default)]
-    pub sustained_p95_floor_drop_pct: f64,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub cgroup_throttled_pct: Metric<f64>,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub psi_cpu_some_pct: Metric<f64>,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub psi_mem_some_pct: Metric<f64>,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub psi_io_some_pct: Metric<f64>,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub freq_drop_pct: Metric<f64>,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub burst_to_sustained_decay_pct: Metric<f64>,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub sustained_p95_floor_drop_pct: Metric<f64>,
     #[serde(default)]
     pub sustained_jitter_bad_samples: usize,
     pub balloon_or_ksm_detected: bool,
@@ -135,4 +157,24 @@ pub struct Verdict {
     #[serde(default)]
     pub notes: Vec<String>,
     pub recommended_uses: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Grade;
+
+    #[test]
+    fn json_uses_display_grade_and_accepts_historical_labels() {
+        for (grade, legacy) in [
+            (Grade::SPlus, "SPlus"),
+            (Grade::Rtt, "Rtt"),
+            (Grade::Na, "Na"),
+        ] {
+            assert_eq!(serde_json::to_value(grade).unwrap(), grade.as_str());
+            assert_eq!(
+                serde_json::from_value::<Grade>(legacy.into()).unwrap(),
+                grade
+            );
+        }
+    }
 }

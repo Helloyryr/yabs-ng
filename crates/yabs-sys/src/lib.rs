@@ -10,6 +10,7 @@ use std::fs;
 use std::path::Path;
 use thiserror::Error;
 use yabs_core::envelope::MeasurementEnvelope;
+use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::model::SystemFingerprint;
 
 #[derive(Debug, Error)]
@@ -55,7 +56,7 @@ pub fn build_envelope(
     redacted: bool,
     fp: &SystemFingerprint,
 ) -> MeasurementEnvelope {
-    let isolation_mode = affinity::plan_isolation(&fp.cpu.available_cpus);
+    let isolation_mode = affinity::plan_isolation(&fp.cpu.available_cpus, false);
     MeasurementEnvelope {
         run_profile: String::new(),
         tool_version: tool_version.to_string(),
@@ -65,7 +66,7 @@ pub fn build_envelope(
         kernel_release: fp.kernel_release.clone(),
         arch: fp.arch.clone(),
         isolation_mode,
-        observer_cpu_overhead_pct: 0.0,
+        observer_cpu_overhead_pct: Metric::Unavailable(UnavailReason::NotApplicable),
         cgroup_cpu_quota: fp.cgroup_cpu_quota,
         cgroup_mem_limit_bytes: fp.memory.cgroup_limit_bytes,
         cpuset_effective: cpu::format_id_list(&fp.cpu.available_cpus),

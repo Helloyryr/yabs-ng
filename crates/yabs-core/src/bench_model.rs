@@ -1,7 +1,11 @@
 use crate::envelope::MeasurementEnvelope;
+use crate::metric::{deserialize_legacy_metric, Metric};
 use crate::model::{PreflightPlan, SystemFingerprint};
 use crate::rating::{StabilityTelemetry, Verdict};
 use serde::{Deserialize, Serialize};
+
+pub const REPORT_SCHEMA_VERSION: &str = "1.0.0";
+pub const SUITE_REVISION: u32 = 3;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StageTimings {
@@ -16,11 +20,17 @@ pub struct StageTimings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelemetryPoint {
-    pub elapsed_ms: u32,
-    pub steal_pct: f32,
-    pub ops_score: f64,
-    pub avg_freq_mhz: u32,
-    pub cgroup_throttled_ms: f64,
+    pub elapsed_ms: u64,
+    #[serde(default)]
+    pub interval_us: u64,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub steal_pct: Metric<f64>,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub ops_score: Metric<f64>,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub avg_freq_mhz: Metric<u32>,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub cgroup_throttled_ms: Metric<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,11 +43,15 @@ pub struct CpuBenchResult {
     pub multi_core_ops_per_sec: f64,
     pub single_core_score: f64,
     pub multi_core_score: f64,
-    pub burst_score: f64,
-    pub sustained_p50_score: f64,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub burst_score: Metric<f64>,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub sustained_p50_score: Metric<f64>,
     /// 95% stability floor (5th percentile of throughput: 95% of seconds stayed >= this value)
-    pub sustained_p95_floor_score: f64,
-    pub burst_to_sustained_decay_pct: f64,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub sustained_p95_floor_score: Metric<f64>,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub burst_to_sustained_decay_pct: Metric<f64>,
     pub duration_secs: u64,
     pub telemetry_samples: usize,
     #[serde(default)]
@@ -81,6 +95,18 @@ pub struct DiskBlockResult {
     pub write_iops: f64,
     pub latency_p50_ms: f64,
     pub latency_p99_ms: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_iodepth: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_tier: Option<DiskEngineTier>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskLatencyProbe {
+    pub iodepth: usize,
+    pub p50_ms: f64,
+    pub p99_ms: f64,
+    pub operations: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,10 +120,12 @@ pub struct DiskBenchResult {
     pub test_file_size_mb: u64,
     pub direct_io_requested: bool,
     pub direct_io_effective: bool,
-    #[serde(default)]
-    pub psi_io_some_pct: Option<f64>,
+    #[serde(default, deserialize_with = "deserialize_legacy_metric")]
+    pub psi_io_some_pct: Metric<f64>,
     pub skipped_reason: Option<String>,
     pub blocks: Vec<DiskBlockResult>,
+    #[serde(default)]
+    pub latency_4k: Vec<DiskLatencyProbe>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,6 +157,12 @@ pub struct NetworkBenchResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FullRunReport {
+    #[serde(default)]
+    pub schema_version: String,
+    #[serde(default)]
+    pub tool_version: String,
+    #[serde(default)]
+    pub suite_revision: u32,
     pub envelope: MeasurementEnvelope,
     pub system: SystemFingerprint,
     pub preflight: PreflightPlan,

@@ -7,9 +7,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 use yabs_core::bench_model::MemoryBenchResult;
 
-pub struct MemBenchConfig {
+pub struct MemBenchConfig<'a> {
     pub seed: u64,
     pub threads: usize,
+    pub workload_cpus: &'a [usize],
     pub lite_mode: bool,
     pub avail_mem_bytes: u64,
 }
@@ -298,6 +299,7 @@ fn read_pass_u64(slice: &[u64]) -> u64 {
 
 fn measure_bandwidth_gbps(
     threads: usize,
+    workload_cpus: &[usize],
     total_bytes_per_array: usize,
     seed: u64,
     phase_duration: Duration,
@@ -318,7 +320,11 @@ fn measure_bandwidth_gbps(
             let wb = Arc::clone(&write_barrier);
             let cb = Arc::clone(&copy_barrier);
 
+            let cpu = workload_cpus.get(tid).copied();
             handles.push(s.spawn(move || {
+                if let Some(cpu) = cpu {
+                    let _ = yabs_sys::affinity::pin_current_thread_to_cpu(cpu);
+                }
                 let init_val = seed.wrapping_add((tid as u64 + 1).wrapping_mul(0x9e37_79b9));
                 let mut src = vec![init_val; aligned_words];
                 let mut dst = vec![init_val ^ 0xA5A5_5A5A_A5A5_5A5Au64; aligned_words];
@@ -382,7 +388,7 @@ fn measure_bandwidth_gbps(
     (round2(sum_r), round2(sum_w), round2(sum_c))
 }
 
-pub fn run_memory_benchmark(cfg: &MemBenchConfig) -> MemoryBenchResult {
+pub fn run_memory_benchmark(cfg: &MemBenchConfig<'_>) -> MemoryBenchResult {
     let threads = cfg.threads.clamp(1, 16);
     let (l1d, l2, l3) = detect_cache_sizes_bytes();
     let ws = plan_mem_working_sets(l1d, l2, l3, cfg.avail_mem_bytes, cfg.lite_mode);
@@ -398,6 +404,7 @@ pub fn run_memory_benchmark(cfg: &MemBenchConfig) -> MemoryBenchResult {
 
     let (seq_read_gbps, seq_write_gbps, seq_copy_gbps) = measure_bandwidth_gbps(
         threads,
+        cfg.workload_cpus,
         ws.bw_mb * 1024 * 1024,
         cfg.seed,
         Duration::from_millis(250),
@@ -478,6 +485,7 @@ mod tests {
         let res = run_memory_benchmark(&MemBenchConfig {
             seed: 0x5941_4253,
             threads: 2,
+            workload_cpus: &[],
             lite_mode: true,
             avail_mem_bytes: 1024 * 1024 * 1024,
         });

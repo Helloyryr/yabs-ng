@@ -42,7 +42,7 @@ pub struct RunArgs {
     #[arg(long, default_value_t = false, conflicts_with = "offline")]
     pub net: bool,
     /// Force strictly offline mode (zero network requests, even with --full)
-    #[arg(long, default_value_t = false, conflicts_with = "net")]
+    #[arg(long, default_value_t = false, conflicts_with_all = ["net", "upload", "fetch_tools", "gb"])]
     pub offline: bool,
     /// Reduce network locations to 3 primary regions (EU-West, US-East, AP-East)
     #[arg(short = 'r', long, default_value_t = false, conflicts_with = "all_regions")]
@@ -98,6 +98,9 @@ pub struct RunArgs {
     /// Override multi-core sustained native CPU duration in seconds (default: 8s quick / 30s full)
     #[arg(long)]
     pub cpu_secs: Option<u64>,
+    /// Reserve a separate CPU core for the sampler when topology permits
+    #[arg(long)]
+    pub isolate: bool,
     /// Override disk test file size in MiB (default determined by preflight guard)
     #[arg(long)]
     pub disk_mb: Option<u64>,

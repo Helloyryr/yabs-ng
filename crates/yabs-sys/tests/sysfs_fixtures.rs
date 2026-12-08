@@ -169,6 +169,21 @@ fn cgroup_v1_container_bind_mount_and_unlimited_mem_sentinel() {
 }
 
 #[test]
+fn cpu_topology_respects_process_affinity_and_shared_smt_siblings() {
+    let root = TempRoot::new("cpu-topology");
+    root.write("proc/self/status", "Cpus_allowed_list:\t2-5\n");
+    for (cpu, siblings) in [(2, "2,4"), (3, "3,5"), (4, "2,4"), (5, "3,5")] {
+        root.write(
+            &format!("sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list"),
+            siblings,
+        );
+    }
+    let cpu = collect_cpu_info_from_root(root.path(), "x86_64", Some("0-7"));
+    assert_eq!(cpu.available_cpus, vec![2, 3, 4, 5]);
+    assert_eq!(cpu.physical_cores, Some(2));
+}
+
+#[test]
 fn arm64_midr_cpu_device_tree_virt_and_oversell_signals() {
     let root = TempRoot::new("arm64");
     let mut cpuinfo = String::new();

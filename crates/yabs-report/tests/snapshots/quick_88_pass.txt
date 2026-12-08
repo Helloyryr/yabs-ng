@@ -6,29 +6,32 @@
 ▸ SYSTEM
   OS / Kernel   : Debian GNU/Linux 13 (trixie) │ 6.12.38+deb13-amd64 (x86_64)
   Host / Virt   : 100.75.200.0/24 (NAT) + 2602:fe54:102::/48 │ KVM
-  Resources     : RAM 264.8 MiB avail / 425.8 MiB │ Disk 9.80 GiB │ Shared-1vCPU
+  Resources     : RAM 264.8 MiB avail / 425.8 MiB │ Disk 9.80 GiB │ Best effort
   Preflight     : [!] Low RAM (264 MiB < 1.5 GiB) -> lite mode (1T, 256 MiB disk)
 
 ▸ CPU BENCHMARK & STABILITY TELEMETRY (10.0s Seeded Deterministic Suite)
-  Processor     : Intel Xeon Processor (Skylake, IBRS) (1 logical)
+  Processor     : Intel Xeon Processor (Skylake, IBRS) (1 logical available)
                   AES ✔ · AVX2 ✔ · AVX-512 ✔
   Score         : Single-Core 1334.7 │ Multi-Core 1306.8 (1T) [Native Index · AVX2]
-  Sustained     : P50 1304.3 │ P95-Floor 1297.7
-  %Steal (1Hz)  : ▁▁▁▁▁▁▁▁  Avg 0.0% │ P95 0.0% │ Peak 0.0% │ 0.0% time > 5%
-  Throttling    : cgroup 0.0% │ CPU PSI 0.2% │ Mem PSI 0.0% │ Freq drop 0.0%
+                  0.98x scaling
+  Sustained     : P50 1304.3 │ P95 floor 1297.7
+  %Steal (1Hz)  : ▁▁▁▁▁▁▁▁ │ Avg 0.0% │ P95 0.0% │ Peak 0.0% │ 8 samples
+  Throttling    : cgroup 0.0% │ System CPU PSI 0.2% │ System Mem PSI 0.0%
+                  Freq drop 0.0%
 
 ▸ MEMORY BANDWIDTH & CACHE LATENCY (native-stream-chase (64B Sattolo))
   Throughput    : Read 21.76 GB/s │ Write 19.59 GB/s │ Copy 13.12 GB/s (1T, 16M·L3-fit)
   Latency       : L1 1.65 ns │ L2 5.41 ns │ L3 24.06 ns │ DRAM 84.5 ns
 
 ▸ DISK I/O (fio (YABS-compat, incompressible))
-  Profile       : QD=8x2 (16, io_uring) │ 256 MiB │ Direct-IO ON │ PSI I/O 50.4%
-  Block │ Read BW (IOPS)            │ Write BW (IOPS)          │    P50 Lat │    P99 Lat
-  ──────┼───────────────────────────┼──────────────────────────┼────────────┼───────────
-  4K    │ 212.07 MB/s (51.8k)       │ 212.26 MB/s (51.8k)      │    0.14 ms │    0.37 ms
-  64K   │ 1.54 GB/s (22.9k)         │ 1.54 GB/s (22.9k)        │    0.32 ms │    0.97 ms
-  512K  │ 2.10 GB/s (3.9k)          │ 2.08 GB/s (3.9k)         │    1.74 ms │    6.65 ms
-  1M    │ 2.07 GB/s (1.9k)          │ 2.07 GB/s (1.9k)         │    3.57 ms │   10.16 ms
+  Profile       : QD=8x2 (16, io_uring) │ 256 MiB │ Direct-IO ON │ System I/O PSI 50.4%
+  4K response   : QD1 P99 0.71 ms
+  Block/QD │ Read BW (IOPS)          │ Write BW (IOPS)         │    P50 Lat │    P99 Lat
+  ─────────┼─────────────────────────┼─────────────────────────┼────────────┼───────────
+  4K       │ 212.07 MB/s (51.8k)     │ 212.26 MB/s (51.8k)     │    0.14 ms │    0.37 ms
+  64K      │ 1.54 GB/s (22.9k)       │ 1.54 GB/s (22.9k)       │    0.32 ms │    0.97 ms
+  512K     │ 2.10 GB/s (3.9k)        │ 2.08 GB/s (3.9k)        │    1.74 ms │    6.65 ms
+  1M       │ 2.07 GB/s (1.9k)        │ 2.07 GB/s (1.9k)        │    3.57 ms │   10.16 ms
 
 ▸ NETWORK FAILOVER PROBE (Concurrent Dual-Stack TCP Health)
   Note          : iperf3 not installed locally; showing TCP RTT probes only (install
@@ -42,7 +45,7 @@
 ▸ FINAL VERDICT
   ╭────────────────────────────────────────────────────────────────────────────────────╮
   │ SCORECARD : CPU [B · PASS] │ MEM [B · PASS] │ DISK [S · PASS] │ NET [RTT · PASS]   │
-  │ PROFILE   : Mid-Range (Balanced) · [PASS] Stable Performance                       │
+  │ PROFILE   : Mid-Range (Balanced) · [PASS] No instability observed                  │
   │ Advice    : Web apps (WordPress/Node/Go), small-to-medium databases, Docker        │
   │             microservices, staging                                                 │
   ╰────────────────────────────────────────────────────────────────────────────────────╯

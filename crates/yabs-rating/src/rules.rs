@@ -1,7 +1,8 @@
 use crate::archetype::{build_advice, classify_archetype};
 use crate::thresholds::{
-    cpu_grade, cpu_tier, disk_grade, mem_grade, net_iperf3_grade, MEM_DRAM_HIGH_LAT_NS,
-    NET_RETR_WARN, NET_RETR_WATCH, NET_RTT_WATCH_MS,
+    cpu_grade, cpu_tier, disk_grade, mem_grade, net_iperf3_grade, DISK_LOW_QUEUE_P99_WARN_MS,
+    DISK_LOW_QUEUE_P99_WATCH_MS, MEM_DRAM_HIGH_LAT_NS, NET_RETR_WARN, NET_RETR_WATCH,
+    NET_RTT_WATCH_MS,
 };
 use yabs_core::rating::{
     Grade, HealthStatus, ScoreScale, Scorecard, StabilityTelemetry, SubScore, Verdict,
@@ -20,12 +21,11 @@ pub struct RatingContext<'a> {
     pub mem_dram_lat_ns: Option<f64>,
     pub total_disk_gib: f64,
     pub disk_4k_iops: Option<f64>,
-    pub disk_4k_p99_ms: Option<f64>,
+    pub disk_low_queue_p99_ms: Option<f64>,
     pub disk_1m_bw_mbps: Option<f64>,
     pub disk_effective_iodepth: usize,
     pub disk_direct_io_effective: bool,
     pub disk_psi_io_pct: Option<f64>,
-    pub disk_max_p99_ms: Option<f64>,
     pub disk_skipped: bool,
     pub net_offline: bool,
     pub net_iperf3_used: bool,
@@ -47,9 +47,8 @@ fn fmt_opt_pct(v: Option<f64>) -> String {
 
 pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
     let tel = ctx.telemetry;
-    let cpu_psi = tel.psi_cpu_some_pct.unwrap_or(0.0);
-    let mem_psi = tel.psi_mem_some_pct.unwrap_or(0.0);
-    let disk_psi = ctx.disk_psi_io_pct.unwrap_or(0.0);
+    let cpu_psi = tel.psi_cpu_some_pct.value();
+    let mem_psi = tel.psi_mem_some_pct.value();
 
     let mut flags: Vec<&str> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
@@ -63,106 +62,145 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
     let mut cpu_warn = false;
     let mut cpu_watch = false;
 
-    if tel.avg_steal_pct > 5.0 || tel.p95_steal_pct > 10.0 {
+    if tel.avg_steal_pct.value().is_some_and(|v| v > 5.0)
+        || tel.p95_steal_pct.value().is_some_and(|v| v > 10.0)
+    {
         flags.push("Severe Oversell");
         cpu_warn = true;
         warnings.push(format!(
-            "Host CPU steal exceeded 5% for {:.1}% of the run (Avg %st={:.1}%, P95={:.1}%, Peak={:.1}%)",
-            tel.steal_over_5_time_pct,
-            tel.avg_steal_pct,
-            tel.p95_steal_pct,
-            tel.max_steal_pct.max(tel.p95_steal_pct)
+            "Host CPU steal (time above 5% {}, average {}, P95 {}, peak {})",
+            fmt_opt_pct(tel.steal_over_5_time_pct.value()),
+            fmt_opt_pct(tel.avg_steal_pct.value()),
+            fmt_opt_pct(tel.p95_steal_pct.value()),
+            fmt_opt_pct(tel.max_steal_pct.max(tel.p95_steal_pct).value())
         ));
-    } else if tel.max_steal_pct > 10.0 || tel.steal_over_5_secs >= 2 || tel.avg_steal_pct > 2.0 {
+    } else if tel.max_steal_pct.value().is_some_and(|v| v > 10.0)
+        || tel.steal_over_5_secs >= 2
+        || tel.avg_steal_pct.value().is_some_and(|v| v > 2.0)
+    {
         cpu_watch = true;
         watches.push(format!(
-            "Transient host CPU steal spikes detected (Avg {:.1}%, Peak {:.1}%, {}s > 5%)",
-            tel.avg_steal_pct,
-            tel.max_steal_pct.max(tel.p95_steal_pct),
+            "Transient host CPU steal spikes detected (average {}, peak {}, {}s above 5%)",
+            fmt_opt_pct(tel.avg_steal_pct.value()),
+            fmt_opt_pct(tel.max_steal_pct.max(tel.p95_steal_pct).value()),
             tel.steal_over_5_secs
         ));
     }
 
     // CPU PSI some 必须与其他争抢/限流信号联合确认，避免 KVM 共享核满载时仅凭 PSI some 误发红牌
     let cpu_psi_severe = if ctx.is_shared_low_core {
-        cpu_psi > 15.0
-            && (tel.avg_steal_pct > 2.0
-                || tel.cgroup_throttled_pct > 2.0
-                || (tel.sustained_p95_floor_drop_pct > 30.0
+        cpu_psi.is_some_and(|v| v > 15.0)
+            && (tel.avg_steal_pct.value().is_some_and(|v| v > 2.0)
+                || tel.cgroup_throttled_pct.value().is_some_and(|v| v > 2.0)
+                || (tel
+                    .sustained_p95_floor_drop_pct
+                    .value()
+                    .is_some_and(|v| v > 30.0)
                     && tel.sustained_jitter_bad_samples >= 2))
     } else {
-        cpu_psi > 15.0
-            && (tel.avg_steal_pct > 2.0
-                || tel.cgroup_throttled_pct > 2.0
-                || tel.freq_drop_pct > 10.0
-                || tel.sustained_p95_floor_drop_pct > 20.0)
+        cpu_psi.is_some_and(|v| v > 15.0)
+            && (tel.avg_steal_pct.value().is_some_and(|v| v > 2.0)
+                || tel.cgroup_throttled_pct.value().is_some_and(|v| v > 2.0)
+                || tel.freq_drop_pct.value().is_some_and(|v| v > 10.0)
+                || tel
+                    .sustained_p95_floor_drop_pct
+                    .value()
+                    .is_some_and(|v| v > 20.0))
     };
 
     // 现代多核满载睿频低于标称单核峰值属正常机制：仅在极端降频（>=35%）或伴随吞吐/争抢佐证时判红
-    let freq_drop_severe = tel.freq_drop_pct >= 35.0
-        || (tel.freq_drop_pct >= 15.0
-            && (tel.burst_to_sustained_decay_pct > 8.0
-                || tel.sustained_p95_floor_drop_pct > 15.0
-                || tel.avg_steal_pct > 2.0
-                || tel.cgroup_throttled_pct > 2.0));
+    let freq_drop_severe = tel.freq_drop_pct.value().is_some_and(|v| v >= 35.0)
+        || (tel.freq_drop_pct.value().is_some_and(|v| v >= 15.0)
+            && (tel
+                .burst_to_sustained_decay_pct
+                .value()
+                .is_some_and(|v| v > 8.0)
+                || tel
+                    .sustained_p95_floor_drop_pct
+                    .value()
+                    .is_some_and(|v| v > 15.0)
+                || tel.avg_steal_pct.value().is_some_and(|v| v > 2.0)
+                || tel.cgroup_throttled_pct.value().is_some_and(|v| v > 2.0)));
 
-    if tel.cgroup_throttled_pct > 5.0
+    if tel.cgroup_throttled_pct.value().is_some_and(|v| v > 5.0)
         || cpu_psi_severe
         || freq_drop_severe
-        || tel.burst_to_sustained_decay_pct > 20.0
+        || tel
+            .burst_to_sustained_decay_pct
+            .value()
+            .is_some_and(|v| v > 20.0)
     {
         flags.push("Contention");
         cpu_warn = true;
         warnings.push(format!(
-            "Compute throttling or contention detected (cgroup {:.1}%, CPU PSI {}, freq drop {:.1}%, decay {:.1}%)",
-            tel.cgroup_throttled_pct,
-            fmt_opt_pct(tel.psi_cpu_some_pct),
-            tel.freq_drop_pct,
-            tel.burst_to_sustained_decay_pct
+            "Compute throttling or contention detected (cgroup {}, system CPU PSI {}, frequency drop {}, sustained decay {}, throughput floor drop {})",
+            fmt_opt_pct(tel.cgroup_throttled_pct.value()),
+            fmt_opt_pct(cpu_psi),
+            fmt_opt_pct(tel.freq_drop_pct.value()),
+            fmt_opt_pct(tel.burst_to_sustained_decay_pct.value()),
+            fmt_opt_pct(tel.sustained_p95_floor_drop_pct.value())
         ));
-    } else if (!ctx.is_shared_low_core && cpu_psi > 10.0)
-        || (ctx.is_shared_low_core && cpu_psi > 45.0)
-        || tel.cgroup_throttled_pct > 2.0
-        || tel.burst_to_sustained_decay_pct > 12.0
+    } else if (!ctx.is_shared_low_core && cpu_psi.is_some_and(|v| v > 10.0))
+        || (ctx.is_shared_low_core && cpu_psi.is_some_and(|v| v > 45.0))
+        || tel.cgroup_throttled_pct.value().is_some_and(|v| v > 2.0)
+        || tel
+            .burst_to_sustained_decay_pct
+            .value()
+            .is_some_and(|v| v > 12.0)
     {
         cpu_watch = true;
         watches.push(format!(
-            "Elevated CPU scheduling wait (CPU PSI {}, cgroup {:.1}%, decay {:.1}%) without confirmed steal/throttling",
-            fmt_opt_pct(tel.psi_cpu_some_pct),
-            tel.cgroup_throttled_pct,
-            tel.burst_to_sustained_decay_pct
+            "CPU scheduling or stability needs review (system CPU PSI {}, cgroup {}, sustained decay {}, throughput floor drop {})",
+            fmt_opt_pct(cpu_psi),
+            fmt_opt_pct(tel.cgroup_throttled_pct.value()),
+            fmt_opt_pct(tel.burst_to_sustained_decay_pct.value()),
+            fmt_opt_pct(tel.sustained_p95_floor_drop_pct.value())
         ));
     }
 
-    if !cpu_warn && tel.freq_drop_pct >= 10.0 {
-        let freq_corroborated = tel.burst_to_sustained_decay_pct > 5.0
-            || tel.sustained_p95_floor_drop_pct > 10.0
-            || tel.avg_steal_pct > 1.0
-            || tel.cgroup_throttled_pct > 1.0;
+    if !cpu_warn && tel.freq_drop_pct.value().is_some_and(|v| v >= 10.0) {
+        let freq_corroborated = tel
+            .burst_to_sustained_decay_pct
+            .value()
+            .is_some_and(|v| v > 5.0)
+            || tel
+                .sustained_p95_floor_drop_pct
+                .value()
+                .is_some_and(|v| v > 10.0)
+            || tel.avg_steal_pct.value().is_some_and(|v| v > 1.0)
+            || tel.cgroup_throttled_pct.value().is_some_and(|v| v > 1.0);
         if freq_corroborated {
             cpu_watch = true;
             watches.push(format!(
-                "CPU frequency dropped {:.1}% with mild throughput/scheduling variance (decay {:.1}%, P95-Floor -{:.1}%)",
-                tel.freq_drop_pct,
-                tel.burst_to_sustained_decay_pct,
-                tel.sustained_p95_floor_drop_pct
+                "CPU frequency dropped {} with throughput/scheduling variance (sustained decay {}, throughput floor drop {})",
+                fmt_opt_pct(tel.freq_drop_pct.value()),
+                fmt_opt_pct(tel.burst_to_sustained_decay_pct.value()),
+                fmt_opt_pct(tel.sustained_p95_floor_drop_pct.value())
             ));
         } else {
             notes.push(format!(
-                "All-core turbo frequency ran {:.1}% below peak with stable throughput (normal turbo/power behavior)",
-                tel.freq_drop_pct
+                "All-core turbo frequency varied by {} without corroborating evidence of contention",
+                fmt_opt_pct(tel.freq_drop_pct.value())
             ));
         }
     }
 
     let jitter_confirmed = if ctx.is_shared_low_core {
-        tel.sustained_p95_floor_drop_pct > 35.0
+        tel.sustained_p95_floor_drop_pct
+            .value()
+            .is_some_and(|v| v > 35.0)
             && (tel.sustained_jitter_bad_samples >= 2
-                || tel.avg_steal_pct > 2.0
-                || tel.cgroup_throttled_pct > 2.0)
+                || tel.avg_steal_pct.value().is_some_and(|v| v > 2.0)
+                || tel.cgroup_throttled_pct.value().is_some_and(|v| v > 2.0))
     } else {
-        tel.sustained_p95_floor_drop_pct > 30.0
-            && (tel.sustained_jitter_bad_samples >= 2 || tel.sustained_p95_floor_drop_pct > 45.0)
+        tel.sustained_p95_floor_drop_pct
+            .value()
+            .is_some_and(|v| v > 30.0)
+            && (tel.sustained_jitter_bad_samples >= 2
+                || tel
+                    .sustained_p95_floor_drop_pct
+                    .value()
+                    .is_some_and(|v| v > 45.0))
     };
     if jitter_confirmed {
         flags.push("High Jitter");
@@ -170,14 +208,19 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         let bad = tel.sustained_jitter_bad_samples.max(1);
         let unit = if bad == 1 { "sample" } else { "samples" };
         warnings.push(format!(
-            "Sustained throughput P95-Floor dropped {:.1}% below P50 median ({bad} degraded {unit})",
-            tel.sustained_p95_floor_drop_pct
+            "Sustained throughput floor was {} below P50 ({bad} degraded {unit})",
+            fmt_opt_pct(tel.sustained_p95_floor_drop_pct.value())
         ));
-    } else if tel.sustained_p95_floor_drop_pct > 25.0 && tel.sustained_jitter_bad_samples >= 1 {
+    } else if tel
+        .sustained_p95_floor_drop_pct
+        .value()
+        .is_some_and(|v| v > 20.0)
+        && (tel.sustained_jitter_bad_samples >= 1 || cpu_psi.is_some_and(|v| v > 15.0))
+    {
         cpu_watch = true;
         watches.push(format!(
-            "Occasional CPU throughput dips observed (P95-Floor -{:.1}% below P50)",
-            tel.sustained_p95_floor_drop_pct
+            "Occasional CPU throughput dips observed (P95 floor {} below P50)",
+            fmt_opt_pct(tel.sustained_p95_floor_drop_pct.value())
         ));
     }
 
@@ -201,20 +244,22 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
 
         // 内存超售必须由内存侧指标触发（不再因 KVM 默认 virtio_balloon + CPU Steal 误报）
         let mut mem_watch = false;
-        if (tel.balloon_or_ksm_detected && mem_psi > 5.0) || mem_psi > 10.0 {
+        if (tel.balloon_or_ksm_detected && mem_psi.is_some_and(|v| v > 5.0))
+            || mem_psi.is_some_and(|v| v > 10.0)
+        {
             flags.push("Mem Oversell");
             mem_warn = true;
             warnings.push(format!(
                 "Memory oversell or active pressure detected (Mem PSI {}, balloon/KSM={})",
-                fmt_opt_pct(tel.psi_mem_some_pct),
+                fmt_opt_pct(mem_psi),
                 tel.balloon_or_ksm_detected
             ));
-        } else if mem_psi > 2.0 || dram_ns > MEM_DRAM_HIGH_LAT_NS {
+        } else if mem_psi.is_some_and(|v| v > 2.0) || dram_ns > MEM_DRAM_HIGH_LAT_NS {
             mem_watch = true;
             watches.push(format!(
                 "Elevated memory latency or pressure (DRAM {:.1} ns, Mem PSI {})",
                 dram_ns,
-                fmt_opt_pct(tel.psi_mem_some_pct)
+                fmt_opt_pct(mem_psi)
             ));
         }
 
@@ -230,12 +275,14 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
             detail: format!("{copy_gbps:.1} GB/s · {dram_ns:.0}ns"),
         }
     } else {
-        if (tel.balloon_or_ksm_detected && mem_psi > 5.0) || mem_psi > 10.0 {
+        if (tel.balloon_or_ksm_detected && mem_psi.is_some_and(|v| v > 5.0))
+            || mem_psi.is_some_and(|v| v > 10.0)
+        {
             flags.push("Mem Oversell");
             mem_warn = true;
             warnings.push(format!(
                 "Active memory pressure detected while memory benchmark was skipped (Mem PSI {})",
-                fmt_opt_pct(tel.psi_mem_some_pct)
+                fmt_opt_pct(mem_psi)
             ));
         }
         SubScore {
@@ -251,11 +298,18 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
 
     // 3. Disk Sub-Score（Direct-IO 失效锁死为 [- · WATCH]）
     let mut disk_warn = false;
-    let disk_sub = if ctx.disk_skipped || ctx.disk_4k_iops.is_none() {
+    let disk_sub = if ctx.disk_skipped {
         SubScore {
             grade: Grade::Na,
             health: HealthStatus::Skip,
             detail: "skipped".to_string(),
+        }
+    } else if ctx.disk_4k_iops.is_none() {
+        watches.push("Disk benchmark did not complete the 4K throughput workload".to_string());
+        SubScore {
+            grade: Grade::Na,
+            health: HealthStatus::Watch,
+            detail: "4K throughput unavailable".to_string(),
         }
     } else if !ctx.disk_direct_io_effective {
         watches.push(
@@ -272,26 +326,28 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         let bw1m = ctx.disk_1m_bw_mbps.unwrap_or(0.0);
         let grade = disk_grade(ctx.disk_effective_iodepth, iops, bw1m);
 
-        let max_p99 = ctx.disk_max_p99_ms.unwrap_or(0.0);
         let mut disk_watch = false;
-        if max_p99 > 500.0 || (disk_psi > 20.0 && max_p99 > 100.0) {
-            flags.push("I/O Stalled");
-            disk_warn = true;
-            warnings.push(format!(
-                "Severe storage stall detected during disk I/O (PSI I/O {}, max P99 {:.1} ms)",
-                fmt_opt_pct(ctx.disk_psi_io_pct),
-                max_p99
-            ));
-        } else if max_p99 > 150.0
-            || ctx.disk_4k_p99_ms.unwrap_or(0.0) > 25.0
-            || (disk_psi > 15.0 && max_p99 > 80.0)
-        {
-            disk_watch = true;
-            watches.push(format!(
-                "Elevated storage tail latency or I/O pressure (PSI I/O {}, max P99 {:.1} ms)",
-                fmt_opt_pct(ctx.disk_psi_io_pct),
-                max_p99
-            ));
+        match ctx.disk_low_queue_p99_ms {
+            Some(ms) if ms > DISK_LOW_QUEUE_P99_WARN_MS => {
+                flags.push("I/O Stalled");
+                disk_warn = true;
+                warnings.push(format!(
+                    "Severe storage tail latency (low-queue 4K P99 {ms:.1} ms, system I/O PSI {})",
+                    fmt_opt_pct(ctx.disk_psi_io_pct),
+                ));
+            }
+            Some(ms) if ms > DISK_LOW_QUEUE_P99_WATCH_MS => {
+                disk_watch = true;
+                watches.push(format!(
+                    "Elevated storage tail latency (low-queue 4K P99 {ms:.1} ms, system I/O PSI {})",
+                    fmt_opt_pct(ctx.disk_psi_io_pct),
+                ));
+            }
+            None => {
+                disk_watch = true;
+                watches.push("Low-queue 4K latency unavailable".to_string());
+            }
+            _ => {}
         }
 
         SubScore {
@@ -452,7 +508,10 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
             short_label, archetype
         )
     } else {
-        format!("{} ({}) · [PASS] Stable Performance", short_label, archetype)
+        format!(
+            "{} ({}) · [PASS] No instability observed",
+            short_label, archetype
+        )
     };
 
     let host_or_io_warn = cpu_warn || mem_warn || disk_warn;
@@ -461,7 +520,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
     } else {
         match (
             ctx.disk_4k_iops,
-            ctx.disk_4k_p99_ms,
+            ctx.disk_low_queue_p99_ms,
             ctx.disk_effective_iodepth,
         ) {
             (Some(iops), _, qd) if qd >= 8 && iops < 5_000.0 => true,
@@ -498,6 +557,7 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yabs_core::metric::Metric;
     use yabs_core::rating::Tier;
 
     fn base_ctx<'a>(tel: &'a StabilityTelemetry) -> RatingContext<'a> {
@@ -514,12 +574,12 @@ mod tests {
             mem_dram_lat_ns: Some(68.0),
             total_disk_gib: 80.0,
             disk_4k_iops: Some(25_000.0),
-            disk_4k_p99_ms: Some(1.2),
+            disk_low_queue_p99_ms: Some(1.2),
             disk_1m_bw_mbps: Some(900.0),
             disk_effective_iodepth: 64,
             disk_direct_io_effective: true,
             disk_psi_io_pct: Some(1.0),
-            disk_max_p99_ms: Some(15.0),
+
             disk_skipped: false,
             net_offline: true,
             net_iperf3_used: false,
@@ -536,13 +596,13 @@ mod tests {
     #[test]
     fn high_score_with_oversell_must_downgrade_and_warn_against_dbs() {
         let tel = StabilityTelemetry {
-            avg_steal_pct: 9.4,
-            p95_steal_pct: 19.2,
-            max_steal_pct: 22.0,
-            steal_over_5_time_pct: 26.7,
+            avg_steal_pct: Metric::Measured(9.4),
+            p95_steal_pct: Metric::Measured(19.2),
+            max_steal_pct: Metric::Measured(22.0),
+            steal_over_5_time_pct: Metric::Measured(26.7),
             steal_over_5_secs: 4,
-            cgroup_throttled_pct: 6.2,
-            psi_cpu_some_pct: Some(12.0),
+            cgroup_throttled_pct: Metric::Measured(6.2),
+            psi_cpu_some_pct: Metric::Measured(12.0),
             ..Default::default()
         };
         let v = evaluate(&base_ctx(&tel));
@@ -557,14 +617,14 @@ mod tests {
     #[test]
     fn four_core_clean_cpu_psi_only_triggers_watch_not_red_contention() {
         let tel = StabilityTelemetry {
-            avg_steal_pct: 0.3,
-            p95_steal_pct: 1.2,
-            max_steal_pct: 1.2,
-            cgroup_throttled_pct: 0.0,
-            psi_cpu_some_pct: Some(61.4),
-            psi_mem_some_pct: Some(0.1),
-            freq_drop_pct: 0.0,
-            sustained_p95_floor_drop_pct: 7.0,
+            avg_steal_pct: Metric::Measured(0.3),
+            p95_steal_pct: Metric::Measured(1.2),
+            max_steal_pct: Metric::Measured(1.2),
+            cgroup_throttled_pct: Metric::Measured(0.0),
+            psi_cpu_some_pct: Metric::Measured(61.4),
+            psi_mem_some_pct: Metric::Measured(0.1),
+            freq_drop_pct: Metric::Measured(0.0),
+            sustained_p95_floor_drop_pct: Metric::Measured(7.0),
             sustained_jitter_bad_samples: 0,
             ..Default::default()
         };
@@ -576,9 +636,9 @@ mod tests {
     #[test]
     fn virtio_balloon_plus_cpu_steal_without_mem_psi_does_not_flag_mem_oversell() {
         let tel = StabilityTelemetry {
-            avg_steal_pct: 8.0,
-            p95_steal_pct: 14.0,
-            psi_mem_some_pct: Some(0.0),
+            avg_steal_pct: Metric::Measured(8.0),
+            p95_steal_pct: Metric::Measured(14.0),
+            psi_mem_some_pct: Metric::Measured(0.0),
             balloon_or_ksm_detected: true,
             ..Default::default()
         };
@@ -665,10 +725,9 @@ mod tests {
         ctx.mem_dram_lat_ns = Some(107.7);
         ctx.disk_effective_iodepth = 16;
         ctx.disk_4k_iops = Some(95_200.0);
-        ctx.disk_4k_p99_ms = Some(0.39);
+        ctx.disk_low_queue_p99_ms = Some(0.39);
         ctx.disk_1m_bw_mbps = Some(2_030.0);
         ctx.disk_psi_io_pct = Some(43.9);
-        ctx.disk_max_p99_ms = Some(9.76);
         let v = evaluate(&ctx);
         assert!(!v.downgraded);
         assert_eq!(v.scorecard.disk.grade, Grade::S);
@@ -720,7 +779,7 @@ mod tests {
         ctx.scale = ScoreScale::NativeIndex;
         ctx.single_score = 645.0;
         ctx.disk_psi_io_pct = Some(35.7);
-        ctx.disk_max_p99_ms = Some(10_804.5);
+        ctx.disk_low_queue_p99_ms = Some(10_804.5);
         let v = evaluate(&ctx);
         assert!(v.downgraded);
         assert_eq!(v.scorecard.disk.health, HealthStatus::Warn);
@@ -730,11 +789,11 @@ mod tests {
     #[test]
     fn flagship_stable_stays_clean() {
         let tel = StabilityTelemetry {
-            avg_steal_pct: 0.2,
-            p95_steal_pct: 0.6,
-            max_steal_pct: 0.9,
-            freq_drop_pct: 2.0,
-            burst_to_sustained_decay_pct: 3.5,
+            avg_steal_pct: Metric::Measured(0.2),
+            p95_steal_pct: Metric::Measured(0.6),
+            max_steal_pct: Metric::Measured(0.9),
+            freq_drop_pct: Metric::Measured(2.0),
+            burst_to_sustained_decay_pct: Metric::Measured(3.5),
             ..Default::default()
         };
         let mut ctx = base_ctx(&tel);
@@ -790,15 +849,14 @@ mod tests {
     }
 
     #[test]
-    fn high_qd_nvme_with_fast_4k_and_69ms_1m_p99_stays_pass_while_slow_4k_watches() {
+    fn high_qd_nvme_with_fast_4k_and_high_system_psi_stays_pass_while_slow_low_queue_4k_warns() {
         let tel = StabilityTelemetry::default();
         let mut nvme = base_ctx(&tel);
         nvme.disk_effective_iodepth = 64;
         nvme.disk_4k_iops = Some(66_900.0);
-        nvme.disk_4k_p99_ms = Some(2.22);
+        nvme.disk_low_queue_p99_ms = Some(2.22);
         nvme.disk_1m_bw_mbps = Some(1_270.0);
         nvme.disk_psi_io_pct = Some(45.5);
-        nvme.disk_max_p99_ms = Some(69.12);
         let v_nvme = evaluate(&nvme);
         assert_eq!(v_nvme.scorecard.disk.grade, Grade::A);
         assert_eq!(v_nvme.scorecard.disk.health, HealthStatus::Pass);
@@ -806,19 +864,18 @@ mod tests {
         let mut slow4k = base_ctx(&tel);
         slow4k.disk_effective_iodepth = 16;
         slow4k.disk_4k_iops = Some(9_800.0);
-        slow4k.disk_4k_p99_ms = Some(52.17);
+        slow4k.disk_low_queue_p99_ms = Some(52.17);
         slow4k.disk_1m_bw_mbps = Some(1_050.0);
         slow4k.disk_psi_io_pct = Some(26.5);
-        slow4k.disk_max_p99_ms = Some(52.17);
         let v_slow = evaluate(&slow4k);
         assert_eq!(v_slow.scorecard.disk.grade, Grade::B);
-        assert_eq!(v_slow.scorecard.disk.health, HealthStatus::Watch);
+        assert_eq!(v_slow.scorecard.disk.health, HealthStatus::Warn);
     }
 
     #[test]
     fn clean_freq_drop_stays_pass_with_note_while_corroborated_drop_watches() {
         let tel_clean = StabilityTelemetry {
-            freq_drop_pct: 14.5,
+            freq_drop_pct: Metric::Measured(14.5),
             ..Default::default()
         };
         let v_clean = evaluate(&base_ctx(&tel_clean));
@@ -828,8 +885,8 @@ mod tests {
         assert!(v_clean.notes.iter().any(|n| n.contains("14.5%")));
 
         let tel_mild = StabilityTelemetry {
-            freq_drop_pct: 14.5,
-            burst_to_sustained_decay_pct: 6.5,
+            freq_drop_pct: Metric::Measured(14.5),
+            burst_to_sustained_decay_pct: Metric::Measured(6.5),
             ..Default::default()
         };
         let v_mild = evaluate(&base_ctx(&tel_mild));
@@ -856,9 +913,9 @@ mod tests {
     #[test]
     fn all_core_turbo_freq_drop_without_decay_stays_pass_with_note() {
         let tel_clean = StabilityTelemetry {
-            freq_drop_pct: 19.2,
-            burst_to_sustained_decay_pct: 0.0,
-            sustained_p95_floor_drop_pct: 0.0,
+            freq_drop_pct: Metric::Measured(19.2),
+            burst_to_sustained_decay_pct: Metric::Measured(0.0),
+            sustained_p95_floor_drop_pct: Metric::Measured(0.0),
             ..Default::default()
         };
         let v_clean = evaluate(&base_ctx(&tel_clean));
@@ -869,8 +926,8 @@ mod tests {
         assert!(v_clean.final_title.contains("[PASS]"));
 
         let tel_decay = StabilityTelemetry {
-            freq_drop_pct: 18.5,
-            burst_to_sustained_decay_pct: 11.5,
+            freq_drop_pct: Metric::Measured(18.5),
+            burst_to_sustained_decay_pct: Metric::Measured(11.5),
             ..Default::default()
         };
         let v_decay = evaluate(&base_ctx(&tel_decay));
@@ -878,7 +935,7 @@ mod tests {
         assert_eq!(v_decay.scorecard.cpu.health, HealthStatus::Warn);
 
         let tel_extreme = StabilityTelemetry {
-            freq_drop_pct: 36.0,
+            freq_drop_pct: Metric::Measured(36.0),
             ..Default::default()
         };
         let v_ext = evaluate(&base_ctx(&tel_extreme));
@@ -889,7 +946,7 @@ mod tests {
     #[test]
     fn advice_merges_parenthetical_notes_without_double_parens() {
         let tel = StabilityTelemetry {
-            psi_cpu_some_pct: Some(24.1),
+            psi_cpu_some_pct: Metric::Measured(24.1),
             ..Default::default()
         };
         let mut ctx = base_ctx(&tel);
@@ -906,5 +963,26 @@ mod tests {
             v.recommended_uses
         );
         assert!(v.recommended_uses.contains("(memory/disk skipped; review Watch"));
+    }
+
+    #[test]
+    fn short_window_flags_throughput_dip_without_claiming_sustained_decay() {
+        let telemetry = StabilityTelemetry {
+            psi_cpu_some_pct: Metric::Measured(37.7),
+            sustained_p95_floor_drop_pct: Metric::Measured(23.0),
+            ..Default::default()
+        };
+        let mut ctx = base_ctx(&telemetry);
+        ctx.is_shared_low_core = true;
+        let verdict = evaluate(&ctx);
+        assert_eq!(verdict.scorecard.cpu.health, HealthStatus::Watch);
+        assert!(verdict
+            .watches
+            .iter()
+            .any(|watch| watch.contains("23.0% below P50")));
+        assert!(!verdict
+            .watches
+            .iter()
+            .any(|watch| watch.contains("decay 0.0%")));
     }
 }

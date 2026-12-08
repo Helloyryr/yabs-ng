@@ -1,10 +1,13 @@
-use std::fmt::Write;
-use crate::format::{format_bytes, format_host_ip_display, short_hash};
-use crate::terminal::primitives::{build_banner_title_line, style_profile_badge, wrap_ansi_text, write_banner_line, write_kv_plain, write_kv_segments, write_section_header};
-use yabs_core::bench_model::{FullRunReport};
-use yabs_core::envelope::IsolationMode;
-use yabs_core::rating::{HealthStatus};
+use crate::format::{format_bytes, format_host_ip_display, format_metric, short_hash};
+use crate::terminal::primitives::{
+    build_banner_title_line, style_profile_badge, wrap_ansi_text, write_banner_line, write_kv_plain,
+    write_kv_segments, write_section_header,
+};
 use crate::terminal::RenderCtx;
+use std::fmt::Write;
+use yabs_core::bench_model::FullRunReport;
+use yabs_core::envelope::IsolationMode;
+use yabs_core::rating::HealthStatus;
 
 pub(crate) fn render_banner(out: &mut String, report: &FullRunReport, ctx: &RenderCtx) {
     let width = ctx.width;
@@ -122,7 +125,7 @@ pub(crate) fn render_system_or_envelope(out: &mut String, report: &FullRunReport
     } else {
         sys.cpu.mitigations_summary.as_str()
     };
-    let mem_pressure_active = tel.psi_mem_some_pct.unwrap_or(0.0) > 2.0
+    let mem_pressure_active = tel.psi_mem_some_pct.value().is_some_and(|v| v > 2.0)
         || report.verdict.scorecard.memory.health == HealthStatus::Warn;
 
     if full_audit {
@@ -131,7 +134,7 @@ pub(crate) fn render_system_or_envelope(out: &mut String, report: &FullRunReport
             width,
             compact,
             st,
-            "▸ MEASUREMENT ENVELOPE (Reproducibility Proof)",
+            "▸ MEASUREMENT ENVELOPE (Environment & Provenance)",
         );
         let iso_desc = match &env.isolation_mode {
             IsolationMode::StrictPinned {
@@ -145,7 +148,8 @@ pub(crate) fn render_system_or_envelope(out: &mut String, report: &FullRunReport
             IsolationMode::LogicalSeparated { harness_cpu } => {
                 format!("LogicalSeparated (Harness CPU {})", harness_cpu)
             }
-            IsolationMode::SharedCoreBestEffort { .. } => "SharedCoreBestEffort (1 vCPU)".to_string(),
+            IsolationMode::SharedCoreBestEffort { reason } => format!("Best effort ({reason})"),
+            IsolationMode::SharedLightweight { reason } => format!("SharedLightweight ({reason})"),
         };
         let quota_str = match env.cgroup_cpu_quota {
             Some(q) => format!("{:.2} vCPU", q),
@@ -175,7 +179,11 @@ pub(crate) fn render_system_or_envelope(out: &mut String, report: &FullRunReport
                 iso_desc,
                 format!(
                     "Overhead: {}",
-                    st.cyan(&format!("{:.4}%", env.observer_cpu_overhead_pct))
+                    st.cyan(&format_metric(
+                        env.observer_cpu_overhead_pct,
+                        true,
+                        |v| format!("{v:.4}%")
+                    ))
                 ),
             ],
             sep,
@@ -303,7 +311,8 @@ pub(crate) fn render_system_or_envelope(out: &mut String, report: &FullRunReport
         let iso_short = match &env.isolation_mode {
             IsolationMode::StrictPinned { .. } => "StrictPinned",
             IsolationMode::LogicalSeparated { .. } => "LogicalSep",
-            IsolationMode::SharedCoreBestEffort { .. } => "Shared-1vCPU",
+            IsolationMode::SharedCoreBestEffort { .. } => "Best effort",
+            IsolationMode::SharedLightweight { .. } => "SharedLightweight",
         };
         let mut res_segs = Vec::new();
         if let Some(q) = env.cgroup_cpu_quota {

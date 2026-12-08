@@ -29,13 +29,13 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
             ));
             ("native_lite".to_string(), disk_mb, 16usize)
         } else {
-            // 内存充裕（>= 1.5 GiB 或非 Linux 开发环境返回 0）：统一按 2048 MiB / QD=64 规划，不受 aarch64 歧视
+            // 内存充裕（>= 1.5 GiB 或非 Linux 开发环境返回 0）：统一按 2048 MiB / QD=32 规划，不受 aarch64 歧视
             let target_mb = if eff_mem_mib == 0 || eff_mem_mib >= 2048 {
                 2048u64
             } else {
                 1024u64
             };
-            ("native_full".to_string(), target_mb, 64usize)
+            ("native_full".to_string(), target_mb, 32usize)
         };
 
     // 根据工作目录实际可用空间自动收缩或跳过磁盘压测，防止打满根分区
@@ -95,6 +95,7 @@ mod tests {
                 model_name: "Test CPU".to_string(),
                 logical_cores: cores,
                 available_cpus: (0..cores).collect(),
+                physical_cores: None,
                 max_freq_mhz: Some(3000),
                 scaling_governor: "performance".to_string(),
                 aes_supported: true,
@@ -135,12 +136,12 @@ mod tests {
     }
 
     #[test]
-    fn high_ram_arm64_server_gets_full_disk_size_and_qd64() {
+    fn high_ram_arm64_server_gets_full_disk_size_and_qd32() {
         let fp = mock_fp("aarch64", 8, 16, 40);
         let plan = build_preflight_plan(&fp);
         assert_eq!(plan.cpu_engine, "native_full");
         assert_eq!(plan.disk_test_size_mb, 2048);
-        assert_eq!(plan.disk_iodepth, 64);
+        assert_eq!(plan.disk_iodepth, 32);
         assert!(!plan.degraded);
     }
 

@@ -1,3 +1,4 @@
+use yabs_core::metric::{Metric, UnavailReason};
 pub fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = KIB * 1024.0;
@@ -277,5 +278,29 @@ mod tests {
             "2026-12-06 14:10 UTC"
         );
         assert_eq!(format_utc_banner_time(""), "");
+    }
+}
+
+pub(crate) fn format_metric<T>(
+    metric: Metric<T>,
+    audit: bool,
+    value: impl FnOnce(T) -> String,
+) -> String {
+    match metric {
+        Metric::Measured(v) => value(v),
+        _ if !audit => "N/A".into(),
+        Metric::PermissionDenied => "N/A (permission denied)".into(),
+        Metric::Unavailable(reason) => format!(
+            "N/A ({})",
+            match reason {
+                UnavailReason::KernelUnexposed => "not exposed",
+                UnavailReason::UnsupportedPlatform => "unsupported platform",
+                UnavailReason::ReadFailed => "read failed",
+                UnavailReason::InvalidData => "invalid data",
+                UnavailReason::CounterReset => "counter reset",
+                UnavailReason::InsufficientSamples => "too few samples",
+                UnavailReason::NotApplicable => "not applicable",
+            }
+        ),
     }
 }

@@ -128,21 +128,18 @@ pub(crate) fn render_disk_compact_cards(out: &mut String, width: usize, st: Styl
             st.cyan(&format_bw_mbps(b.write_bw_mbps)),
             st.dim(&format!("({})", format_iops(b.write_iops)))
         );
-        let p99_raw = format_lat_ms(b.latency_p99_ms);
-        let p99 = if b.latency_p99_ms > 500.0 {
-            st.bold_red(&p99_raw)
-        } else if b.latency_p99_ms > 150.0 {
-            st.yellow(&p99_raw)
-        } else {
-            st.green(&p99_raw)
-        };
+        let p99 = format_lat_ms(b.latency_p99_ms);
         let lat_line = format!(
             "Lat P50 {} {} P99 {}",
             format_lat_ms(b.latency_p50_ms),
             st.dim("·"),
             p99
         );
-        let _ = writeln!(out, "  {}", st.bold(&b.block_size));
+        let block = b.effective_iodepth.map_or_else(
+            || b.block_size.clone(),
+            |qd| format!("{} · QD{qd}", b.block_size),
+        );
+        let _ = writeln!(out, "  {}", st.bold(&block));
         for body in [r_line, w_line, lat_line] {
             for wrapped in wrap_ansi_text(&body, avail, avail) {
                 let _ = writeln!(out, "    {wrapped}");

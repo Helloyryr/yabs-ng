@@ -220,7 +220,14 @@ pub fn collect_cpu_info_from_root(
         logical_fallback
     };
 
-    let available_cpus = cpuset_override
+    let allowed_cpus = fs::read_to_string(root.join("proc/self/status"))
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("Cpus_allowed_list:").map(parse_id_list))
+        })
+        .filter(|cpus| !cpus.is_empty());
+    let mut available_cpus = cpuset_override
         .map(parse_id_list)
         .filter(|v| !v.is_empty())
         .or_else(|| {
@@ -229,7 +236,23 @@ pub fn collect_cpu_info_from_root(
                 .map(|s| parse_id_list(&s))
                 .filter(|v| !v.is_empty())
         })
+        .or_else(|| allowed_cpus.clone())
         .unwrap_or_else(|| (0..logical_cores).collect());
+    if let Some(allowed) = allowed_cpus {
+        available_cpus.retain(|cpu| allowed.binary_search(cpu).is_ok());
+        if available_cpus.is_empty() {
+            available_cpus = allowed;
+        }
+    }
+    let physical_cores = available_cpus
+        .iter()
+        .map(|&cpu| {
+            crate::affinity::cpu_siblings_from_root(root, cpu)
+                .first()
+                .copied()
+        })
+        .collect::<Option<BTreeSet<_>>>()
+        .map(|cores| cores.len());
 
     let first_cpu = available_cpus.first().copied().unwrap_or(0);
     let cpufreq_base = root.join(format!("sys/devices/system/cpu/cpu{first_cpu}/cpufreq"));
@@ -257,6 +280,7 @@ pub fn collect_cpu_info_from_root(
         model_name: parsed.model_name,
         logical_cores,
         available_cpus,
+        physical_cores,
         max_freq_mhz,
         scaling_governor,
         aes_supported: parsed.aes,

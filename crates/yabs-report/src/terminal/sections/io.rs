@@ -1,9 +1,15 @@
-use std::fmt::Write;
-use crate::format::{format_bw_mbps, format_iops, format_lat_ms, format_net_mbps, format_retransmits};
-use crate::terminal::primitives::{color_net_status, wrap_ansi_text, write_kv_plain, write_kv_segments, write_section_header};
-use crate::terminal::table::{Align, render_table, render_disk_compact_cards, render_net_compact_cards};
-use yabs_core::bench_model::{FullRunReport};
+use crate::format::{
+    format_bw_mbps, format_iops, format_lat_ms, format_metric, format_net_mbps, format_retransmits,
+};
+use crate::terminal::primitives::{
+    color_net_status, wrap_ansi_text, write_kv_plain, write_kv_segments, write_section_header,
+};
+use crate::terminal::table::{
+    render_disk_compact_cards, render_net_compact_cards, render_table, Align,
+};
 use crate::terminal::RenderCtx;
+use std::fmt::Write;
+use yabs_core::bench_model::FullRunReport;
 
 pub(crate) fn render_disk(out: &mut String, report: &FullRunReport, ctx: &RenderCtx) {
     let width = ctx.width;
@@ -31,35 +37,9 @@ pub(crate) fn render_disk(out: &mut String, report: &FullRunReport, ctx: &Render
         } else {
             st.yellow("Direct-IO OFF (Page Cache)")
         };
-        let max_disk_p99 = report
-            .disk
-            .blocks
-            .iter()
-            .map(|b| b.latency_p99_ms)
-            .fold(0.0f64, f64::max);
-        let disk_4k_p99 = report
-            .disk
-            .blocks
-            .iter()
-            .find(|b| b.block_size == "4K")
-            .map(|b| b.latency_p99_ms)
-            .unwrap_or(0.0);
-        let psi_io_styled = match report.disk.psi_io_some_pct {
-            Some(v) => {
-                let raw = format!("{v:.1}%");
-                if max_disk_p99 > 500.0 || (v > 20.0 && max_disk_p99 > 100.0) {
-                    st.bold_red(&raw)
-                } else if max_disk_p99 > 150.0
-                    || disk_4k_p99 > 25.0
-                    || (v > 15.0 && max_disk_p99 > 80.0)
-                {
-                    st.yellow(&raw)
-                } else {
-                    st.green(&raw)
-                }
-            }
-            None => st.dim("N/A"),
-        };
+        let psi_io_styled = format_metric(report.disk.psi_io_some_pct, ctx.full_audit, |v| {
+            format!("{v:.1}%")
+        });
         write_section_header(
             out,
             width,
@@ -77,10 +57,29 @@ pub(crate) fn render_disk(out: &mut String, report: &FullRunReport, ctx: &Render
                 report.disk.queue_depth.clone(),
                 format!("{} MiB", report.disk.test_file_size_mb),
                 direct_label,
-                format!("PSI I/O {psi_io_styled}"),
+                format!("System I/O PSI {psi_io_styled}"),
             ],
             sep,
         );
+        let latency = report
+            .disk
+            .latency_4k
+            .iter()
+            .map(|probe| format!("QD{} P99 {}", probe.iodepth, format_lat_ms(probe.p99_ms)))
+            .collect::<Vec<_>>();
+        if !latency.is_empty() {
+            write_kv_segments(out, width, compact, st, "4K response  ", &latency, sep);
+        } else if report.disk.direct_io_effective {
+            write_kv_plain(
+                out,
+                width,
+                compact,
+                st,
+                "4K response  ",
+                "N/A (too few samples)",
+                |text| st.dim(text),
+            );
+        }
         if report.disk.blocks.is_empty() {
             let _ = writeln!(out, "  {}", st.dim("No disk results recorded."));
         } else if compact {
@@ -102,22 +101,19 @@ pub(crate) fn render_disk(out: &mut String, report: &FullRunReport, ctx: &Render
                         st.dim(&format!("({})", format_iops(b.write_iops)))
                     );
                     let p50 = format_lat_ms(b.latency_p50_ms);
-                    let p99_raw = format_lat_ms(b.latency_p99_ms);
-                    let p99 = if b.latency_p99_ms > 500.0 {
-                        st.bold_red(&p99_raw)
-                    } else if b.latency_p99_ms > 150.0 {
-                        st.yellow(&p99_raw)
-                    } else {
-                        st.green(&p99_raw)
-                    };
-                    vec![st.bold(&b.block_size), r_bw, w_bw, p50, p99]
+                    let p99 = format_lat_ms(b.latency_p99_ms);
+                    let block = b.effective_iodepth.map_or_else(
+                        || b.block_size.clone(),
+                        |qd| format!("{}/{}", b.block_size, qd),
+                    );
+                    vec![st.bold(&block), r_bw, w_bw, p50, p99]
                 })
                 .collect();
             render_table(
                 out,
                 st,
                 &[
-                    ("Block", Align::Left, 5),
+                    ("Block/QD", Align::Left, 8),
                     ("Read BW (IOPS)", Align::Left, 18),
                     ("Write BW (IOPS)", Align::Left, 18),
                     ("P50 Lat", Align::Right, 8),

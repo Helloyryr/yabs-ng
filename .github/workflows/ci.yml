@@ -224,27 +224,49 @@ jobs:
     needs: test-and-repro
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download built x86_64 static binary
         uses: actions/download-artifact@v4
         with:
           name: yabs-ng-ci-dist
           path: dist
 
-      - name: 1) Real Disk + Mem execution in container
+      - name: 1) Validate full local measurements in Ubuntu and Alpine
         shell: bash
         run: |
           set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y python3-jsonschema
           chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
           mkdir -p /tmp/yabs-rob-1 && chmod 777 /tmp/yabs-rob-1
-          docker run --rm             -v "${PWD}/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro"             -v "/tmp/yabs-rob-1:/work"             ubuntu:24.04 sh -eu -c '
-              yabs-ng run --offline --disk-dir /work --disk-mb 64 --cpu-secs 3 --color never --json-out /work/report.json
-            '
-          python3 - <<'PY'
+          for image in ubuntu:24.04 alpine:latest; do
+            output="${image%%:*}.json"
+            docker run --rm \
+              -v "${PWD}/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
+              -v "/tmp/yabs-rob-1:/work" "$image" \
+              yabs-ng run --offline --disk-dir /work --disk-mb 64 --cpu-secs 6 --color never --json-out "/work/$output"
+          done
+          /usr/bin/python3 - <<'PY'
           import json
-          r = json.load(open("/tmp/yabs-rob-1/report.json"))
-          assert r.get("memory") and r["memory"]["seq_copy_gbps"] > 0, "memory benchmark missing"
-          assert r.get("disk") and len(r["disk"]["blocks"]) >= 4, "disk blocks missing"
-          print("Real Disk+Mem OK:", r["disk"]["engine"], "blocks=", len(r["disk"]["blocks"]))
+          from pathlib import Path
+          from jsonschema import Draft7Validator
+
+          def reject_constant(token):
+              raise ValueError(f"Invalid JSON number: {token}")
+
+          schema = json.loads(Path("schema/yabs-report-1.schema.json").read_text())
+          Draft7Validator.check_schema(schema)
+          validator = Draft7Validator(schema)
+          for path in sorted(Path("/tmp/yabs-rob-1").glob("*.json")):
+              report = json.loads(path.read_text(), parse_constant=reject_constant)
+              validator.validate(report)
+              assert report["cpu"]["single_core_score"] > 0
+              assert report["memory"]["seq_copy_gbps"] > 0
+              assert set(row["block_size"] for row in report["disk"]["blocks"]) == {"4K", "64K", "512K", "1M"}
+              assert report["disk"]["direct_io_effective"]
+              assert {probe["iodepth"] for probe in report["disk"]["latency_4k"]} == {1, 4}
+              print(path.name, report["disk"]["engine"], "schema and CPU/Mem/Disk OK")
           PY
 
       - name: 2) Low-resource constrained container (--cpus=0.5 --memory=512m, no OOM)
@@ -263,7 +285,7 @@ jobs:
           print("Low-resource container OK: quota=0.5, degraded=True")
           PY
 
-      - name: 3) Simulated old kernel (seccomp ENOSYS on io_uring_setup) fallback test
+      - name: 3) Verify native disk fallback with io_uring restricted
         shell: bash
         run: |
           set -euo pipefail
@@ -288,7 +310,7 @@ jobs:
           r = json.load(open("/tmp/yabs-rob-3/report.json"))
           assert len(r["disk"]["blocks"]) >= 4, "disk fallback failed under ENOSYS io_uring_setup"
           assert "io_uring" not in r["disk"]["engine"].lower(), f"should have fallen back from io_uring: {r['disk']['engine']}"
-          print("Old-kernel ENOSYS fallback OK:", r["disk"]["engine"])
+          print("Restricted io_uring fallback OK:", r["disk"]["engine"])
           PY
 
       - name: 4) tmpfs disk directory guard & SIGINT zero-litter cleanup test
@@ -296,25 +318,35 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/yabs-rob-4 && chmod 777 /tmp/yabs-rob-4
-          docker run --rm --tmpfs /mnt/ramdisk:rw,size=128m             -v "${PWD}/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro"             ubuntu:24.04 sh -eu -c '
-              yabs-ng run --offline --force-native-disk --disk-dir /mnt/ramdisk --disk-mb 32 --skip-mem --cpu-secs 2 --color never >/dev/null
-            '
+          docker run --rm --tmpfs /mnt/ramdisk:rw,size=128m \
+            -v "${PWD}/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
+            ubuntu:24.04 yabs-ng run --offline --force-native-disk --disk-dir /mnt/ramdisk \
+            --disk-mb 32 --skip-mem --cpu-secs 2 --json-out - > /tmp/yabs-rob-tmpfs.json
+          python3 - <<'PY'
+          import json
+          r = json.load(open("/tmp/yabs-rob-tmpfs.json"))
+          assert r["disk"]["skipped_reason"] and not r["disk"]["blocks"]
+          assert any("tmpfs" in note for note in r["preflight"]["notes"])
+          PY
 
-          # 真实 SIGINT 中断测试：确认退出码 130 且工作目录零残留
-          /bin/bash -c '
-            set +e
-            ./dist/yabs-ng-x86_64-unknown-linux-musl run --offline --force-native-disk --disk-dir /tmp/yabs-rob-4 --disk-mb 64 --skip-mem --cpu-secs 5 --color never >/dev/null 2>&1 &
-            PID=$!
-            sleep 1
-            kill -INT "$PID"
-            wait "$PID"
-            RC=$?
-            echo "SIGINT exit code: $RC"
-            test "$RC" -eq 130
-            LEFT=$(ls -A /tmp/yabs-rob-4 | wc -l)
-            echo "Leftover files: $LEFT"
-            test "$LEFT" -eq 0
-          '
+          ./dist/yabs-ng-x86_64-unknown-linux-musl run --offline --force-native-disk \
+            --disk-dir /tmp/yabs-rob-4 --disk-mb 64 --skip-mem --cpu-secs 2 --color never >/dev/null 2>&1 &
+          pid=$!
+          trap 'kill -TERM "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
+          for attempt in {1..200}; do
+            if compgen -G '/tmp/yabs-rob-4/.yabs-ng-disk-*/native.bin' > /dev/null; then
+              break
+            fi
+            kill -0 "$pid"
+            sleep 0.1
+          done
+          compgen -G '/tmp/yabs-rob-4/.yabs-ng-disk-*/native.bin' > /dev/null
+          kill -INT "$pid"
+          rc=0
+          wait "$pid" || rc=$?
+          trap - EXIT
+          test "$rc" -eq 130
+          test -z "$(ls -A /tmp/yabs-rob-4)"
 
   arm64-native:
     needs: test-and-repro
