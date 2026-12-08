@@ -1,52 +1,22 @@
 ╭──────────────────────────────────────────────────────────────────────────────────────╮
-│  YABS-NG v0.7.3 [Quick] · Linux Performance Instrument         2026-12-07 02:00 UTC  │
+│  YABS-NG v0.9.0 [Quick] · Linux Performance Instrument         2026-12-07 02:00 UTC  │
 │  Mode: Net-RTT (No-Upload)       │ Privacy: Redacted   │ Seed: 0x59414253            │
 ╰──────────────────────────────────────────────────────────────────────────────────────╯
 
-▸ SYSTEM
-  OS / Kernel   : Debian GNU/Linux 13 (trixie) │ 6.12.38+deb13-amd64 (x86_64)
-  Host / Virt   : 100.75.200.0/24 (NAT) + 2602:fe54:102::/48 │ KVM
-  Resources     : RAM 264.8 MiB avail / 425.8 MiB │ Disk 9.80 GiB │ Best effort
-  Preflight     : [!] Low RAM (264 MiB < 1.5 GiB) -> lite mode (1T, 256 MiB disk)
+▸ PERFORMANCE SUMMARY
+  System : Debian GNU/Linux 13 (trixie) │ x86_64 │ KVM
+  CPU : Intel Xeon Processor (Skylake, IBRS) │ Single 1335 │ Multi 1307 (1T)
+        Native Index · AVX2
+  CPU wait : 0.0% host steal
+  Memory : Copy 13.12 GB/s │ Cache coverage unverified │ DRAM working set 84.50 ns
+  Disk : 1 MiB read 2.07 GB/s │ write 2.07 GB/s │ 4 KiB QD1 P99 0.71 ms
+  Network : EU-West │ TCP 135 ms
+  Network : US-East │ TCP 51 ms
+  Network : AP-East │ TCP 170 ms
 
-▸ CPU BENCHMARK & STABILITY TELEMETRY (10.0s Seeded Deterministic Suite)
-  Processor     : Intel Xeon Processor (Skylake, IBRS) (1 logical available)
-                  AES ✔ · AVX2 ✔ · AVX-512 ✔
-  Score         : Single-Core 1334.7 │ Multi-Core 1306.8 (1T) [Native Index · AVX2]
-                  0.98x scaling
-  Sustained     : P50 1304.3 │ P95 floor 1297.7
-  %Steal (1Hz)  : ▁▁▁▁▁▁▁▁ │ Avg 0.0% │ P95 0.0% │ Peak 0.0% │ 8 samples
-  Throttling    : cgroup 0.0% │ System CPU PSI 0.2% │ System Mem PSI 0.0%
-                  Freq drop 0.0%
-
-▸ MEMORY BANDWIDTH & CACHE LATENCY (native-stream-chase (64B Sattolo))
-  Throughput    : Read 21.76 GB/s │ Write 19.59 GB/s │ Copy 13.12 GB/s (1T, 16M·L3-fit)
-  Latency       : L1 1.65 ns │ L2 5.41 ns │ L3 24.06 ns │ DRAM 84.5 ns
-
-▸ DISK I/O (fio (YABS-compat, incompressible))
-  Profile       : QD=8x2 (16, io_uring) │ 256 MiB │ Direct-IO ON │ System I/O PSI 50.4%
-  4K response   : QD1 P99 0.71 ms
-  Block/QD │ Read BW (IOPS)          │ Write BW (IOPS)         │    P50 Lat │    P99 Lat
-  ─────────┼─────────────────────────┼─────────────────────────┼────────────┼───────────
-  4K       │ 212.07 MB/s (51.8k)     │ 212.26 MB/s (51.8k)     │    0.14 ms │    0.37 ms
-  64K      │ 1.54 GB/s (22.9k)       │ 1.54 GB/s (22.9k)       │    0.32 ms │    0.97 ms
-  512K     │ 2.10 GB/s (3.9k)        │ 2.08 GB/s (3.9k)        │    1.74 ms │    6.65 ms
-  1M       │ 2.07 GB/s (1.9k)        │ 2.07 GB/s (1.9k)        │    3.57 ms │   10.16 ms
-
-▸ NETWORK FAILOVER PROBE (Concurrent Dual-Stack TCP Health)
-  Note          : iperf3 not installed locally; showing TCP RTT probes only (install
-                  iperf3 or pass --fetch-tools for throughput)
-  Region  │ Provider      │ Endpoint                           │   TCP RTT │ Status     
-  ────────┼───────────────┼────────────────────────────────────┼───────────┼────────────
-  EU-West │ Clouvider     │ lon.speedtest.clouvider.net        │  134.7 ms │ rtt/v6     
-  US-East │ Leaseweb      │ speedtest.nyc1.us.leaseweb.net     │   50.7 ms │ rtt/v6     
-  AP-East │ Leaseweb      │ speedtest.sin1.sg.leaseweb.net     │  169.7 ms │ rtt/v6     
-
-▸ FINAL VERDICT
-  ╭────────────────────────────────────────────────────────────────────────────────────╮
-  │ SCORECARD : CPU [B · PASS] │ MEM [B · PASS] │ DISK [S · PASS] │ NET [RTT · PASS]   │
-  │ PROFILE   : Mid-Range (Balanced) · [PASS] No instability observed                  │
-  │ Advice    : Web apps (WordPress/Node/Go), small-to-medium databases, Docker        │
-  │             microservices, staging                                                 │
-  ╰────────────────────────────────────────────────────────────────────────────────────╯
-  Elapsed 22.4s (CPU 10.7s · Mem 1.2s · Disk 10.3s · Net 181ms) · pass --full for audit
+▸ RESULT
+  Scorecard : CPU [B · PASS] │ MEM [B · PASS] │ DISK [S · PASS] │ NET [RTT · PASS]
+  Summary : Mid-Range (Balanced) · [PASS] No instability observed
+  Best suited : Web apps (WordPress/Node/Go), small-to-medium databases, Docker
+                microservices, staging
+  Elapsed : 22.4s

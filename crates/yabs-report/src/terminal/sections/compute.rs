@@ -1,4 +1,4 @@
-use crate::format::{format_duration_ms, format_metric};
+use crate::format::{format_bytes, format_duration_ms, format_metric, memory_bandwidth_scope, memory_latency, memory_region, thp_backing};
 use crate::terminal::primitives::{
     color_metric, compact_spaces, render_colored_sparkline, write_kv_plain, write_kv_segments,
     write_section_header,
@@ -163,6 +163,16 @@ pub(crate) fn render_cpu(out: &mut String, report: &FullRunReport, ctx: &RenderC
             sep,
         );
     }
+    if let Some(method) = &cpu.method {
+        write_kv_segments(
+            out, width, compact, st, "CPU Windows",
+            &[
+                format!("Single warm-up {} / measured {}", format_duration_ms(method.single_warmup_ms), format_duration_ms(method.single_window_ms)),
+                format!("Multi warm-up {} / measured {}", format_duration_ms(method.multi_warmup_ms), format_duration_ms(method.multi_window_ms)),
+                format!("Multi throughput CV {}", format_metric(method.multi_throughput_cv_pct, true, |pct| format!("{pct:.1}%"))),
+            ], sep,
+        );
+    }
     if let Some(url) = &cpu.result_url {
         write_kv_plain(out, width, compact, st, "Result URL   ", url, |s| {
             st.cyan(s)
@@ -247,73 +257,57 @@ pub(crate) fn render_memory(out: &mut String, report: &FullRunReport, ctx: &Rend
     let compact = ctx.compact;
     let st = ctx.st;
     let sep = ctx.sep.as_str();
+    let Some(mem) = &report.memory else { return };
 
-    // 3. MEMORY BANDWIDTH & CACHE LATENCY
-    if let Some(mem) = &report.memory {
-        write_section_header(
-            out,
-            width,
-            compact,
-            st,
-            &format!("▸ MEMORY BANDWIDTH & CACHE LATENCY ({})", mem.engine),
-        );
-        if let Some(reason) = &mem.skipped_reason {
-            write_kv_plain(out, width, compact, st, "Skipped      ", reason, |s| {
-                st.dim(s)
-            });
-        } else {
-            write_kv_segments(
-                out,
-                width,
-                compact,
-                st,
-                "Throughput   ",
-                &[
-                    format!("Read {}", st.cyan(&format!("{:.2} GB/s", mem.seq_read_gbps))),
-                    format!(
-                        "Write {}",
-                        st.cyan(&format!("{:.2} GB/s", mem.seq_write_gbps))
-                    ),
-                    format!(
-                        "Copy {} {}",
-                        st.bold_cyan(&format!("{:.2} GB/s", mem.seq_copy_gbps)),
-                        if mem.l3_bypassed == Some(false) {
-                            format!(
-                                "{}{}{}",
-                                st.dim(&format!("({}T, {}M·", mem.threads_used, mem.buffer_mb)),
-                                st.yellow("L3-fit"),
-                                st.dim(")")
-                            )
-                        } else {
-                            st.dim(&format!("({}T, {} MiB)", mem.threads_used, mem.buffer_mb))
-                        }
-                    ),
-                ],
-                sep,
-            );
-            let dram_str = format!("{:.1} ns", mem.dram_lat_ns);
-            let dram_styled = if mem.dram_lat_ns > 130.0 {
-                st.bold_red(&dram_str)
-            } else if mem.dram_lat_ns > 85.0 {
-                st.yellow(&dram_str)
-            } else {
-                st.green(&dram_str)
-            };
-            write_kv_segments(
-                out,
-                width,
-                compact,
-                st,
-                "Latency      ",
-                &[
-                    format!("L1 {}", st.cyan(&format!("{:.2} ns", mem.l1_lat_ns))),
-                    format!("L2 {}", st.cyan(&format!("{:.2} ns", mem.l2_lat_ns))),
-                    format!("L3 {}", st.cyan(&format!("{:.2} ns", mem.l3_lat_ns))),
-                    format!("DRAM {dram_styled}"),
-                ],
-                sep,
-            );
-        }
-        let _ = writeln!(out);
+    write_section_header(out, width, compact, st, "▸ MEMORY BANDWIDTH & WORKING-SET LATENCY");
+    if let Some(reason) = &mem.skipped_reason {
+        write_kv_plain(out, width, compact, st, "Bandwidth", reason, |s| st.dim(s));
+    } else {
+        write_kv_segments(out, width, compact, st, "Throughput", &[
+            format!("Read {:.2} GB/s", mem.seq_read_gbps),
+            format!("Write {:.2} GB/s", mem.seq_write_gbps),
+            format!("Copy {:.2} GB/s", mem.seq_copy_gbps),
+            format!("{} threads", mem.threads_used),
+        ], sep);
+        write_kv_plain(out, width, compact, st, "Bandwidth", memory_bandwidth_scope(mem.l3_bypassed), |s| st.dim(s));
     }
+
+    if let Some(method) = &mem.method {
+        write_kv_segments(out, width, compact, st, "Memory plan", &[
+            format!("Budget {}", format_bytes(method.allocation_budget_bytes)),
+            format!("Array {}", format_bytes(method.bytes_per_bandwidth_array)),
+            format!("Array target {}", method.bandwidth_target_array_bytes.map_or_else(|| "N/A".into(), format_bytes)),
+            format!("DRAM target {}", format_bytes(method.dram_target_bytes)),
+        ], sep);
+        let cache = &method.cache;
+        let cpu = method.latency_cpu.map_or_else(|| "unbound".to_string(), |cpu| format!("CPU {cpu}"));
+        write_kv_segments(out, width, compact, st, "Cache scope", &[
+            cpu,
+            format!("Local LLC {}", cache.llc_bytes.map_or_else(|| "N/A".into(), format_bytes)),
+            format!("Bandwidth LLC {}", method.bandwidth_llc_bytes.map_or_else(|| "N/A".into(), format_bytes)),
+        ], sep);
+        for point in &method.latency {
+            let advice = format_metric(point.thp_advice, true, |accepted| {
+                if accepted { "accepted" } else { "rejected" }.into()
+            });
+            let mut segments = vec![
+                format!("{} {} ({:.2} ns)", memory_region(point.region), format_bytes(point.working_set_bytes), point.latency_ns),
+                format!("THP advice {advice}"),
+                format!("PMD THP {}", thp_backing(point)),
+                format!("Range {:.2}–{:.2} ns", point.min_latency_ns, point.max_latency_ns),
+            ];
+            if let Some(ratio) = point.transition_ratio {
+                segments.push(format!("Latency step {ratio:.2}x"));
+            }
+            write_kv_segments(out, width, compact, st, "Pointer chase", &segments, sep);
+        }
+    } else {
+        write_kv_segments(out, width, compact, st, "Latency", &[
+            format!("L1 {}", memory_latency(mem.l1_lat_ns)),
+            format!("L2 {}", memory_latency(mem.l2_lat_ns)),
+            format!("L3 {}", memory_latency(mem.l3_lat_ns)),
+            format!("DRAM {}", memory_latency(mem.dram_lat_ns)),
+        ], sep);
+    }
+    let _ = writeln!(out);
 }

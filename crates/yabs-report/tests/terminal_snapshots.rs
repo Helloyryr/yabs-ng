@@ -13,7 +13,7 @@ use yabs_core::rating::{
     Grade, HealthStatus, Scorecard, StabilityTelemetry, SubScore, Tier, Verdict,
 };
 use yabs_report::style::visible_width;
-use yabs_report::terminal::{render_terminal_with_options, RenderOptions};
+use yabs_report::terminal::{render_terminal_with_options, RenderOptions, TerminalView};
 
 fn snapshot_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -64,10 +64,10 @@ fn assert_snapshot(name: &str, actual: &str) {
 fn quick_pass_fixture() -> FullRunReport {
     FullRunReport {
         schema_version: yabs_core::bench_model::REPORT_SCHEMA_VERSION.into(),
-        tool_version: "0.7.3".into(),
+        tool_version: "0.9.0".into(),
         suite_revision: yabs_core::bench_model::SUITE_REVISION,
         envelope: MeasurementEnvelope {
-            tool_version: "0.7.3".to_string(),
+            tool_version: "0.9.0".to_string(),
             run_profile: "Quick".to_string(),
             binary_sha256: "088570f3111122223333444455556666777788889999aaaabbbbccccdddd572b"
                 .to_string(),
@@ -100,6 +100,7 @@ fn quick_pass_fixture() -> FullRunReport {
             distro: "Debian GNU/Linux 13 (trixie)".to_string(),
             kernel_release: "6.12.38+deb13-amd64".to_string(),
             arch: "x86_64".to_string(),
+            clocksource: Metric::Measured("tsc".into()),
             uptime_secs: 86_400,
             cpu: CpuInfo {
                 model_name: "Intel Xeon Processor (Skylake, IBRS)".to_string(),
@@ -118,6 +119,7 @@ fn quick_pass_fixture() -> FullRunReport {
                 numa_nodes: vec![0],
                 mitigations_summary: "10 mitigated, 0 vuln (6 n/a)".to_string(),
                 mitigations_hash: "sha256:11223344".to_string(),
+                mitigations: Vec::new(),
             },
             memory: MemoryInfo {
                 total_bytes: 446_484_480,
@@ -125,7 +127,7 @@ fn quick_pass_fixture() -> FullRunReport {
                 swap_total_bytes: 0,
                 cgroup_limit_bytes: None,
                 cgroup_current_bytes: None,
-                effective_available_bytes: 277_667_840,
+                effective_available_bytes: Some(277_667_840),
             },
             storage: StorageInfo {
                 total_local_disk_bytes: 10_522_669_875,
@@ -139,6 +141,7 @@ fn quick_pass_fixture() -> FullRunReport {
                 virtio_balloon_present: true,
                 ksm_enabled: false,
                 oversell_signals: vec!["virtio_balloon active".to_string()],
+                layers: None,
             },
             cgroup_cpu_quota: None,
             cgroup_v2_path: Some("/sys/fs/cgroup".to_string()),
@@ -167,6 +170,7 @@ fn quick_pass_fixture() -> FullRunReport {
             duration_secs: 10,
             telemetry_samples: 8,
             result_url: None,
+            method: None,
         },
         memory: Some(MemoryBenchResult {
             engine: "native-stream-chase (64B Sattolo)".to_string(),
@@ -175,12 +179,13 @@ fn quick_pass_fixture() -> FullRunReport {
             seq_read_gbps: 21.76,
             seq_write_gbps: 19.59,
             seq_copy_gbps: 13.12,
-            l1_lat_ns: 1.65,
-            l2_lat_ns: 5.41,
-            l3_lat_ns: 24.06,
-            dram_lat_ns: 84.5,
+            l1_lat_ns: Some(1.65),
+            l2_lat_ns: Some(5.41),
+            l3_lat_ns: Some(24.06),
+            dram_lat_ns: Some(84.5),
             l3_bypassed: Some(false),
             skipped_reason: None,
+            method: None,
         }),
         stability: StabilityTelemetry {
             avg_steal_pct: Metric::Measured(0.0),
@@ -411,12 +416,25 @@ fn full_warn_fixture() -> FullRunReport {
         numa_nodes: vec![0],
         mitigations_summary: "6 mitigated, 1 vuln [mmio_stale_data]".to_string(),
         mitigations_hash: "sha256:aabbccdd".to_string(),
+        mitigations: Vec::new(),
     };
     r.system.memory.total_bytes = 8_332_236_226;
-    r.system.memory.effective_available_bytes = 4_670_777_098;
+    r.system.memory.effective_available_bytes = Some(4_670_777_098);
     r.system.storage.total_local_disk_bytes = 168_996_225_024;
     r.system.virt.hypervisor = "Container".to_string();
     r.system.virt.is_container = true;
+    r.system.virt.layers = Some(yabs_core::model::VirtualizationLayers {
+        containers: Metric::Measured(vec![yabs_core::model::ContainerKind::Docker]),
+        hypervisor: Metric::Measured(yabs_core::model::HypervisorKind::Kvm),
+        cloud: None,
+        resource_controls: yabs_core::model::ResourceControls {
+            balloon_driver_present: Metric::Measured(true),
+            balloon_reclaimed_bytes: Metric::default(),
+            ksm_enabled: Metric::Measured(false),
+            ksm_sharing_pages: Metric::Measured(0),
+            cgroup_throttled_period_pct: Metric::Measured(12.5),
+        },
+    });
     r.preflight.degraded = false;
     r.preflight.notes.clear();
 
@@ -436,12 +454,36 @@ fn full_warn_fixture() -> FullRunReport {
         seq_read_gbps: 42.50,
         seq_write_gbps: 31.20,
         seq_copy_gbps: 36.80,
-        l1_lat_ns: 1.50,
-        l2_lat_ns: 5.10,
-        l3_lat_ns: 28.40,
-        dram_lat_ns: 142.5,
+        l1_lat_ns: Some(1.50),
+        l2_lat_ns: Some(5.10),
+        l3_lat_ns: Some(28.40),
+        dram_lat_ns: Some(142.5),
         l3_bypassed: Some(true),
         skipped_reason: None,
+        method: Some(yabs_core::bench_model::MemoryMethod {
+            available_memory_bytes: Some(4096 << 20),
+            allocation_budget_bytes: 1024 << 20,
+            dram_target_bytes: 128 << 20,
+            bytes_per_bandwidth_array: 64 << 20,
+            bandwidth_llc_bytes: Some(32 << 20),
+            bandwidth_target_array_bytes: Some(64 << 20),
+            latency_cpu: Some(0),
+            cache: yabs_core::bench_model::CacheGeometry {
+                llc_bytes: Some(32 << 20),
+                ..Default::default()
+            },
+            latency: vec![yabs_core::bench_model::MemoryLatencySample {
+                working_set_bytes: 128 << 20,
+                region: Some(yabs_core::bench_model::MemoryRegion::Dram),
+                latency_ns: 142.5,
+                min_latency_ns: 139.8,
+                max_latency_ns: 146.4,
+                transition_ratio: None,
+                thp_advice: Metric::Measured(true),
+                thp_pmd_bytes_before: Metric::Measured(32 << 20),
+                thp_pmd_bytes: Metric::Measured(96 << 20),
+            }],
+        }),
     });
 
     r.stability = StabilityTelemetry {
@@ -670,7 +712,7 @@ fn snapshot_quick_88_pass() {
         &[],
         RenderOptions {
             width: 88,
-            color: false,
+            ..RenderOptions::plain_default()
         },
     );
     assert_max_width(&out, 88);
@@ -689,7 +731,7 @@ fn snapshot_full_88_warn() {
         &artifacts,
         RenderOptions {
             width: 88,
-            color: false,
+            ..RenderOptions::plain_default()
         },
     );
     assert_max_width(&out, 88);
@@ -704,7 +746,7 @@ fn snapshot_compact_50_warn() {
         &[],
         RenderOptions {
             width: 50,
-            color: false,
+            ..RenderOptions::plain_default()
         },
     );
     assert!(!out.contains('╭'), "50-col compact layout must not draw closed boxes");
@@ -720,9 +762,35 @@ fn snapshot_cpu_only_88_pass() {
         &[],
         RenderOptions {
             width: 88,
-            color: false,
+            ..RenderOptions::plain_default()
         },
     );
     assert_max_width(&out, 88);
     assert_snapshot("cpu_only_88_pass.txt", &out);
+}
+
+#[test]
+fn explicit_views_and_ascii_keep_the_same_measurement() {
+    let report = full_warn_fixture();
+    let artifacts = [("Audit Markdown", "report.md".to_string())];
+    let simple = render_terminal_with_options(&report, &artifacts, RenderOptions {
+        width: 50, color: true, ascii: true, view: TerminalView::Simple,
+    });
+    assert!(simple.is_ascii());
+    assert!(!simple.contains('\x1b'));
+    assert!(simple.contains("PERFORMANCE SUMMARY") && simple.contains("report.md"));
+    assert!(!simple.contains("MEASUREMENT ENVELOPE"));
+    assert!(simple.contains("1850") && simple.contains("4921"));
+    assert_max_width(&simple, 50);
+    assert_snapshot("simple_ascii_50_warn.txt", &simple);
+
+    let quick = quick_pass_fixture();
+    let audit = render_terminal_with_options(&quick, &[], RenderOptions {
+        view: TerminalView::Audit, ..RenderOptions::plain_default()
+    });
+    assert!(audit.contains("MEASUREMENT ENVELOPE"));
+    assert!(audit.contains("1334.7"));
+    let md = yabs_report::markdown::render_markdown(&report);
+    assert!(md.contains("| CPU |"));
+    assert!(md.contains("PMD THP") && md.contains("Measurement details"));
 }

@@ -4,8 +4,8 @@ use crate::model::{PreflightPlan, SystemFingerprint};
 use crate::rating::{StabilityTelemetry, Verdict};
 use serde::{Deserialize, Serialize};
 
-pub const REPORT_SCHEMA_VERSION: &str = "1.0.0";
-pub const SUITE_REVISION: u32 = 3;
+pub const REPORT_SCHEMA_VERSION: &str = "1.1.0";
+pub const SUITE_REVISION: u32 = 4;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StageTimings {
@@ -56,6 +56,17 @@ pub struct CpuBenchResult {
     pub telemetry_samples: usize,
     #[serde(default)]
     pub result_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<CpuMethod>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CpuMethod {
+    pub single_warmup_ms: u64,
+    pub multi_warmup_ms: u64,
+    pub single_window_ms: u64,
+    pub multi_window_ms: u64,
+    pub multi_throughput_cv_pct: Metric<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -67,13 +78,68 @@ pub struct MemoryBenchResult {
     pub seq_write_gbps: f64,
     /// STREAM Copy convention: 2 * bytes_per_array / elapsed (total memory bus traffic)
     pub seq_copy_gbps: f64,
-    pub l1_lat_ns: f64,
-    pub l2_lat_ns: f64,
-    pub l3_lat_ns: f64,
-    pub dram_lat_ns: f64,
+    pub l1_lat_ns: Option<f64>,
+    pub l2_lat_ns: Option<f64>,
+    pub l3_lat_ns: Option<f64>,
+    pub dram_lat_ns: Option<f64>,
     #[serde(default)]
     pub l3_bypassed: Option<bool>,
     pub skipped_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<MemoryMethod>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheGeometry {
+    pub l1d_bytes: Option<u64>,
+    pub l2_bytes: Option<u64>,
+    pub llc_bytes: Option<u64>,
+    pub llc_level: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryRegion {
+    L1,
+    L2,
+    Llc,
+    Dram,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryLatencySample {
+    pub working_set_bytes: u64,
+    pub region: Option<MemoryRegion>,
+    pub latency_ns: f64,
+    pub min_latency_ns: f64,
+    pub max_latency_ns: f64,
+    /// A sustained step up from the previous working set at comparable page backing.
+    pub transition_ratio: Option<f64>,
+    pub thp_advice: Metric<bool>,
+    /// PMD-sized anonymous THP observed after warmup and before timed sampling.
+    pub thp_pmd_bytes_before: Metric<u64>,
+    /// PMD-sized anonymous THP observed after the timed windows.
+    pub thp_pmd_bytes: Metric<u64>,
+}
+
+impl MemoryLatencySample {
+    pub fn stable_pmd_bytes(&self) -> Option<u64> {
+        let before = self.thp_pmd_bytes_before.value()?;
+        (self.thp_pmd_bytes.value() == Some(before)).then_some(before)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryMethod {
+    pub available_memory_bytes: Option<u64>,
+    pub allocation_budget_bytes: u64,
+    pub dram_target_bytes: u64,
+    pub bytes_per_bandwidth_array: u64,
+    pub bandwidth_llc_bytes: Option<u64>,
+    pub bandwidth_target_array_bytes: Option<u64>,
+    pub latency_cpu: Option<usize>,
+    pub cache: CacheGeometry,
+    pub latency: Vec<MemoryLatencySample>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

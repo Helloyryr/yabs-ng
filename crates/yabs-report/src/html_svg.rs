@@ -1,6 +1,6 @@
 use crate::format::{
     escape_html, format_bw_mbps, format_bytes, format_duration_ms, format_iops, format_lat_ms,
-    format_metric, format_net_mbps, resolve_run_profile, short_hash,
+    format_metric, format_net_mbps, memory_bandwidth_scope, memory_latency, memory_region, resolve_run_profile, short_hash, thp_backing, virt_controls, virt_environment,
 };
 use std::fmt::Write;
 use yabs_core::bench_model::{FullRunReport, TelemetryPoint};
@@ -345,19 +345,36 @@ fn render_memory_html(report: &FullRunReport) -> String {
             escape_html(reason)
         );
     }
-    format!(
-        "<section class=\"card\"><h2>Memory Bandwidth &amp; Cache Latency <span class=\"mono\" style=\"font-size:12px;color:#93a3c8\">({} · {}T · {} MiB)</span></h2>        <table><thead><tr><th class=\"num\">Seq Read</th><th class=\"num\">Seq Write</th><th class=\"num\">Seq Copy</th><th class=\"num\">L1 Lat</th><th class=\"num\">L2 Lat</th><th class=\"num\">L3 Lat</th><th class=\"num\">DRAM Lat</th></tr></thead>        <tbody><tr><td class=\"num\">{:.2} GB/s</td><td class=\"num\">{:.2} GB/s</td><td class=\"num\">{:.2} GB/s</td><td class=\"num\">{:.2} ns</td><td class=\"num\">{:.2} ns</td><td class=\"num\">{:.2} ns</td><td class=\"num\">{:.1} ns</td></tr></tbody></table></section>",
-        escape_html(&mem.engine),
+    let mut body = format!(
+        r#"<section class="card"><h2>Memory bandwidth and working-set latency</h2>
+        <p>{} threads · {} per array · {}</p>
+        <p>Read {:.2} GB/s · Write {:.2} GB/s · Copy {:.2} GB/s</p>"#,
         mem.threads_used,
-        mem.buffer_mb,
+        mem.method.as_ref().map_or_else(|| format!("{} MiB", mem.buffer_mb), |method| format_bytes(method.bytes_per_bandwidth_array)),
+        memory_bandwidth_scope(mem.l3_bypassed),
         mem.seq_read_gbps,
         mem.seq_write_gbps,
         mem.seq_copy_gbps,
-        mem.l1_lat_ns,
-        mem.l2_lat_ns,
-        mem.l3_lat_ns,
-        mem.dram_lat_ns,
-    )
+    );
+    if let Some(method) = &mem.method {
+        let _ = write!(body, "<p>Allocation budget {} · Array target {} · DRAM target {}</p>",
+            format_bytes(method.allocation_budget_bytes),
+            method.bandwidth_target_array_bytes.map_or_else(|| "N/A".into(), format_bytes),
+            format_bytes(method.dram_target_bytes));
+        body.push_str("<table><thead><tr><th>Region</th><th>Working set</th><th>Median latency (range)</th><th>THP advice</th><th>PMD THP backing</th><th>Latency step</th></tr></thead><tbody>");
+        for sample in &method.latency {
+            let advice = format_metric(sample.thp_advice, true, |applied| if applied { "accepted" } else { "rejected" }.into());
+            let change = sample.transition_ratio.map_or_else(|| "—".into(), |ratio| format!("{ratio:.2}x"));
+            let _ = write!(body, "<tr><td>{}</td><td>{}</td><td>{:.2} ns ({:.2}–{:.2})</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                memory_region(sample.region), format_bytes(sample.working_set_bytes), sample.latency_ns, sample.min_latency_ns, sample.max_latency_ns, advice, thp_backing(sample), change);
+        }
+        body.push_str("</tbody></table>");
+    } else {
+        let _ = write!(body, "<p>L1 {} · L2 {} · L3 {} · DRAM {}</p>", memory_latency(mem.l1_lat_ns),
+            memory_latency(mem.l2_lat_ns), memory_latency(mem.l3_lat_ns), memory_latency(mem.dram_lat_ns));
+    }
+    body.push_str("</section>");
+    body
 }
 
 fn render_disk_html(report: &FullRunReport) -> String {
@@ -481,15 +498,14 @@ fn render_envelope_rows(report: &FullRunReport) -> String {
         "unavailable".to_string()
     };
 
-    let rows: Vec<(&str, String)> = vec![
+    let mut rows: Vec<(&str, String)> = vec![
         ("Binary SHA256", e.binary_sha256.clone()),
         ("PRNG Seed", format!("{:#010x}", e.prng_seed)),
         ("Kernel / Arch", format!("{} ({})", e.kernel_release, e.arch)),
         ("Distro", s.distro.clone()),
         ("Host / Primary IP", format!("{} / {}", s.host.hostname, s.host.primary_ip.as_deref().unwrap_or("none"))),
-        ("Virtualization", format!("{} (container={})", s.virt.hypervisor, s.virt.is_container)),
         ("Cgroup CPU Quota", e.cgroup_cpu_quota.map(|q| format!("{q:.2} vCPU")).unwrap_or_else(|| "unlimited".to_string())),
-        ("Effective Avail RAM", format_bytes(s.memory.effective_available_bytes)),
+        ("Effective Avail RAM", crate::format::format_available_memory(s.memory.effective_available_bytes)),
         ("Effective CPUset", e.cpuset_effective.clone()),
         ("Scaling Governor", e.scaling_governor.clone()),
         ("Mitigations Summary", s.cpu.mitigations_summary.clone()),
@@ -499,14 +515,14 @@ fn render_envelope_rows(report: &FullRunReport) -> String {
             "Memory Bench",
             match &report.memory {
                 Some(m) if m.skipped_reason.is_none() => format!(
-                    "R {:.2} / W {:.2} / C {:.2} GB/s | L1 {:.2} / L2 {:.2} / L3 {:.2} / DRAM {:.1} ns",
+                    "R {:.2} / W {:.2} / C {:.2} GB/s | L1 {} / L2 {} / L3 {} / DRAM {}",
                     m.seq_read_gbps,
                     m.seq_write_gbps,
                     m.seq_copy_gbps,
-                    m.l1_lat_ns,
-                    m.l2_lat_ns,
-                    m.l3_lat_ns,
-                    m.dram_lat_ns
+                    memory_latency(m.l1_lat_ns),
+                    memory_latency(m.l2_lat_ns),
+                    memory_latency(m.l3_lat_ns),
+                    memory_latency(m.dram_lat_ns)
                 ),
                 _ => "skipped".to_string(),
             },
@@ -525,6 +541,21 @@ fn render_envelope_rows(report: &FullRunReport) -> String {
             },
         ),
     ];
+    rows.extend([
+        ("Report Schema", report.schema_version.clone()),
+        ("Suite Revision", report.suite_revision.to_string()),
+        ("Clocksource", format_metric(s.clocksource.clone(), true, |value| value)),
+    ]);
+    rows.extend(virt_environment(&s.virt, true));
+    rows.extend(virt_controls(&s.virt));
+    rows.extend(s.cpu.mitigations.iter().map(|(name, status)| ("Kernel Mitigation", format!("{name} · {status}"))));
+    if let Some(method) = &report.cpu.method {
+        rows.extend([
+            ("CPU Single Warm-up / Measured", format!("{} / {}", format_duration_ms(method.single_warmup_ms), format_duration_ms(method.single_window_ms))),
+            ("CPU Multi Warm-up / Measured", format!("{} / {}", format_duration_ms(method.multi_warmup_ms), format_duration_ms(method.multi_window_ms))),
+            ("Multi Throughput CV", format_metric(method.multi_throughput_cv_pct, true, |pct| format!("{pct:.1}%"))),
+        ]);
+    }
     let mut html = String::new();
     for (k, v) in rows {
         let _ = write!(

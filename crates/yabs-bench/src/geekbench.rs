@@ -140,6 +140,7 @@ pub fn run_geekbench_with_telemetry(
     let mem_plus_swap = fp
         .memory
         .effective_available_bytes
+        .unwrap_or_default()
         .saturating_add(fp.memory.swap_total_bytes);
     if mem_plus_swap > 0 && mem_plus_swap < MIN_GB_TOTAL_MEM_BYTES {
         return Err(format!(
@@ -299,6 +300,7 @@ pub fn run_geekbench_with_telemetry(
         burst_to_sustained_decay_pct: Default::default(),
         duration_secs: elapsed_secs,
         telemetry_samples: tel_report.samples.len(),
+        method: None,
         result_url: if cfg.allow_upload {
             parsed.result_url
         } else {

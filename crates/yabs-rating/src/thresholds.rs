@@ -42,7 +42,7 @@ pub fn cpu_grade(scale: ScoreScale, single_score: f64) -> Grade {
 }
 
 /// 按测试线程数分段归一化内存得分，避免 2T/4T 被多路服务器标尺压到 D 档
-pub fn mem_grade(threads: usize, copy_gbps: f64, dram_ns: f64) -> Grade {
+pub fn mem_grade(threads: usize, copy_gbps: f64, dram_ns: Option<f64>) -> Grade {
     let (d_max, c_max, b_max, a_max, boost_min_bw) = match threads {
         0..=1 => (6.0, 10.5, 18.0, 32.0, 14.0),
         2 => (9.0, 16.0, 28.0, 50.0, 22.0),
@@ -62,9 +62,9 @@ pub fn mem_grade(threads: usize, copy_gbps: f64, dram_ns: f64) -> Grade {
         5
     };
 
-    if dram_ns > MEM_DRAM_HIGH_LAT_NS {
+    if dram_ns.is_some_and(|ns| ns > MEM_DRAM_HIGH_LAT_NS) {
         pts = (pts - 1).max(1);
-    } else if dram_ns <= MEM_DRAM_FAST_LAT_NS && copy_gbps >= boost_min_bw {
+    } else if dram_ns.is_some_and(|ns| ns <= MEM_DRAM_FAST_LAT_NS) && copy_gbps >= boost_min_bw {
         pts = (pts + 1).min(5);
     }
     rank_to_grade(pts as u8)

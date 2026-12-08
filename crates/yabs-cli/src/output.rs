@@ -6,7 +6,8 @@ use std::process::ExitCode;
 use yabs_core::bench_model::FullRunReport;
 use yabs_privacy::redact::redact_full_report;
 use yabs_report::html_svg::render_html;
-use yabs_report::terminal::{render_terminal_with_options, RenderOptions};
+use yabs_report::markdown::render_markdown;
+use yabs_report::terminal::{render_terminal_with_options, RenderOptions, TerminalView};
 
 pub struct OutputOptions {
     pub full: bool,
@@ -17,6 +18,10 @@ pub struct OutputOptions {
     pub html: bool,
     pub html_out: Option<PathBuf>,
     pub no_html: bool,
+    pub md_out: Option<PathBuf>,
+    pub no_md: bool,
+    pub view: TerminalView,
+    pub ascii: bool,
     pub color: ColorArg,
     pub fail_on_downgrade: bool,
     pub show_progress: bool,
@@ -81,6 +86,18 @@ pub fn emit_run_outputs(
         ));
     }
 
+    let effective_md_path = opts.md_out.or_else(|| {
+        (opts.full && !opts.no_md && !opts.pure_json_stdout)
+            .then(|| cwd.join(format!("yabs-ng-{stamp}.md")))
+    });
+    if let Some(path) = effective_md_path {
+        if let Err(err) = fs::write(&path, render_markdown(report)) {
+            eprintln!("\nfailed to write Markdown report to {:?}: {err}", path);
+            return ExitCode::FAILURE;
+        }
+        artifacts.push(("Audit Markdown", path.display().to_string()));
+    }
+
     if opts.show_progress {
         eprint!("\r\x1b[2K");
         let _ = io::stderr().flush();
@@ -89,7 +106,11 @@ pub fn emit_run_outputs(
     if opts.pure_json_stdout {
         println!("{json_payload}");
     } else {
-        let render_opts = RenderOptions::detect(opts.color.into());
+        let render_opts = RenderOptions {
+            view: opts.view,
+            ascii: opts.ascii,
+            ..RenderOptions::detect(opts.color.into())
+        };
         print!(
             "{}",
             render_terminal_with_options(report, &artifacts, render_opts)

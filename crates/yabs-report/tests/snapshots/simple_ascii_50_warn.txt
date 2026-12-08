@@ -1,0 +1,40 @@
+--------------------------------------------------
+YABS-NG v0.9.0 [Full] . 2026-12-07 02:00 UTC
+Mode: Net-iperf3 (No-Upload) . Privacy: Redacted .
+Seed 0x59414253
+--------------------------------------------------
+
+> PERFORMANCE SUMMARY
+  System: Ubuntu 24.04.5 LTS . aarch64 . Docker .
+    KVM
+  CPU: ARM Neoverse N2 (Hetzner CAX / Cobalt) .
+    Single 1850 . Multi 4921 (3T) . Native Index .
+    AVX2
+  CPU wait: 1.2% host steal
+  Memory: Copy 36.80 GB/s . DRAM working set
+    142.50 ns
+  Disk: 1 MiB read 2.07 GB/s . write 2.07 GB/s . 4
+    KiB QD1 P99 0.71 ms
+  Network: EU-West . TCP 8 ms . Down 672 Mbps
+  Network: US-East . TCP 78 ms . Up 717 Mbps .
+    Down 335 Mbps
+  Network: AP-East . TCP 191 ms . Up 323 Mbps .
+    Down 20 Mbps
+
+> RESULT
+  Scorecard: CPU [A . WATCH] . MEM [B . WATCH] .
+    DISK [A . WATCH] . NET [B . WARN]
+  Summary: High-End (Balanced) . [WARN] Net
+    Congestion (Stability Downgraded)
+  Finding: Heavy TCP retransmissions observed
+    during iperf3 (peak 57800 retr); route
+    policing or packet loss likely
+  Finding: Elevated storage tail latency or I/O
+    pressure (PSI I/O 15.6%, max P99 354.4 ms)
+  Best suited: High-concurrency APIs, CI/CD
+    builds, and production services (note: heavy
+    TCP retransmissions/loss detected; verify WAN
+    peering before latency-sensitive network
+    workloads)
+  Elapsed: 1m 26s
+  Audit Markdown: report.md

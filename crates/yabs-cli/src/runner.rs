@@ -15,19 +15,23 @@ use yabs_bench::mem::{run_memory_benchmark, MemBenchConfig};
 use yabs_bench::net::{run_network_benchmark, IpFamily, NetBenchConfig};
 use yabs_bench::tools::{resolve_external_tools, ToolResolveConfig};
 use yabs_core::bench_model::{
-    DiskBenchResult, DiskEngineTier, FullRunReport, NetworkNodeProbe, StageTimings, TelemetryPoint,
+    DiskBenchResult, DiskEngineTier, FullRunReport, MemoryBenchResult, NetworkNodeProbe, StageTimings, TelemetryPoint,
     REPORT_SCHEMA_VERSION, SUITE_REVISION,
 };
 use yabs_core::envelope::IsolationMode;
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::rating::ScoreScale;
 use yabs_rating::{evaluate, RatingContext};
+use yabs_report::terminal::TerminalView;
 use yabs_telemetry::stats::summarize;
 
 pub fn execute_run(args: RunArgs) -> ExitCode {
     let RunArgs {
         quick: _,
         full,
+        simple,
+        audit,
+        ascii,
         net,
         offline,
         reduce_net,
@@ -59,6 +63,8 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         html,
         html_out,
         no_html,
+        md_out,
+        no_md,
         color,
         fail_on_downgrade,
     } = args;
@@ -104,7 +110,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
 
     yabs_bench::cmd::install_signal_handlers();
 
-    let show_progress = !pure_json_stdout && io::stderr().is_terminal();
+    let show_progress = !ascii && !pure_json_stdout && io::stderr().is_terminal();
     let progress = |msg: &str| {
         if show_progress {
             eprint!("\r\x1b[2K[yabs-ng] {msg}");
@@ -278,9 +284,14 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     let mem_t0 = Instant::now();
     let mem_res = if skip_mem {
         None
+    } else if fp.memory.cgroup_limit_bytes.is_some() && fp.memory.effective_available_bytes.is_none() {
+        Some(MemoryBenchResult {
+            skipped_reason: Some("Memory headroom is unavailable for this cgroup limit".into()),
+            ..Default::default()
+        })
     } else {
         progress(&format!(
-            "[3/5] [{profile_name}] Measuring memory bandwidth & L1/L2/L3/DRAM latency..."
+            "[3/5] [{profile_name}] Measuring memory bandwidth and working-set latency..."
         ));
         Some(run_memory_benchmark(&MemBenchConfig {
             seed,
@@ -291,7 +302,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
             } else {
                 &[]
             },
-            lite_mode: preflight.cpu_engine == "native_lite",
+            available_cpus: &fp.cpu.available_cpus,
             avail_mem_bytes: fp.memory.effective_available_bytes,
         }))
     };
@@ -453,6 +464,19 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         })
         .reduce(f64::max);
     let mem_ok = mem_res.as_ref().filter(|m| m.skipped_reason.is_none());
+    let mem_comparable = mem_ok.filter(|mem| mem.l3_bypassed == Some(true));
+    let host_observed = fp.virt.layers.as_ref().is_some_and(|layers| {
+        layers.hypervisor.value() == Some(yabs_core::model::HypervisorKind::NoneDetected)
+    });
+    let comparable_dram = mem_comparable.and_then(|mem| {
+        let verifies_backing = mem.method.as_ref().is_some_and(|method| {
+            method.latency.iter().any(|sample| {
+                sample.region == Some(yabs_core::bench_model::MemoryRegion::Dram)
+                    && sample.stable_pmd_bytes().is_some_and(|covered| covered >= sample.working_set_bytes)
+            })
+        });
+        if host_observed || verifies_backing { mem.dram_lat_ns } else { None }
+    });
 
     let verdict = evaluate(&RatingContext {
         scale: score_scale,
@@ -462,10 +486,11 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         is_shared_low_core: fp.cpu.available_cpus.len() <= 7
             && !matches!(envelope.isolation_mode, IsolationMode::StrictPinned { .. }),
         cpu_cores: fp.cpu.available_cpus.len().max(1),
-        mem_avail_gib: fp.memory.effective_available_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+        mem_avail_gib: fp.memory.effective_available_bytes.unwrap_or(0) as f64 / (1024.0 * 1024.0 * 1024.0),
         mem_threads: mem_ok.map(|m| m.threads_used).unwrap_or(1),
-        mem_copy_gbps: mem_ok.map(|m| m.seq_copy_gbps),
-        mem_dram_lat_ns: mem_ok.map(|m| m.dram_lat_ns),
+        mem_copy_gbps: mem_comparable.map(|m| m.seq_copy_gbps),
+        mem_dram_lat_ns: comparable_dram,
+        mem_measurement_incomplete: mem_res.is_some() && mem_comparable.is_none(),
         total_disk_gib: fp.storage.total_local_disk_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
         disk_4k_iops: disk_4k.map(|b| b.read_iops + b.write_iops),
         disk_low_queue_p99_ms: disk_low_queue_p99_ms,
@@ -522,6 +547,16 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
             html,
             html_out,
             no_html,
+            md_out,
+            no_md,
+            view: if audit {
+                TerminalView::Audit
+            } else if simple {
+                TerminalView::Simple
+            } else {
+                TerminalView::Auto
+            },
+            ascii,
             color,
             fail_on_downgrade,
             show_progress,

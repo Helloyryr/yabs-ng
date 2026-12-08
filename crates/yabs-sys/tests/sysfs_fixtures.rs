@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use yabs_core::metric::{Metric, UnavailReason};
+use yabs_core::model::{CloudProvider, ContainerKind, HypervisorKind};
 use yabs_sys::cgroup::{collect_cgroup_snapshot_from_root, collect_memory_info_from_root};
 use yabs_sys::cpu::collect_cpu_info_from_root;
 use yabs_sys::virt::collect_virt_info_from_root;
@@ -55,6 +57,7 @@ fn cgroup_v2_nested_slice_inherits_strictest_ancestor_and_non_cpu0_cpuset() {
     // 祖先 slice 比当前子 cgroup 更严格（2.0 vCPU / 4 GiB），验证向上合并取最小值
     root.write("sys/fs/cgroup/system.slice/cpu.max", "200000 100000\n");
     root.write("sys/fs/cgroup/system.slice/memory.max", "4294967296\n");
+    root.write("sys/fs/cgroup/system.slice/memory.current", "3758096384\n");
     root.write(
         "sys/fs/cgroup/system.slice/yabs.service/cpu.max",
         "400000 100000\n",
@@ -115,7 +118,7 @@ fn cgroup_v2_nested_slice_inherits_strictest_ancestor_and_non_cpu0_cpuset() {
     assert_eq!(cg.cpuset_effective.as_deref(), Some("2-5"));
 
     let mem = collect_memory_info_from_root(root.path(), &cg);
-    assert_eq!(mem.effective_available_bytes, 3 * 1024 * 1024 * 1024);
+    assert_eq!(mem.effective_available_bytes, Some(512 * 1024 * 1024));
 
     let cpu = collect_cpu_info_from_root(root.path(), "x86_64", cg.cpuset_effective.as_deref());
     assert_eq!(cpu.model_name, "AMD EPYC 9V45 96-Core Processor");
@@ -165,7 +168,7 @@ fn cgroup_v1_container_bind_mount_and_unlimited_mem_sentinel() {
     );
 
     let mem = collect_memory_info_from_root(root.path(), &cg);
-    assert_eq!(mem.effective_available_bytes, 6 * 1024 * 1024 * 1024);
+    assert_eq!(mem.effective_available_bytes, Some(6 * 1024 * 1024 * 1024));
 }
 
 #[test]
@@ -208,14 +211,15 @@ fn arm64_midr_cpu_device_tree_virt_and_oversell_signals() {
     assert!(!cpu.avx2_supported && !cpu.avx512_supported);
 
     let virt = collect_virt_info_from_root(root.path());
-    assert_eq!(virt.hypervisor, "KVM/ARM-Virt");
+    assert_eq!(virt.hypervisor, "KVM");
     assert!(!virt.is_container);
     assert!(virt.virtio_balloon_present);
     assert!(virt.ksm_enabled);
-    assert_eq!(
-        virt.oversell_signals,
-        vec!["virtio_balloon active", "KSM enabled"]
-    );
+    assert!(virt.oversell_signals.is_empty());
+    let layers = virt.layers.unwrap();
+    assert_eq!(layers.hypervisor, Metric::Measured(HypervisorKind::Kvm));
+    assert_eq!(layers.resource_controls.ksm_enabled, Metric::Measured(true));
+    assert_eq!(layers.resource_controls.balloon_reclaimed_bytes, Metric::Unavailable(UnavailReason::KernelUnexposed));
 }
 
 #[test]
@@ -247,7 +251,7 @@ fn unprivileged_missing_dmi_and_empty_root_fall_back_gracefully() {
         "processor\t: 0\nmodel name\t: Common KVM processor\nflags\t\t: fpu aes hypervisor\n",
     );
     let v_vm = collect_virt_info_from_root(vm.path());
-    assert_eq!(v_vm.hypervisor, "VM (unprivileged DMI)");
+    assert_eq!(v_vm.hypervisor, "Virtual machine (hypervisor unidentified)");
     assert!(!v_vm.is_container);
 
     let empty = TempRoot::new("empty");
@@ -258,7 +262,7 @@ fn unprivileged_missing_dmi_and_empty_root_fall_back_gracefully() {
 
     let mem = collect_memory_info_from_root(empty.path(), &cg);
     assert_eq!(mem.total_bytes, 0);
-    assert_eq!(mem.effective_available_bytes, 0);
+    assert_eq!(mem.effective_available_bytes, None);
 
     let cpu = collect_cpu_info_from_root(empty.path(), "x86_64", None);
     assert_eq!(cpu.scaling_governor, "unknown");
@@ -269,4 +273,78 @@ fn unprivileged_missing_dmi_and_empty_root_fall_back_gracefully() {
     let v_empty = collect_virt_info_from_root(empty.path());
     assert_eq!(v_empty.hypervisor, "Unknown");
     assert!(!v_empty.is_container);
+}
+
+#[test]
+fn layered_probe_keeps_container_hypervisor_and_live_controls_independent() {
+    let root = TempRoot::new("layered");
+    root.write("proc/1/cgroup", "0::/kubepods.slice/cri-containerd-012345.scope\n");
+    root.write("sys/class/dmi/id/product_name", "Virtual Machine");
+    root.write("sys/class/dmi/id/sys_vendor", "Microsoft Corporation");
+    root.write("sys/class/dmi/id/board_asset_tag", "7783-7084-3265-9085-8269-3286-77");
+    root.write("proc/meminfo", "MemAvailable: 4000 kB\nBalloon: 256 kB\n");
+    root.write("sys/kernel/mm/ksm/run", "0");
+    root.write("sys/kernel/mm/ksm/pages_sharing", "12");
+    root.write("proc/self/cgroup", "0::/test\n");
+    root.write("sys/fs/cgroup/cgroup.controllers", "cpu");
+    root.write("sys/fs/cgroup/test/cpu.stat", "nr_periods 20\nnr_throttled 3\n");
+    let v = collect_virt_info_from_root(root.path());
+    let layers = v.layers.unwrap();
+    assert_eq!(layers.containers, Metric::Measured(vec![ContainerKind::Kubernetes, ContainerKind::Containerd]));
+    assert_eq!(layers.hypervisor, Metric::Measured(HypervisorKind::HyperV));
+    assert_eq!(layers.cloud, Some(CloudProvider::Azure));
+    assert_eq!(layers.resource_controls.balloon_reclaimed_bytes, Metric::Measured(256 * 1024));
+    assert_eq!(layers.resource_controls.ksm_enabled, Metric::Measured(false));
+    assert_eq!(layers.resource_controls.ksm_sharing_pages, Metric::Measured(12));
+    assert_eq!(layers.resource_controls.cgroup_throttled_period_pct, Metric::Measured(15.0));
+    assert_eq!(v.oversell_signals.len(), 2);
+}
+
+#[test]
+fn amazon_identity_can_coexist_with_xen_or_bare_metal() {
+    let root = TempRoot::new("aws");
+    root.write("sys/class/dmi/id/product_name", "Amazon EC2");
+    root.write("sys/hypervisor/type", "xen");
+    let layers = collect_virt_info_from_root(root.path()).layers.unwrap();
+    assert_eq!(layers.cloud, Some(CloudProvider::Aws));
+    assert_eq!(layers.hypervisor, Metric::Measured(HypervisorKind::Xen));
+
+    fs::remove_file(root.path().join("sys/hypervisor/type")).unwrap();
+    root.write("sys/class/dmi/id/product_name", "c7i.metal");
+    root.write("sys/class/dmi/id/sys_vendor", "Amazon EC2");
+    root.write("sys/class/dmi/id/board_asset_tag", "i-0123456789abcdef0");
+    let layers = collect_virt_info_from_root(root.path()).layers.unwrap();
+    assert_eq!(layers.cloud, Some(CloudProvider::Aws));
+    assert_eq!(layers.hypervisor, Metric::Measured(HypervisorKind::NoneDetected));
+}
+
+#[test]
+fn mounting_a_docker_volume_on_a_native_host_does_not_mark_it_as_a_container() {
+    let root = TempRoot::new("host-mountinfo");
+    root.write("proc/self/mountinfo", concat!(
+        "32 1 0:10 / / rw - ext4 /dev/sda1 rw\n",
+        "50 32 0:61 / /var/lib/docker/overlay2/123/merged rw - overlay overlay rw\n",
+    ));
+    root.write("proc/1/environ", "TEST_MARKER=container=docker\0");
+    let layers = collect_virt_info_from_root(root.path()).layers.unwrap();
+    assert_eq!(layers.containers, Metric::Measured(Vec::new()));
+}
+
+#[test]
+fn memory_headroom_distinguishes_exhaustion_from_a_missing_usage_counter() {
+    let root = TempRoot::new("memory-only-cgroup");
+    root.write("proc/self/cgroup", "0::/limited\n");
+    root.write("proc/meminfo", "MemTotal: 2048 kB\nMemAvailable: 1024 kB\n");
+    root.write("sys/fs/cgroup/cgroup.controllers", "memory\n");
+    root.write("sys/fs/cgroup/limited/memory.max", "1048576\n");
+
+    let cg = collect_cgroup_snapshot_from_root(root.path());
+    assert_eq!(cg.mem_limit_bytes, Some(1048576));
+    let mem = collect_memory_info_from_root(root.path(), &cg);
+    assert_eq!(mem.effective_available_bytes, None);
+
+    root.write("sys/fs/cgroup/limited/memory.current", "1048576\n");
+    let cg = collect_cgroup_snapshot_from_root(root.path());
+    let mem = collect_memory_info_from_root(root.path(), &cg);
+    assert_eq!(mem.effective_available_bytes, Some(0));
 }

@@ -273,7 +273,7 @@ pub fn collect_cpu_info_from_root(
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| vec![0]);
 
-    let (mitigations_summary, mitigations_hash) =
+    let (mitigations_summary, mitigations_hash, mitigations) =
         compute_mitigations_info(&root.join("sys/devices/system/cpu/vulnerabilities"));
 
     CpuInfo {
@@ -293,6 +293,7 @@ pub fn collect_cpu_info_from_root(
         numa_nodes,
         mitigations_summary,
         mitigations_hash,
+        mitigations,
     }
 }
 
@@ -326,9 +327,9 @@ pub fn summarize_mitigations(records: &[(String, String)]) -> String {
     }
 }
 
-fn compute_mitigations_info(dir: &Path) -> (String, String) {
+fn compute_mitigations_info(dir: &Path) -> (String, String, Vec<(String, String)>) {
     let Ok(entries) = fs::read_dir(dir) else {
-        return ("unavailable".to_string(), "unavailable".to_string());
+        return ("unavailable".to_string(), "unavailable".to_string(), Vec::new());
     };
     let mut records: Vec<(String, String)> = Vec::new();
     for entry in entries.flatten() {
@@ -338,19 +339,19 @@ fn compute_mitigations_info(dir: &Path) -> (String, String) {
         }
     }
     if records.is_empty() {
-        return ("unavailable".to_string(), "unavailable".to_string());
+        return ("unavailable".to_string(), "unavailable".to_string(), Vec::new());
     }
     records.sort_by(|a, b| a.0.cmp(&b.0));
     let summary = summarize_mitigations(&records);
     let mut joined = String::new();
-    for (k, v) in records {
-        joined.push_str(&k);
+    for (k, v) in &records {
+        joined.push_str(k);
         joined.push('=');
-        joined.push_str(&v);
+        joined.push_str(v);
         joined.push('\n');
     }
     let full = sha256_bytes(joined.as_bytes());
-    (summary, format!("sha256:{}", &full[..12]))
+    (summary, format!("sha256:{}", &full[..12]), records)
 }
 
 #[cfg(test)]

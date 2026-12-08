@@ -10,9 +10,10 @@
 
 - **双模式分层体验**
   - **快速体检（默认 `--quick`）**：约 `20–30s` 完成、**当前目录零文件残留**（纯终端真彩色输出）。
-  - **深度审计（`--full`）**：`30s` 持续 CPU 稳态窗口抓 Burst 积分耗尽与降频、全 5 区域双栈测速，并自动产出离线自包含 `HTML/SVG` 与 `JSON Provenance` 报告。
+  - **深度审计（`--full`）**：`30s` 持续 CPU 稳态窗口抓 Burst 积分耗尽与降频、全 5 区域双栈测速，并自动产出离线自包含 HTML/SVG、Markdown 与 JSON 报告。
 - **抓出原版测不出来的超售与争抢**：独立线程以 1Hz 采集 `%Steal`、`CPU/Mem/IO PSI`、cgroup v1/v2 限流与主频波动；实时检测高争抢、高抖动、磁盘假死（`I/O Stalled`）及网络严重重传（`Net Congestion`），并动态降级 `VERDICT` 与适用场景建议。
-- **内存带宽 + L1/L2/L3/DRAM 延迟**：内置 64B Sattolo 单环 Pointer-Chasing 与预分页多线程顺序读写/拷贝基准，约 1 秒区分老旧 DDR3 与现代 DDR5/高带宽架构。
+- **内存带宽与工作集延迟**：按实际 LLC 容量规划数据规模，沿阶梯工作集执行 64B Sattolo 单环指针追踪，并记录 Linux THP 申请结果和 PMD 大页的实际映射。报告注明缓存覆盖不足和未达到的内存目标。
+- **分层虚拟化探测**：分别显示容器、Hypervisor 与云平台，以及客户机可观测的气球、KSM 和 cgroup 限流数据。
 - **磁盘吞吐与响应延迟分开测量**：吞吐结果按块大小记录实际引擎和队列深度。4 KiB QD1、QD4 的直写随机读写独立采样，只有这两项的 P99 参与磁盘健康告警。吞吐引擎依次尝试 `fio`、内置 Linux `io_uring`、多线程直接 I/O。
 - **双栈熔断网络测速**：先并发 800ms 双栈（IPv4/IPv6）TCP 健康探测并秒级绕过死节点，再串行跑 `iperf3 -P 8` 双向带宽与双向重传统计。
 - **全发行版生产加固兼容**：覆盖 19+ 主流发行版（Ubuntu 22.04–26.04、Debian 11–13、Rocky/Alma 8–10、CentOS Stream、Oracle/Amazon Linux、Fedora、openSUSE、Alpine、Arch；支持 `cgroup v1/v2`、IPv6-only 路由、OpenVZ 与非 root 虚拟化识别、`/tmp noexec` & SELinux 避让，并自适应 `< 78` 列手机 SSH/窄终端紧凑卡片布局；每次发版提供 `.deb` / `.rpm` / `.apk` / `.pkg.tar.zst` 与三端静态 ELF）。
@@ -31,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh
 # 快速体检 + 3 区域双栈网络实测（EU-West / US-East / AP-East）
 curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --net
 
-# 深度审计（30s CPU 稳态 + 全 5 区域测速 + 自动生成 HTML/SVG 与 JSON）
+# 深度审计（30s CPU 稳态 + 全 5 区域测速 + 自动生成 HTML/SVG、Markdown 与 JSON）
 curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --full
 
 # 兼容原版 YABS 标尺：官方 Geekbench 6 + 10s 混合抖动探针 + 1Hz 隔离遥测护航
@@ -43,7 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh 
 
 ### 2. 原生包安装（Ubuntu / Debian / RHEL 系 / Alpine / Arch）
 
-前往 [GitHub Releases](https://github.com/Helloyryr/yabs-ng/releases/latest) 获取对应架构（`amd64` / `arm64` / `riscv64`）的安装包：
+前往 [GitHub Releases](https://github.com/Helloyryr/yabs-ng/releases/latest) 获取对应架构（`amd64` / `arm64` / `riscv64`）的安装包。以下命令以已发布的 v0.7.3 为例。
 
 ```bash
 # Ubuntu 22.04–26.04 / Debian 11–13
@@ -75,7 +76,7 @@ curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh 
 
 ## 与原版 YABS 的能力对比
 
-| 维度 | 经典 YABS | `yabs-ng` (v0.7.3) |
+| 维度 | 经典 YABS | `yabs-ng` |
 | :--- | :--- | :--- |
 | **实现形态** | Bash 脚本 + 外部依赖 | 单静态 Rust `musl` 二进制（`1.4–1.8 MB`，提供 `.deb`/`.rpm`） |
 | **CPU 与超售审计** | Geekbench 单次短跑 | 内置确定性压测 / 可选官方 Geekbench 6/7 + 全程 1Hz 隔离遥测（`%Steal` / PSI / cgroup / 降频 / Burst 衰减） |
@@ -92,6 +93,8 @@ curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh 
 ```bash
 yabs-ng run [OPTIONS]                 # 执行基准测试（--quick / --full / --net / --gb 6 / --html / --json-out）
 yabs-ng run --offline --isolate       # 尝试给遥测线程保留独立 CPU
+yabs-ng run --audit --ascii --md-out report.md
+yabs-ng run --full --simple           # 完整测量与导出，终端显示简版
 yabs-ng inspect-env [--probe-secs 5]  # 输出硬件 ABI、cgroup v1/v2 配额与隔离策略 JSON
 yabs-ng diff base.json curr.json --fail-on-drift --fail-on-regression
 yabs-ng verify --file <path> --sha256 <hex>
@@ -108,10 +111,17 @@ yabs-ng verify --file <path> --sha256 <hex>
 
 默认在 7 个及以下可用逻辑 CPU 上共享测量资源，在 8 个及以上尝试隔离。已知 SMT 拓扑时，隔离模式也会从负载掩码中移除采样 CPU 的同核线程。CPU 和内存共用负载线程计划。对于严格离线运行，`--offline` 会拒绝 `--net`、`--fetch-tools`、`--upload` 和 `--gb`。
 
+## 终端视图与报告
+
+默认快速体检使用 Simple 视图。`--audit` 可以为同一测量配置显示详细报告，`--full` 默认采用 Audit 视图。`--full --simple` 适合只在终端看摘要，同时保存完整报告。使用 `--ascii` 可获得纯 ASCII 终端文本，使用 `--md-out report.md` 可指定 Markdown 路径，使用 `--no-md` 可关闭完整模式的自动 Markdown 导出。
+
 ## 测量结果与 JSON 格式
 
 - `P95 floor` 是吞吐样本的 P05。它与 P50 的差距描述短时掉速。持续衰减比较长窗口前段均值和稳态均值，至少需要 18 个吞吐样本。短窗口仍可显示 P50，至少 5 个样本才报告 P05。
 - 磁盘健康只使用独立的 4 KiB 低队列深度探针。每个探针至少采到 100 次 I/O 才报告 P99。任一探针的 P99 超过 5 ms 会提示关注，超过 20 ms 会触发降级。吞吐表中的 P50/P99 用于描述对应负载。
+- 内存延迟的主存目标为 `max(64 MiB, 4 × LLC)`。已知可用内存时，两组带宽缓冲与各个独立延迟工作集均受 25% 预算约束，预算上限为 2 GiB。可用内存未知时采用 16 MiB 的保守预算。未确认越过相关 LLC 时，报告仍保留实测读数并说明评分资格。Audit 报告分别显示 `MADV_HUGEPAGE` 的结果和采样前后的 PMD THP 字节数。虚拟机里的延迟参与内存评分需要两次观测均确认完整覆盖。
+- 带宽评分按每组共享同一 LLC 的线程核算工作集。绑定成功后，每组的单个数组合计须达到对应 LLC 的两倍。线程未绑定且可能跨 LLC 时，按任一线程可能独占一个 LLC 的情况核算。
+- 虚拟化数据来自本地内核和硬件接口。气球驱动、KSM 扫描状态、当前气球页和 KSM 共享页分别报告。cgroup 节流周期比例使用当前 cgroup 的累计计数。
 - [报告 Schema 1](schema/yabs-report-1.schema.json) 定义了 `schema_version`、`tool_version` 和 `suite_revision`。遥测字段用 `measured`、`unavailable` 或 `permission_denied` 表示，机器消费者可使用 `value` 读取数值或缺测原因。旧报告依然可以读取。旧标尺和新标尺使用不同的套件修订号，回归门禁会检查可比性。
 
 ---

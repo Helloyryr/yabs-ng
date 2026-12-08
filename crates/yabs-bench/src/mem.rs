@@ -1,31 +1,32 @@
+mod cache;
+mod pages;
+
+use crate::cmd::is_aborted;
 use crate::prng::ChaCha8Rng;
-use std::fs;
 use std::hint::black_box;
 use std::path::Path;
-use std::sync::{Arc, Barrier};
+use std::sync::{Barrier, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use yabs_core::bench_model::MemoryBenchResult;
+use yabs_core::bench_model::{
+    CacheGeometry, MemoryBenchResult, MemoryLatencySample, MemoryMethod, MemoryRegion,
+};
+
+const MIB: usize = 1024 * 1024;
+const MAX_ALLOCATION: usize = 2 * 1024 * MIB;
+const UNKNOWN_MEMORY_BUDGET: usize = 16 * MIB;
+const MIN_WORKING_SET: usize = 4096;
 
 pub struct MemBenchConfig<'a> {
     pub seed: u64,
     pub threads: usize,
     pub workload_cpus: &'a [usize],
-    pub lite_mode: bool,
-    pub avail_mem_bytes: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MemWorkingSets {
-    pub l1_bytes: usize,
-    pub l2_bytes: usize,
-    pub l3_bytes: usize,
-    pub dram_bytes: usize,
-    pub bw_mb: usize,
+    pub available_cpus: &'a [usize],
+    pub avail_mem_bytes: Option<u64>,
 }
 
 #[repr(C, align(64))]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct CacheLineNode {
     next: u64,
     _pad: [u64; 7],
@@ -33,245 +34,175 @@ struct CacheLineNode {
 
 const _: () = assert!(std::mem::size_of::<CacheLineNode>() == 64);
 
-/// 解析 Linux sysfs 缓存尺寸字符串（如 "32K"、"256K"、"25600K"、"32M"、"1G"）
-pub fn parse_sysfs_cache_size(raw: &str) -> Option<usize> {
-    let s = raw.trim();
-    if s.is_empty() {
+fn memory_budget(available: Option<u64>, page: usize) -> usize {
+    let budget = available
+        .map(|bytes| (bytes / 4).min(MAX_ALLOCATION as u64) as usize)
+        .unwrap_or(UNKNOWN_MEMORY_BUDGET);
+    budget / page * page
+}
+
+fn bandwidth_array_bytes(budget: usize, threads: usize, page: usize, target: Option<u64>) -> usize {
+    // Each private array can straddle up to two boundary pages. Reserve those
+    // pages before choosing the same whole-page payload for every worker.
+    let per_worker_limit = (budget / 2 / threads).saturating_sub(2 * page);
+    let target = target.unwrap_or(0).max(32 * MIB as u64);
+    let target_pages = target.div_ceil(threads as u64).div_ceil(page as u64);
+    let per_worker = ((per_worker_limit / page) as u64).min(target_pages) as usize * page;
+    per_worker * threads
+}
+
+fn dram_target(cache: &CacheGeometry) -> u64 {
+    cache
+        .llc_bytes
+        .unwrap_or(0)
+        .saturating_mul(4)
+        .max(64 * MIB as u64)
+}
+
+fn latency_working_sets(
+    cache: &CacheGeometry,
+    budget: usize,
+) -> Vec<(usize, Option<MemoryRegion>)> {
+    let target = dram_target(cache);
+    let largest = target.min(budget as u64);
+    let mut sizes = vec![
+        16 * 1024,
+        128 * 1024,
+        2 * MIB as u64,
+        16 * MIB as u64,
+        largest,
+    ];
+
+    // Add a point inside each known tier, above the preceding data cache.
+    let mut previous = 0;
+    for size in [cache.l1d_bytes, cache.l2_bytes, cache.llc_bytes]
+        .into_iter()
+        .flatten()
+    {
+        if size > previous {
+            sizes.push(previous + (size - previous) / 2);
+            previous = size;
+        }
+    }
+    for size in &mut sizes {
+        *size = *size / 64 * 64;
+    }
+    sizes.sort_unstable();
+    sizes.retain(|&bytes| bytes >= MIN_WORKING_SET as u64 && bytes <= largest);
+    sizes.dedup();
+    sizes.into_iter().map(|bytes| {
+        let region = if cache.l1d_bytes.is_some_and(|limit| bytes <= limit) {
+            Some(MemoryRegion::L1)
+        } else if matches!((cache.l1d_bytes, cache.l2_bytes), (Some(l1), Some(l2)) if bytes > l1 && bytes <= l2) {
+            Some(MemoryRegion::L2)
+        } else if matches!((cache.l2_bytes, cache.llc_bytes), (Some(l2), Some(llc)) if bytes > l2 && bytes <= llc) {
+            Some(MemoryRegion::Llc)
+        } else if cache.llc_bytes.is_some() && bytes >= target {
+            Some(MemoryRegion::Dram)
+        } else {
+            None
+        };
+        (bytes as usize, region)
+    }).collect()
+}
+
+fn saturate_ring(nodes: &mut [CacheLineNode], seed: u64, stream_id: u64) -> bool {
+    let mut rng = ChaCha8Rng::new(seed, stream_id);
+    for (i, node) in nodes.iter_mut().enumerate() {
+        if i % 4096 == 0 && is_aborted() {
+            return false;
+        }
+        node.next = i as u64;
+    }
+    for i in (1..nodes.len()).rev() {
+        if i % 4096 == 0 && is_aborted() {
+            return false;
+        }
+        let j = (rng.next_u64() % i as u64) as usize;
+        let next = nodes[j].next;
+        nodes[j].next = nodes[i].next;
+        nodes[i].next = next;
+    }
+    true
+}
+
+fn measure_latency(
+    bytes: usize,
+    page: usize,
+    region: Option<MemoryRegion>,
+    seed: u64,
+) -> Option<MemoryLatencySample> {
+    let mut storage = pages::RingStorage::allocate(bytes, page).ok()?;
+    if !saturate_ring(storage.nodes_mut(), seed, 0x4D45_0000 ^ bytes as u64) {
         return None;
     }
-    let (num_str, mult) = if let Some(n) = s.strip_suffix(['K', 'k']) {
-        (n, 1024usize)
-    } else if let Some(n) = s.strip_suffix(['M', 'm']) {
-        (n, 1024 * 1024)
-    } else if let Some(n) = s.strip_suffix(['G', 'g']) {
-        (n, 1024 * 1024 * 1024)
-    } else {
-        (s, 1usize)
-    };
-    num_str.trim().parse::<usize>().ok()?.checked_mul(mult)
-}
-
-/// 解析 /proc/self/status 中的 Cpus_allowed_list 首个允许的 CPU 编号（如 "4-7" -> 4）
-pub fn parse_first_allowed_cpu(proc_status: &str) -> Option<usize> {
-    for line in proc_status.lines() {
-        if let Some(rest) = line.strip_prefix("Cpus_allowed_list:") {
-            let first = rest.trim().split(',').next()?.trim();
-            let head = first.split('-').next()?.trim();
-            return head.parse::<usize>().ok();
-        }
+    let mut idx = 0;
+    let nodes = storage.nodes_mut();
+    for _ in 0..nodes.len().min(250_000) {
+        idx = nodes[idx].next as usize;
     }
-    None
-}
-
-fn find_active_cpu_cache_dir() -> Option<std::path::PathBuf> {
-    if let Ok(status) = fs::read_to_string("/proc/self/status") {
-        if let Some(cpu_id) = parse_first_allowed_cpu(&status) {
-            let p = Path::new("/sys/devices/system/cpu")
-                .join(format!("cpu{cpu_id}"))
-                .join("cache");
-            if p.is_dir() {
-                return Some(p);
+    let thp_pmd_bytes_before = storage.pmd_bytes();
+    let nodes = storage.nodes_mut();
+    const WINDOWS: usize = 3;
+    let duration = Duration::from_millis(if bytes >= 64 * MIB { 40 } else { 22 });
+    let mut latencies = [0.0; WINDOWS];
+    for window in &mut latencies {
+        let start = Instant::now();
+        let mut hops = 0u64;
+        while (start.elapsed() < duration || hops < 65_536) && !is_aborted() {
+            for _ in 0..512 {
+                // SAFETY: Sattolo creates a closed permutation of indices in nodes.
+                unsafe {
+                    idx = nodes.get_unchecked(idx).next as usize;
+                    idx = nodes.get_unchecked(idx).next as usize;
+                    idx = nodes.get_unchecked(idx).next as usize;
+                    idx = nodes.get_unchecked(idx).next as usize;
+                    idx = nodes.get_unchecked(idx).next as usize;
+                    idx = nodes.get_unchecked(idx).next as usize;
+                    idx = nodes.get_unchecked(idx).next as usize;
+                    idx = nodes.get_unchecked(idx).next as usize;
+                }
             }
+            hops += 4096;
         }
-    }
-    let cpu0 = Path::new("/sys/devices/system/cpu/cpu0/cache");
-    if cpu0.is_dir() {
-        return Some(cpu0.to_path_buf());
-    }
-    for id in 1..256usize {
-        let p = Path::new("/sys/devices/system/cpu")
-            .join(format!("cpu{id}"))
-            .join("cache");
-        if p.is_dir() {
-            return Some(p);
+        black_box(idx);
+        if hops == 0 || is_aborted() {
+            return None;
         }
+        *window = round2(start.elapsed().as_nanos() as f64 / hops as f64);
     }
-    None
+    latencies.sort_by(f64::total_cmp);
+    Some(MemoryLatencySample {
+        working_set_bytes: bytes as u64,
+        region,
+        latency_ns: latencies[1],
+        min_latency_ns: latencies[0],
+        max_latency_ns: latencies[2],
+        transition_ratio: None,
+        thp_advice: storage.advice,
+        thp_pmd_bytes_before,
+        thp_pmd_bytes: storage.pmd_bytes(),
+    })
 }
 
-/// 从当前进程可用 CPU 的 sysfs cache 目录动态读取真实 L1d / L2 / L3 缓存容量（兼容非 cpu0 容器 cpuset）
-pub fn detect_cache_sizes_bytes() -> (Option<usize>, Option<usize>, Option<usize>) {
-    let Some(base) = find_active_cpu_cache_dir() else {
-        return (None, None, None);
+fn mark_latency_transitions(points: &mut [MemoryLatencySample]) {
+    let backing = |point: &MemoryLatencySample| match point.stable_pmd_bytes()? {
+        0 => Some(false),
+        bytes if bytes >= point.working_set_bytes => Some(true),
+        _ => None,
     };
-    let (mut l1d, mut l2, mut l3) = (None, None, None);
-    for idx in 0..8 {
-        let dir = base.join(format!("index{idx}"));
-        if !dir.is_dir() {
-            continue;
-        }
-        let Ok(level_s) = fs::read_to_string(dir.join("level")) else {
-            continue;
-        };
-        let Ok(kind_s) = fs::read_to_string(dir.join("type")) else {
-            continue;
-        };
-        let Ok(size_s) = fs::read_to_string(dir.join("size")) else {
-            continue;
-        };
-        let kind = kind_s.trim();
-        if kind != "Data" && kind != "Unified" {
-            continue;
-        }
-        let Some(sz) = parse_sysfs_cache_size(&size_s) else {
-            continue;
-        };
-        match level_s.trim() {
-            "1" => l1d = Some(sz),
-            "2" => l2 = Some(sz),
-            "3" => l3 = Some(sz),
-            _ => {}
+    for i in 1..points.len() {
+        let previous = &points[i - 1];
+        let current = &points[i];
+        let from = backing(previous);
+        if from.is_some()
+            && from == backing(current)
+            && previous.latency_ns > 0.0
+            && current.min_latency_ns >= previous.max_latency_ns * 1.25
+        {
+            points[i].transition_ratio = Some(round2(current.latency_ns / previous.latency_ns));
         }
     }
-    (l1d, l2, l3)
-}
-
-/// 依据真实硬件缓存层级与可用内存动态规划指针追踪及带宽工作集
-pub fn plan_mem_working_sets(
-    l1d: Option<usize>,
-    l2: Option<usize>,
-    l3: Option<usize>,
-    avail_mem_bytes: u64,
-    lite_mode: bool,
-) -> MemWorkingSets {
-    let l1_bytes = l1d
-        .map(|s| (s / 2).clamp(8 * 1024, 32 * 1024))
-        .unwrap_or(16 * 1024);
-    let l2_bytes = l2
-        .map(|s| (s / 2).clamp(64 * 1024, 512 * 1024))
-        .unwrap_or(128 * 1024);
-
-    // L3 取检测容量的 50% 并限制在合理范围，避免跨 NUMA/大缓存时测偏或溢出到主存
-    let l3_bytes = if lite_mode {
-        l3.map(|s| (s / 2).clamp(1024 * 1024, 4 * 1024 * 1024))
-            .unwrap_or(4 * 1024 * 1024)
-    } else {
-        l3.map(|s| (s / 2).clamp(2 * 1024 * 1024, 16 * 1024 * 1024))
-            .unwrap_or(8 * 1024 * 1024)
-    };
-
-    // DRAM 目标为 max(64 MiB, L3 * 4) 以确保彻底击穿现代大 L3，同时严守可用内存预算防 OOM
-    let avail_cap_dram = if avail_mem_bytes > 0 {
-        ((avail_mem_bytes / 8) as usize).clamp(16 * 1024 * 1024, 256 * 1024 * 1024)
-    } else {
-        128 * 1024 * 1024
-    };
-    let dram_target = l3
-        .map(|s| s.saturating_mul(4).max(64 * 1024 * 1024))
-        .unwrap_or(64 * 1024 * 1024);
-    let dram_bytes = if lite_mode {
-        dram_target.min(24 * 1024 * 1024).min(avail_cap_dram)
-    } else {
-        dram_target.min(avail_cap_dram).max(l3_bytes * 2)
-    };
-
-    // 带宽数组（src + dst 共 2 份）：尽量超出 L3 缓存，且总占用不超过可用内存的 1/6
-    let avail_cap_bw_mb = if avail_mem_bytes > 0 {
-        ((avail_mem_bytes / (12 * 1024 * 1024)) as usize).clamp(8, 128)
-    } else {
-        64
-    };
-    let bw_target_mb = l3
-        .map(|s| ((s * 2) / (1024 * 1024)).max(32))
-        .unwrap_or(32);
-    let bw_mb = if lite_mode {
-        bw_target_mb.min(16).min(avail_cap_bw_mb)
-    } else {
-        bw_target_mb.min(avail_cap_bw_mb).max(16)
-    };
-
-    MemWorkingSets {
-        l1_bytes,
-        l2_bytes,
-        l3_bytes,
-        dram_bytes,
-        bw_mb,
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn advise_hugepage_best_effort<T>(buf: &mut [T]) {
-    let byte_len = std::mem::size_of_val(buf);
-    if byte_len >= 2 * 1024 * 1024 {
-        // SAFETY: valid slice pointer/length; MADV_HUGEPAGE is an advisory hint on Linux
-        unsafe {
-            let _ = libc::madvise(
-                buf.as_mut_ptr() as *mut libc::c_void,
-                byte_len,
-                libc::MADV_HUGEPAGE,
-            );
-        }
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn advise_hugepage_best_effort<T>(_buf: &mut [T]) {}
-
-/// 构造单个全覆盖 Sattolo 循环置换（64 字节步长），防止硬件流预取器作弊
-fn build_sattolo_ring(size_bytes: usize, seed: u64, stream_id: u64) -> Vec<CacheLineNode> {
-    let n = (size_bytes / std::mem::size_of::<CacheLineNode>()).max(64);
-    let mut order: Vec<usize> = (0..n).collect();
-    let mut rng = ChaCha8Rng::new(seed, stream_id);
-
-    for i in (1..n).rev() {
-        let j = (rng.next_u64() as usize) % i;
-        order.swap(i, j);
-    }
-
-    let mut nodes = vec![
-        CacheLineNode {
-            next: 0,
-            _pad: [0; 7],
-        };
-        n
-    ];
-    advise_hugepage_best_effort(&mut nodes);
-    for i in 0..n {
-        nodes[i].next = order[i] as u64;
-    }
-    nodes
-}
-
-fn measure_pointer_chase_ns(
-    size_bytes: usize,
-    seed: u64,
-    stream_id: u64,
-    target_duration: Duration,
-) -> f64 {
-    let nodes = build_sattolo_ring(size_bytes, seed, stream_id);
-    let n = nodes.len();
-    let mut idx = 0usize;
-
-    let warmup_hops = (n * 2).min(250_000);
-    for _ in 0..warmup_hops {
-        // SAFETY: Sattolo permutation guarantees every next index < n
-        idx = unsafe { nodes.get_unchecked(idx).next as usize };
-    }
-
-    let start = Instant::now();
-    let deadline = start + target_duration;
-    let mut total_hops = 0u64;
-
-    while Instant::now() < deadline || total_hops < 65_536 {
-        for _ in 0..512 {
-            // SAFETY: every next index < n
-            unsafe {
-                idx = nodes.get_unchecked(idx).next as usize;
-                idx = nodes.get_unchecked(idx).next as usize;
-                idx = nodes.get_unchecked(idx).next as usize;
-                idx = nodes.get_unchecked(idx).next as usize;
-                idx = nodes.get_unchecked(idx).next as usize;
-                idx = nodes.get_unchecked(idx).next as usize;
-                idx = nodes.get_unchecked(idx).next as usize;
-                idx = nodes.get_unchecked(idx).next as usize;
-            }
-        }
-        total_hops += 4096;
-    }
-    black_box(idx);
-
-    let elapsed_ns = start.elapsed().as_nanos().max(1) as f64;
-    round2(elapsed_ns / total_hops as f64)
 }
 
 #[inline(never)]
@@ -297,135 +228,211 @@ fn read_pass_u64(slice: &[u64]) -> u64 {
     (a0 ^ a1) ^ (a2 ^ a3) ^ (a4 ^ a5) ^ (a6 ^ a7)
 }
 
-fn measure_bandwidth_gbps(
+struct BandwidthSample {
+    start: Instant,
+    end: Instant,
+    passes: u64,
+}
+
+fn bandwidth_phase(barrier: &Barrier, mut pass: impl FnMut()) -> BandwidthSample {
+    barrier.wait();
+    let start = Instant::now();
+    let duration = Duration::from_millis(250);
+    let mut passes = 0;
+    while (start.elapsed() < duration || passes < 2) && !is_aborted() {
+        pass();
+        passes += 1;
+    }
+    BandwidthSample {
+        start,
+        end: Instant::now(),
+        passes,
+    }
+}
+
+fn measure_bandwidth(
     threads: usize,
     workload_cpus: &[usize],
-    total_bytes_per_array: usize,
+    bytes_per_array: usize,
     seed: u64,
-    phase_duration: Duration,
-) -> (f64, f64, f64) {
-    let n_threads = threads.clamp(1, 16);
-    let words_per_thread = ((total_bytes_per_array / 8) / n_threads).max(4096);
-    let aligned_words = (words_per_thread / 8) * 8;
-    let bytes_per_thread = aligned_words * 8;
+) -> std::io::Result<([f64; 3], bool)> {
+    let words = bytes_per_array / threads / std::mem::size_of::<u64>();
+    let per_thread_bytes = words * std::mem::size_of::<u64>();
+    let barrier = Barrier::new(threads);
+    let startup = (Mutex::new(None::<bool>), Condvar::new());
 
-    let read_barrier = Arc::new(Barrier::new(n_threads));
-    let write_barrier = Arc::new(Barrier::new(n_threads));
-    let copy_barrier = Arc::new(Barrier::new(n_threads));
+    let mut buffers = Vec::with_capacity(threads);
+    for _ in 0..threads {
+        let mut src = Vec::new();
+        let mut dst = Vec::new();
+        src.try_reserve_exact(words)
+            .map_err(std::io::Error::other)?;
+        dst.try_reserve_exact(words)
+            .map_err(std::io::Error::other)?;
+        buffers.push((src, dst));
+    }
 
-    let results: Vec<(f64, f64, f64)> = thread::scope(|s| {
-        let mut handles = Vec::with_capacity(n_threads);
-        for tid in 0..n_threads {
-            let rb = Arc::clone(&read_barrier);
-            let wb = Arc::clone(&write_barrier);
-            let cb = Arc::clone(&copy_barrier);
-
+    let results = thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(threads);
+        for (tid, (mut src, mut dst)) in buffers.into_iter().enumerate() {
+            let barrier = &barrier;
+            let (ready, notify) = &startup;
             let cpu = workload_cpus.get(tid).copied();
-            handles.push(s.spawn(move || {
-                if let Some(cpu) = cpu {
-                    let _ = yabs_sys::affinity::pin_current_thread_to_cpu(cpu);
+            let worker = thread::Builder::new().spawn_scoped(scope, move || {
+                let start = notify
+                    .wait_while(ready.lock().unwrap(), |state| state.is_none())
+                    .unwrap();
+                if *start != Some(true) {
+                    return None;
                 }
-                let init_val = seed.wrapping_add((tid as u64 + 1).wrapping_mul(0x9e37_79b9));
-                let mut src = vec![init_val; aligned_words];
-                let mut dst = vec![init_val ^ 0xA5A5_5A5A_A5A5_5A5Au64; aligned_words];
-                advise_hugepage_best_effort(&mut src);
-                advise_hugepage_best_effort(&mut dst);
-                black_box(dst[0]);
-
-                rb.wait();
-                let t0 = Instant::now();
-                let deadline = t0 + phase_duration;
-                let mut passes = 0u64;
-                let mut sink = 0u64;
-                while Instant::now() < deadline || passes < 2 {
-                    sink ^= read_pass_u64(&src);
-                    passes += 1;
+                drop(start);
+                let affinity_applied = cpu.map_or(true, |cpu| {
+                    yabs_sys::affinity::pin_current_thread_to_cpu(cpu).unwrap_or(false)
+                });
+                let init = seed.wrapping_add(tid as u64);
+                src.resize(words, init);
+                dst.resize(words, !init);
+                let read = bandwidth_phase(barrier, || {
+                    black_box(read_pass_u64(black_box(&src)));
+                });
+                let mut pattern = init;
+                let write = bandwidth_phase(barrier, || {
+                    dst.fill(pattern);
+                    black_box(&mut dst);
+                    pattern = pattern.wrapping_add(1);
+                });
+                let copy = bandwidth_phase(barrier, || {
+                    dst.copy_from_slice(black_box(&src));
+                    black_box(&mut dst);
+                });
+                Some(([read, write, copy], affinity_applied))
+            });
+            match worker {
+                Ok(handle) => handles.push(handle),
+                Err(err) => {
+                    *startup.0.lock().unwrap() = Some(false);
+                    startup.1.notify_all();
+                    return Err(err);
                 }
-                black_box(sink);
-                let read_gbps = (passes as f64 * bytes_per_thread as f64)
-                    / t0.elapsed().as_secs_f64().max(1e-6)
-                    / 1e9;
-
-                wb.wait();
-                let t1 = Instant::now();
-                let deadline = t1 + phase_duration;
-                let mut w_passes = 0u64;
-                while Instant::now() < deadline || w_passes < 2 {
-                    let pat = init_val.wrapping_add(w_passes);
-                    dst.fill(pat);
-                    black_box(dst[aligned_words - 1]);
-                    w_passes += 1;
-                }
-                let write_gbps = (w_passes as f64 * bytes_per_thread as f64)
-                    / t1.elapsed().as_secs_f64().max(1e-6)
-                    / 1e9;
-
-                cb.wait();
-                let t2 = Instant::now();
-                let deadline = t2 + phase_duration;
-                let mut c_passes = 0u64;
-                while Instant::now() < deadline || c_passes < 2 {
-                    dst.copy_from_slice(&src);
-                    black_box(dst[(c_passes as usize) & (aligned_words - 1)]);
-                    c_passes += 1;
-                }
-                let copy_gbps = (c_passes as f64 * bytes_per_thread as f64 * 2.0)
-                    / t2.elapsed().as_secs_f64().max(1e-6)
-                    / 1e9;
-
-                (read_gbps, write_gbps, copy_gbps)
-            }));
+            }
         }
+        *startup.0.lock().unwrap() = Some(true);
+        startup.1.notify_all();
         handles
             .into_iter()
-            .map(|h| h.join().unwrap_or((0.0, 0.0, 0.0)))
-            .collect()
-    });
+            .map(|worker| {
+                worker
+                    .join()
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| std::io::Error::other("memory worker stopped"))
+            })
+            .collect::<std::io::Result<Vec<_>>>()
+    })?;
 
-    let sum_r: f64 = results.iter().map(|r| r.0).sum();
-    let sum_w: f64 = results.iter().map(|r| r.1).sum();
-    let sum_c: f64 = results.iter().map(|r| r.2).sum();
-    (round2(sum_r), round2(sum_w), round2(sum_c))
+    let stats = std::array::from_fn(|phase| {
+        let start = results.iter().map(|(r, _)| r[phase].start).min().unwrap();
+        let end = results.iter().map(|(r, _)| r[phase].end).max().unwrap();
+        let passes: u64 = results.iter().map(|(r, _)| r[phase].passes).sum();
+        let bytes = passes as f64 * per_thread_bytes as f64 * if phase == 2 { 2.0 } else { 1.0 };
+        round2(bytes / end.duration_since(start).as_secs_f64().max(1e-6) / 1e9)
+    });
+    Ok((stats, results.iter().all(|(_, applied)| *applied)))
 }
 
 pub fn run_memory_benchmark(cfg: &MemBenchConfig<'_>) -> MemoryBenchResult {
-    let threads = cfg.threads.clamp(1, 16);
-    let (l1d, l2, l3) = detect_cache_sizes_bytes();
-    let ws = plan_mem_working_sets(l1d, l2, l3, cfg.avail_mem_bytes, cfg.lite_mode);
-
-    let l1_lat_ns =
-        measure_pointer_chase_ns(ws.l1_bytes, cfg.seed, 0x4D45_0001, Duration::from_millis(50));
-    let l2_lat_ns =
-        measure_pointer_chase_ns(ws.l2_bytes, cfg.seed, 0x4D45_0002, Duration::from_millis(60));
-    let l3_lat_ns =
-        measure_pointer_chase_ns(ws.l3_bytes, cfg.seed, 0x4D45_0003, Duration::from_millis(80));
-    let dram_lat_ns =
-        measure_pointer_chase_ns(ws.dram_bytes, cfg.seed, 0x4D45_0004, Duration::from_millis(120));
-
-    let (seq_read_gbps, seq_write_gbps, seq_copy_gbps) = measure_bandwidth_gbps(
+    let root = Path::new("/");
+    let page = pages::page_size();
+    let budget = memory_budget(cfg.avail_mem_bytes, page);
+    let threads = cfg.threads.max(1);
+    let bandwidth_cpus = if cfg.workload_cpus.is_empty() {
+        cfg.available_cpus
+    } else {
+        &cfg.workload_cpus[..threads.min(cfg.workload_cpus.len())]
+    };
+    let bandwidth_cache = cache::bandwidth_cache_plan(
+        root,
+        bandwidth_cpus,
         threads,
-        cfg.workload_cpus,
-        ws.bw_mb * 1024 * 1024,
-        cfg.seed,
-        Duration::from_millis(250),
+        cfg.workload_cpus.len() >= threads,
     );
-
-    MemoryBenchResult {
-        engine: "native-stream-chase (64B Sattolo)".to_string(),
-        threads_used: threads,
-        buffer_mb: ws.bw_mb as u64,
-        seq_read_gbps,
-        seq_write_gbps,
-        seq_copy_gbps,
-        l1_lat_ns,
-        l2_lat_ns,
-        l3_lat_ns,
-        dram_lat_ns,
-        l3_bypassed: l3
-            .map(|l3_bytes| ws.bw_mb.saturating_mul(1024 * 1024) >= l3_bytes.saturating_mul(2))
-            .or_else(|| if cfg.lite_mode && ws.bw_mb <= 16 { Some(false) } else { None }),
-        skipped_reason: None,
+    let bandwidth_target = bandwidth_cache.as_ref().map(|plan| plan.target_array_bytes);
+    let array_bytes = bandwidth_array_bytes(budget, threads, page, bandwidth_target);
+    let mut result = MemoryBenchResult {
+        engine: "native-stream-chase (64B Sattolo)".into(),
+        ..Default::default()
+    };
+    if array_bytes / threads < MIN_WORKING_SET {
+        result.skipped_reason = Some(format!(
+            "Memory budget cannot fit two buffers for each of {threads} workers"
+        ));
+        return result;
     }
+
+    let requested_cpu = bandwidth_cpus.first().copied();
+    let latency = thread::scope(|scope| {
+        let worker = thread::Builder::new().spawn_scoped(scope, || {
+            let cpu = requested_cpu
+                .filter(|&cpu| yabs_sys::affinity::pin_current_thread_to_cpu(cpu).unwrap_or(false));
+            let geometry = cpu
+                .map(|cpu| cache::read_cpu_cache(root, cpu).geometry)
+                .unwrap_or_default();
+            let measurements: Vec<_> = latency_working_sets(&geometry, budget)
+                .into_iter()
+                .map_while(|(bytes, region)| measure_latency(bytes, page, region, cfg.seed))
+                .collect();
+            (cpu, geometry, measurements)
+        })?;
+        worker
+            .join()
+            .map_err(|_| std::io::Error::other("memory latency worker stopped"))
+    });
+
+    let (latency_cpu, cache, mut latency) = latency.unwrap_or_default();
+    mark_latency_transitions(&mut latency);
+    let latency_at = |region| {
+        latency
+            .iter()
+            .rev()
+            .find(|p: &&MemoryLatencySample| p.region == Some(region))
+            .map(|p| p.latency_ns)
+    };
+    result.l1_lat_ns = latency_at(MemoryRegion::L1);
+    result.l2_lat_ns = latency_at(MemoryRegion::L2);
+    if cache.llc_level == Some(3) {
+        result.l3_lat_ns = latency_at(MemoryRegion::Llc);
+    }
+    result.dram_lat_ns = latency_at(MemoryRegion::Dram);
+    result.method = Some(MemoryMethod {
+        available_memory_bytes: cfg.avail_mem_bytes,
+        allocation_budget_bytes: budget as u64,
+        dram_target_bytes: dram_target(&cache),
+        bytes_per_bandwidth_array: array_bytes as u64,
+        bandwidth_llc_bytes: bandwidth_cache.map(|plan| plan.llc_bytes),
+        bandwidth_target_array_bytes: bandwidth_target,
+        latency_cpu,
+        cache,
+        latency,
+    });
+    if !is_aborted() {
+        match measure_bandwidth(threads, cfg.workload_cpus, array_bytes, cfg.seed) {
+            Ok(([read, write, copy], affinity_applied)) => {
+                result.threads_used = threads;
+                result.buffer_mb = (array_bytes / MIB) as u64;
+                result.seq_read_gbps = read;
+                result.seq_write_gbps = write;
+                result.seq_copy_gbps = copy;
+                if affinity_applied {
+                    result.l3_bypassed =
+                        bandwidth_target.map(|target| array_bytes as u64 >= target);
+                }
+            }
+            Err(err) => {
+                result.skipped_reason = Some(format!("Memory bandwidth unavailable: {err}"))
+            }
+        }
+    }
+    result
 }
 
 fn round2(v: f64) -> f64 {
@@ -436,72 +443,111 @@ fn round2(v: f64) -> f64 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parses_sysfs_cache_sizes_and_scales_working_sets() {
-        assert_eq!(parse_sysfs_cache_size("32K\n"), Some(32 * 1024));
-        assert_eq!(parse_sysfs_cache_size("25600K"), Some(25_600 * 1024));
-        assert_eq!(parse_sysfs_cache_size("32M"), Some(32 * 1024 * 1024));
-
-        // Large-L3 EPYC (32 MiB L3, 32 GiB RAM): DRAM must exceed 4x L3 = 128 MiB
-        let epyc = plan_mem_working_sets(
-            Some(32 * 1024),
-            Some(1024 * 1024),
-            Some(32 * 1024 * 1024),
-            32 * 1024 * 1024 * 1024,
-            false,
-        );
-        assert_eq!(epyc.l3_bytes, 16 * 1024 * 1024);
-        assert_eq!(epyc.dram_bytes, 128 * 1024 * 1024);
-        assert_eq!(epyc.bw_mb, 64);
-
-        // Low-RAM VPS (1 GiB RAM, lite mode): safely bounded against OOM
-        let low = plan_mem_working_sets(
-            Some(32 * 1024),
-            Some(256 * 1024),
-            Some(16 * 1024 * 1024),
-            1024 * 1024 * 1024,
-            true,
-        );
-        assert!(low.dram_bytes <= 24 * 1024 * 1024);
-        assert!(low.bw_mb <= 16);
-    }
-
-    #[test]
-    fn sattolo_ring_visits_every_node_in_a_single_cycle() {
-        let nodes = build_sattolo_ring(64 * 128, 0x5941_4253, 1);
-        assert_eq!(nodes.len(), 128);
-        let mut visited = vec![false; nodes.len()];
-        let mut cur = 0usize;
-        for _ in 0..nodes.len() {
-            assert!(!visited[cur], "cycle closed prematurely");
-            visited[cur] = true;
-            cur = nodes[cur].next as usize;
+    fn geometry() -> CacheGeometry {
+        CacheGeometry {
+            l1d_bytes: Some(32 * 1024),
+            l2_bytes: Some(MIB as u64),
+            llc_bytes: Some(96 * MIB as u64),
+            llc_level: Some(3),
         }
-        assert_eq!(cur, 0, "must return to start node after exactly N hops");
     }
 
     #[test]
-    fn memory_benchmark_smoke_produces_positive_metrics() {
-        let res = run_memory_benchmark(&MemBenchConfig {
-            seed: 0x5941_4253,
+    fn plans_four_times_llc_and_omits_dram_when_budget_cannot_fit_it() {
+        let cache = geometry();
+        assert_eq!(dram_target(&cache), 384 * MIB as u64);
+        let small = latency_working_sets(&cache, memory_budget(Some(512 * MIB as u64), 4096));
+        assert!(small
+            .iter()
+            .all(|&(bytes, region)| bytes <= 128 * MIB && region != Some(MemoryRegion::Dram)));
+        let large = latency_working_sets(&cache, memory_budget(Some(2 * 1024 * MIB as u64), 4096));
+        assert_eq!(large.last(), Some(&(384 * MIB, Some(MemoryRegion::Dram))));
+        assert!(!latency_working_sets(&CacheGeometry::default(), 128 * MIB)
+            .iter()
+            .any(|&(_, tier)| tier.is_some()));
+    }
+
+    #[test]
+    fn totals_stay_within_budget_even_for_many_threads_or_zero_headroom() {
+        for page in [4096, 65536] {
+            for available in [0u64, MIB as u64, 512 * MIB as u64, u64::MAX] {
+                for threads in [1, 4, 128] {
+                    let budget = memory_budget(Some(available), page);
+                    let array = bandwidth_array_bytes(budget, threads, page, Some(64 * MIB as u64));
+                    assert!(budget as u64 <= available / 4);
+                    assert!(2 * array <= budget);
+                    if array > 0 {
+                        assert!(2 * (array + threads * 2 * page) <= budget);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sattolo_ring_visits_every_node_in_one_cycle() {
+        let mut nodes = vec![CacheLineNode::default(); 512];
+        assert!(saturate_ring(&mut nodes, 7, 2));
+        let mut visited = vec![false; nodes.len()];
+        let mut index = 0;
+        for _ in 0..nodes.len() {
+            assert!(!visited[index]);
+            visited[index] = true;
+            index = nodes[index].next as usize;
+        }
+        assert_eq!(index, 0);
+    }
+
+    #[test]
+    fn latency_transition_uses_consistent_windows_and_page_backing() {
+        use yabs_core::metric::Metric;
+        let sample = |latency_ns, bytes, backing| MemoryLatencySample {
+            working_set_bytes: bytes,
+            region: None,
+            latency_ns,
+            min_latency_ns: latency_ns - 1.0,
+            max_latency_ns: latency_ns + 1.0,
+            transition_ratio: None,
+            thp_advice: Metric::Measured(true),
+            thp_pmd_bytes_before: backing,
+            thp_pmd_bytes: backing,
+        };
+        let mut points = [
+            sample(5.0, 4096, Metric::Measured(0)),
+            sample(10.0, 8192, Metric::Measured(0)),
+            sample(40.0, 2 << 20, Metric::Measured(2 << 20)),
+            sample(100.0, 4 << 20, Metric::default()),
+        ];
+        mark_latency_transitions(&mut points);
+        assert_eq!(points[1].transition_ratio, Some(2.0));
+        assert_eq!(points[2].transition_ratio, None);
+        assert_eq!(points[3].transition_ratio, None);
+
+        let mut points = [
+            sample(10.0, 2 << 20, Metric::Measured(2 << 20)),
+            sample(40.0, 4 << 20, Metric::Measured(4 << 20)),
+        ];
+        points[1].thp_pmd_bytes_before = Metric::Measured(0);
+        assert_eq!(points[1].stable_pmd_bytes(), None);
+        mark_latency_transitions(&mut points);
+        assert_eq!(points[1].transition_ratio, None);
+    }
+
+    #[test]
+    fn smoke_test_respects_worker_count_and_reports_actual_working_sets() {
+        let result = run_memory_benchmark(&MemBenchConfig {
+            seed: 42,
             threads: 2,
             workload_cpus: &[],
-            lite_mode: true,
-            avail_mem_bytes: 1024 * 1024 * 1024,
+            available_cpus: &[],
+            avail_mem_bytes: Some(48 * MIB as u64),
         });
-        assert!(res.skipped_reason.is_none());
-        assert!(res.seq_read_gbps > 0.0);
-        assert!(res.seq_write_gbps > 0.0);
-        assert!(res.seq_copy_gbps > 0.0);
-        assert!(res.l1_lat_ns > 0.0);
-        assert!(res.dram_lat_ns > 0.0);
-    }
-
-    #[test]
-    fn parses_first_allowed_cpu_from_proc_status() {
-        let sample = "Name:\tyabs-ng\nCpus_allowed_list:\t4-7,12\n";
-        assert_eq!(parse_first_allowed_cpu(sample), Some(4));
-        assert_eq!(parse_first_allowed_cpu("Cpus_allowed_list: 9\n"), Some(9));
-        assert_eq!(parse_first_allowed_cpu("Name: x\n"), None);
+        assert_eq!(result.threads_used, 2);
+        assert!(result.seq_copy_gbps > 0.0);
+        assert!(result.dram_lat_ns.is_none());
+        let method = result.method.unwrap();
+        assert_eq!(method.allocation_budget_bytes, 12 * MIB as u64);
+        assert!(!method.latency.is_empty());
+        assert!(method.bytes_per_bandwidth_array * 2 <= method.allocation_budget_bytes);
     }
 }

@@ -138,11 +138,13 @@ fn dynamic_table_keeps_vertical_bars_aligned_with_cjk_and_colors() {
 
 #[test]
 fn quick_vs_full_layout_detection_works() {
-    assert!(!is_full_audit_layout("Quick", false));
-    assert!(!is_full_audit_layout("Custom", false));
-    assert!(is_full_audit_layout("Full", false));
-    assert!(is_full_audit_layout("Full·GB6", false));
-    assert!(is_full_audit_layout("Quick", true));
+    use super::TerminalView;
+    assert!(!TerminalView::Auto.is_audit("Quick"));
+    assert!(!TerminalView::Auto.is_audit("Custom"));
+    assert!(TerminalView::Auto.is_audit("Full"));
+    assert!(TerminalView::Auto.is_audit("Full·GB6"));
+    assert!(TerminalView::Audit.is_audit("Quick"));
+    assert!(!TerminalView::Simple.is_audit("Full"));
 }
 
 #[test]

@@ -26,7 +26,7 @@ pub fn collect_system_fingerprint(workdir: &Path) -> SystemFingerprint {
     let cpu_info = cpu::collect_cpu_info(cg.cpuset_effective.as_deref());
     let memory = cgroup::collect_memory_info(&cg);
     let storage_info = storage::collect_storage_info(workdir);
-    let virt_info = virt::collect_virt_info();
+    let virt_info = virt::collect_with_cgroup(Path::new("/"), &cg);
 
     let distro = read_os_pretty_name();
     let uptime_secs = fs::read_to_string("/proc/uptime")
@@ -39,6 +39,10 @@ pub fn collect_system_fingerprint(workdir: &Path) -> SystemFingerprint {
         host: identity::collect_host_identity(),
         distro,
         kernel_release: identity::kernel_release(),
+        clocksource: virt::read_parsed(
+            Path::new("/sys/devices/system/clocksource/clocksource0/current_clocksource"),
+            |value| (!value.is_empty()).then(|| value.to_string()),
+        ),
         arch: std::env::consts::ARCH.to_string(),
         uptime_secs,
         cpu: cpu_info,

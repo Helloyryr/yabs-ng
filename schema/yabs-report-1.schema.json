@@ -15,7 +15,37 @@
       "required": ["tool_version", "binary_sha256", "prng_seed", "kernel_release", "arch", "isolation_mode", "redacted", "observer_cpu_overhead_pct"],
       "properties": { "observer_cpu_overhead_pct": { "$ref": "#/definitions/metric" } }
     },
-    "system": { "type": "object", "required": ["cpu", "memory", "storage", "virt", "distro"] },
+    "system": {
+      "type": "object",
+      "required": ["cpu", "memory", "storage", "virt", "distro"],
+      "properties": {
+        "virt": {
+          "type": "object",
+          "properties": {
+            "layers": {
+              "type": "object",
+              "required": ["containers", "hypervisor", "cloud", "resource_controls"],
+              "properties": {
+                "containers": { "$ref": "#/definitions/observation" },
+                "hypervisor": { "$ref": "#/definitions/observation" },
+                "cloud": { "enum": [null, "aws", "azure", "google_cloud"] },
+                "resource_controls": {
+                  "type": "object",
+                  "required": ["balloon_driver_present", "balloon_reclaimed_bytes", "ksm_enabled", "ksm_sharing_pages", "cgroup_throttled_period_pct"],
+                  "properties": {
+                    "balloon_driver_present": { "$ref": "#/definitions/boolean_metric" },
+                    "balloon_reclaimed_bytes": { "$ref": "#/definitions/metric" },
+                    "ksm_enabled": { "$ref": "#/definitions/boolean_metric" },
+                    "ksm_sharing_pages": { "$ref": "#/definitions/metric" },
+                    "cgroup_throttled_period_pct": { "$ref": "#/definitions/metric" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "preflight": { "type": "object" },
     "cpu": {
       "type": "object",
@@ -32,12 +62,58 @@
         "burst_score": { "$ref": "#/definitions/metric" },
         "sustained_p50_score": { "$ref": "#/definitions/metric" },
         "sustained_p95_floor_score": { "$ref": "#/definitions/metric" },
-        "burst_to_sustained_decay_pct": { "$ref": "#/definitions/metric" }
+        "burst_to_sustained_decay_pct": { "$ref": "#/definitions/metric" },
+        "method": {
+          "type": "object",
+          "required": ["single_warmup_ms", "multi_warmup_ms", "single_window_ms", "multi_window_ms", "multi_throughput_cv_pct"],
+          "properties": {
+            "single_warmup_ms": { "type": "integer", "minimum": 0 },
+            "multi_warmup_ms": { "type": "integer", "minimum": 0 },
+            "single_window_ms": { "type": "integer", "minimum": 0 },
+            "multi_window_ms": { "type": "integer", "minimum": 0 },
+            "multi_throughput_cv_pct": { "$ref": "#/definitions/metric" }
+          }
+        }
       }
     },
     "memory": {
       "type": ["object", "null"],
-      "properties": { "seq_copy_gbps": { "$ref": "#/definitions/nonnegative" } }
+      "properties": {
+        "seq_copy_gbps": { "$ref": "#/definitions/nonnegative" },
+        "l1_lat_ns": { "type": ["number", "null"], "minimum": 0 },
+        "l2_lat_ns": { "type": ["number", "null"], "minimum": 0 },
+        "l3_lat_ns": { "type": ["number", "null"], "minimum": 0 },
+        "dram_lat_ns": { "type": ["number", "null"], "minimum": 0 },
+        "method": {
+          "type": "object",
+          "required": ["allocation_budget_bytes", "dram_target_bytes", "bytes_per_bandwidth_array", "cache", "latency"],
+          "properties": {
+            "allocation_budget_bytes": { "type": "integer", "minimum": 0 },
+            "dram_target_bytes": { "type": "integer", "minimum": 1 },
+            "bytes_per_bandwidth_array": { "type": "integer", "minimum": 0 },
+            "bandwidth_target_array_bytes": { "type": ["integer", "null"], "minimum": 1 },
+            "cache": { "type": "object" },
+            "latency": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["working_set_bytes", "region", "latency_ns", "min_latency_ns", "max_latency_ns", "thp_advice", "thp_pmd_bytes_before", "thp_pmd_bytes"],
+                "properties": {
+                  "working_set_bytes": { "type": "integer", "minimum": 1 },
+                  "region": { "enum": [null, "l1", "l2", "llc", "dram"] },
+                  "latency_ns": { "$ref": "#/definitions/nonnegative" },
+                  "min_latency_ns": { "$ref": "#/definitions/nonnegative" },
+                  "max_latency_ns": { "$ref": "#/definitions/nonnegative" },
+                  "transition_ratio": { "type": ["number", "null"], "minimum": 1 },
+                  "thp_advice": { "$ref": "#/definitions/boolean_metric" },
+                  "thp_pmd_bytes_before": { "$ref": "#/definitions/metric" },
+                  "thp_pmd_bytes": { "$ref": "#/definitions/metric" }
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "stability": {
       "type": "object",
@@ -151,13 +227,30 @@
       }
     },
     "metric": {
+      "allOf": [
+        { "$ref": "#/definitions/observation" },
+        {
+          "if": { "properties": { "state": { "const": "measured" } } },
+          "then": { "properties": { "value": { "$ref": "#/definitions/nonnegative" } } }
+        }
+      ]
+    },
+    "boolean_metric": {
+      "allOf": [
+        { "$ref": "#/definitions/observation" },
+        {
+          "if": { "properties": { "state": { "const": "measured" } } },
+          "then": { "properties": { "value": { "type": "boolean" } } }
+        }
+      ]
+    },
+    "observation": {
       "type": "object",
       "oneOf": [
         {
           "required": ["state", "value"],
           "properties": {
-            "state": { "const": "measured" },
-            "value": { "$ref": "#/definitions/nonnegative" }
+            "state": { "const": "measured" }
           }
         },
         {

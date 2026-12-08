@@ -274,6 +274,7 @@ pub fn run_demo_verdict() -> ExitCode {
         mem_threads: 4,
         mem_copy_gbps: Some(85.0),
         mem_dram_lat_ns: Some(68.0),
+        mem_measurement_incomplete: false,
         total_disk_gib: 80.0,
         disk_4k_iops: Some(25_000.0),
         disk_low_queue_p99_ms: Some(1.2),

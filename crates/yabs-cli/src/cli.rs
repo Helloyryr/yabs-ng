@@ -35,9 +35,18 @@ pub struct RunArgs {
     /// Quick profile (default): ~10s CPU, 2s/block disk, 3-region net (when --net), zero file litter
     #[arg(long, default_value_t = false, conflicts_with = "full")]
     pub quick: bool,
-    /// Full audit profile: 30s sustained CPU, 4s/block disk, all-region net, auto HTML + JSON reports
+    /// Full profile: 30s sustained CPU, 4s/block disk, all-region net, auto JSON/HTML/Markdown
     #[arg(long, default_value_t = false, conflicts_with = "quick")]
     pub full: bool,
+    /// Show the concise terminal report, including with --full
+    #[arg(long, conflicts_with = "audit")]
+    pub simple: bool,
+    /// Show the audit terminal report using the selected benchmark profile
+    #[arg(long, conflicts_with = "simple")]
+    pub audit: bool,
+    /// Use ASCII characters and plain text in the terminal report
+    #[arg(long)]
+    pub ascii: bool,
     /// Enable network tests (failover probe + iperf3 throughput if available)
     #[arg(long, default_value_t = false, conflicts_with = "offline")]
     pub net: bool,
@@ -131,6 +140,12 @@ pub struct RunArgs {
     /// Disable automatic local HTML/SVG report generation
     #[arg(long, default_value_t = false)]
     pub no_html: bool,
+    /// Write the Markdown audit report to an explicit path
+    #[arg(long, conflicts_with = "no_md")]
+    pub md_out: Option<PathBuf>,
+    /// Disable automatic Markdown output in --full mode
+    #[arg(long)]
+    pub no_md: bool,
     /// Terminal ANSI color policy (auto respects TTY and NO_COLOR)
     #[arg(long, value_enum, default_value_t = ColorArg::Auto)]
     pub color: ColorArg,
@@ -248,6 +263,10 @@ mod tests {
             "yabs-ng",
             "run",
             "--full",
+            "--simple",
+            "--ascii",
+            "--md-out",
+            "report.md",
             "--offline",
             "--skip-disk",
             "--cpu-secs",
@@ -259,11 +278,25 @@ mod tests {
         match parsed.command {
             Commands::Run(args) => {
                 assert!(args.full);
+                assert!(args.simple);
+                assert!(args.ascii);
+                assert_eq!(args.md_out, Some(PathBuf::from("report.md")));
                 assert!(args.offline);
                 assert!(args.skip_disk);
                 assert_eq!(args.cpu_secs, Some(4));
             }
             _ => panic!("expected Run command"),
         }
+    }
+
+    #[test]
+    fn audit_view_is_independent_of_benchmark_profile() {
+        let parsed = Cli::try_parse_from(["yabs-ng", "run", "--audit"]).unwrap();
+        let Commands::Run(args) = parsed.command else {
+            panic!("expected Run command")
+        };
+        assert!(args.audit);
+        assert!(!args.full);
+        assert!(Cli::try_parse_from(["yabs-ng", "run", "--simple", "--audit"]).is_err());
     }
 }

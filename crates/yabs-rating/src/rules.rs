@@ -19,6 +19,7 @@ pub struct RatingContext<'a> {
     pub mem_threads: usize,
     pub mem_copy_gbps: Option<f64>,
     pub mem_dram_lat_ns: Option<f64>,
+    pub mem_measurement_incomplete: bool,
     pub total_disk_gib: f64,
     pub disk_4k_iops: Option<f64>,
     pub disk_low_queue_p99_ms: Option<f64>,
@@ -236,64 +237,39 @@ pub fn evaluate(ctx: &RatingContext<'_>) -> Verdict {
         detail: format!("SC {:.0}", ctx.single_score),
     };
 
-    // 2. Memory Sub-Score
-    let mut mem_warn = false;
-    let mem_sub = if let (Some(copy_gbps), Some(dram_ns)) = (ctx.mem_copy_gbps, ctx.mem_dram_lat_ns)
-    {
-        let grade = mem_grade(ctx.mem_threads, copy_gbps, dram_ns);
-
-        // 内存超售必须由内存侧指标触发（不再因 KVM 默认 virtio_balloon + CPU Steal 误报）
-        let mut mem_watch = false;
-        if (tel.balloon_or_ksm_detected && mem_psi.is_some_and(|v| v > 5.0))
-            || mem_psi.is_some_and(|v| v > 10.0)
-        {
-            flags.push("Mem Oversell");
-            mem_warn = true;
-            warnings.push(format!(
-                "Memory oversell or active pressure detected (Mem PSI {}, balloon/KSM={})",
-                fmt_opt_pct(mem_psi),
-                tel.balloon_or_ksm_detected
-            ));
-        } else if mem_psi.is_some_and(|v| v > 2.0) || dram_ns > MEM_DRAM_HIGH_LAT_NS {
-            mem_watch = true;
-            watches.push(format!(
-                "Elevated memory latency or pressure (DRAM {:.1} ns, Mem PSI {})",
-                dram_ns,
-                fmt_opt_pct(mem_psi)
-            ));
-        }
-
-        SubScore {
-            grade,
-            health: if mem_warn {
-                HealthStatus::Warn
-            } else if mem_watch {
-                HealthStatus::Watch
-            } else {
-                HealthStatus::Pass
-            },
-            detail: format!("{copy_gbps:.1} GB/s · {dram_ns:.0}ns"),
-        }
-    } else {
-        if (tel.balloon_or_ksm_detected && mem_psi.is_some_and(|v| v > 5.0))
-            || mem_psi.is_some_and(|v| v > 10.0)
-        {
-            flags.push("Mem Oversell");
-            mem_warn = true;
-            warnings.push(format!(
-                "Active memory pressure detected while memory benchmark was skipped (Mem PSI {})",
-                fmt_opt_pct(mem_psi)
-            ));
-        }
-        SubScore {
-            grade: Grade::Na,
-            health: if mem_warn {
-                HealthStatus::Warn
-            } else {
-                HealthStatus::Skip
-            },
-            detail: "skipped".to_string(),
-        }
+    // Memory pressure is independent of benchmark eligibility and is not
+    // evidence about a cloud provider's allocation policy.
+    let dram = ctx.mem_dram_lat_ns;
+    let mem_warn = mem_psi.is_some_and(|v| v > 10.0)
+        || (tel.balloon_or_ksm_detected && mem_psi.is_some_and(|v| v > 5.0));
+    let mem_watch = mem_psi.is_some_and(|v| v > 2.0) || dram.is_some_and(|v| v > MEM_DRAM_HIGH_LAT_NS);
+    if mem_warn {
+        flags.push("Memory Pressure");
+        warnings.push(format!("High system memory pressure (Mem PSI {})", fmt_opt_pct(mem_psi)));
+    } else if mem_watch {
+        let latency = dram.map_or_else(|| "N/A".to_string(), |ns| format!("{ns:.1} ns"));
+        watches.push(format!("Elevated memory latency or pressure (DRAM {latency}, system Mem PSI {})", fmt_opt_pct(mem_psi)));
+    }
+    if ctx.mem_measurement_incomplete {
+        notes.push("Memory bandwidth is ungraded because cache bypass could not be verified or the workload did not complete".into());
+    }
+    let mem_sub = SubScore {
+        grade: ctx.mem_copy_gbps.map_or(Grade::Na, |copy| mem_grade(ctx.mem_threads, copy, dram)),
+        health: if mem_warn {
+            HealthStatus::Warn
+        } else if mem_watch || ctx.mem_measurement_incomplete {
+            HealthStatus::Watch
+        } else if ctx.mem_copy_gbps.is_some() {
+            HealthStatus::Pass
+        } else {
+            HealthStatus::Skip
+        },
+        detail: match (ctx.mem_copy_gbps, dram) {
+            (Some(copy), Some(ns)) => format!("{copy:.1} GB/s · {ns:.0} ns"),
+            (Some(copy), None) => format!("{copy:.1} GB/s"),
+            (None, _) if ctx.mem_measurement_incomplete => "ungraded".into(),
+            _ => "skipped".into(),
+        },
     };
 
     // 3. Disk Sub-Score（Direct-IO 失效锁死为 [- · WATCH]）
@@ -571,6 +547,7 @@ mod tests {
             mem_avail_gib: 8.0,
             mem_threads: 4,
             mem_copy_gbps: Some(85.0),
+            mem_measurement_incomplete: false,
             mem_dram_lat_ns: Some(68.0),
             total_disk_gib: 80.0,
             disk_4k_iops: Some(25_000.0),
@@ -644,7 +621,7 @@ mod tests {
         };
         let v = evaluate(&base_ctx(&tel));
         assert_eq!(v.scorecard.memory.health, HealthStatus::Pass);
-        assert!(!v.final_title.contains("Mem Oversell"));
+        assert!(!v.final_title.contains("Memory Pressure"));
     }
 
     #[test]

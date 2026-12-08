@@ -8,10 +8,6 @@ pub(crate) fn compact_spaces(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub(crate) fn is_full_audit_layout(run_profile: &str, artifacts_present: bool) -> bool {
-    run_profile.starts_with("Full") || artifacts_present
-}
-
 pub(crate) fn wrap_plain_text(text: &str, first_avail: usize, cont_avail: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut current = String::new();
@@ -318,6 +314,14 @@ pub(crate) fn write_kv_segments(
     let indent = " ".repeat(prefix_vis);
     let avail = width.saturating_sub(prefix_vis).max(20);
     let pfx = format!("  {} ", st.dim(&format!("{label} :")));
+    if segments.iter().any(|segment| visible_width(segment) > avail) {
+        let wrapped = wrap_ansi_text(&segments.join(sep_styled), avail, avail);
+        for (i, text) in wrapped.iter().enumerate() {
+            let prefix = if i == 0 { &pfx } else { &indent };
+            let _ = writeln!(out, "{prefix}{text}");
+        }
+        return;
+    }
     let sep_vis = visible_width(sep_styled);
 
     let mut line = String::new();

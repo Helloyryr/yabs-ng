@@ -16,11 +16,11 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
         }
     }
 
-    let eff_mem_mib = fp.memory.effective_available_bytes / (1024 * 1024);
+    let eff_mem_mib = fp.memory.effective_available_bytes.map(|bytes| bytes / (1024 * 1024));
     let avail_disk_mib = fp.storage.workdir_avail_bytes / (1024 * 1024);
 
     let (cpu_engine, mut disk_test_size_mb, disk_iodepth) =
-        if eff_mem_mib > 0 && eff_mem_mib < LITE_MEM_THRESHOLD_MIB {
+        if let Some(eff_mem_mib) = eff_mem_mib.filter(|&mib| mib < LITE_MEM_THRESHOLD_MIB) {
             degraded = true;
             cpu_threads = cpu_threads.min(2);
             let disk_mb = 256u64;
@@ -30,7 +30,7 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
             ("native_lite".to_string(), disk_mb, 16usize)
         } else {
             // 内存充裕（>= 1.5 GiB 或非 Linux 开发环境返回 0）：统一按 2048 MiB / QD=32 规划，不受 aarch64 歧视
-            let target_mb = if eff_mem_mib == 0 || eff_mem_mib >= 2048 {
+            let target_mb = if eff_mem_mib.map_or(true, |mib| mib >= 2048) {
                 2048u64
             } else {
                 1024u64
@@ -89,6 +89,7 @@ mod tests {
             host: HostIdentity::default(),
             distro: "Ubuntu 24.04 LTS".to_string(),
             kernel_release: "6.8.0".to_string(),
+            clocksource: Default::default(),
             arch: arch.to_string(),
             uptime_secs: 3600,
             cpu: CpuInfo {
@@ -108,6 +109,7 @@ mod tests {
                 numa_nodes: vec![0],
                 mitigations_summary: "0 vuln".to_string(),
                 mitigations_hash: "sha256:0000".to_string(),
+                mitigations: Vec::new(),
             },
             memory: MemoryInfo {
                 total_bytes: eff_mem_gib * 1024 * 1024 * 1024,
@@ -115,7 +117,7 @@ mod tests {
                 swap_total_bytes: 0,
                 cgroup_limit_bytes: None,
                 cgroup_current_bytes: None,
-                effective_available_bytes: eff_mem_gib * 1024 * 1024 * 1024,
+                effective_available_bytes: Some(eff_mem_gib * 1024 * 1024 * 1024),
             },
             storage: StorageInfo {
                 total_local_disk_bytes: 50 * 1024 * 1024 * 1024,
@@ -129,6 +131,7 @@ mod tests {
                 virtio_balloon_present: false,
                 ksm_enabled: false,
                 oversell_signals: Vec::new(),
+                layers: None,
             },
             cgroup_cpu_quota: None,
             cgroup_v2_path: None,

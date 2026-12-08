@@ -6,15 +6,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
-use yabs_core::bench_model::CpuBenchResult;
+use yabs_core::bench_model::{CpuBenchResult, CpuMethod};
 use yabs_core::envelope::IsolationMode;
-use yabs_core::metric::Metric;
+use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 use yabs_telemetry::sampler::{start_isolated_sampler, SamplerConfig};
 use yabs_telemetry::stats::TelemetryReport;
 
 /// Native Index v2 scale divisor (honestly reported as "Native Index", never "GB6-eq")
 pub const NATIVE_OPS_PER_INDEX_PT: f64 = 24.0;
+const SINGLE_WARMUP_MS: u64 = 300;
+const MULTI_WARMUP_MS: u64 = 400;
 
 pub struct CpuBenchConfig {
     pub seed: u64,
@@ -129,7 +131,7 @@ fn run_multicore_window(
     harness_cpu: Option<usize>,
     workload_cpus: &[usize],
     multi_threads: usize,
-) -> (f64, TelemetryReport) {
+) -> (f64, TelemetryReport, u64) {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let ops_counter = Arc::new(AtomicU64::new(0));
     let pin_failed = Arc::new(AtomicBool::new(false));
@@ -163,7 +165,7 @@ fn run_multicore_window(
 
                 // 所有工作线程就绪后统一热身 400ms，消除冷启动调度抖动导致的 Burst 倒挂
                 ready_c.wait();
-                let warmup_end = Instant::now() + Duration::from_millis(400);
+                let warmup_end = Instant::now() + Duration::from_millis(MULTI_WARMUP_MS);
                 while Instant::now() < warmup_end && !crate::cmd::is_aborted() {
                     pad.run_one_op(&mut state);
                 }
@@ -202,7 +204,8 @@ fn run_multicore_window(
 
     let _ = crate::cmd::interruptible_sleep(Duration::from_secs(multi_secs));
     let mut tel_report = sampler.stop_and_collect();
-    let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
+    let elapsed = start.elapsed();
+    let elapsed_s = elapsed.as_secs_f64().max(0.001);
     let total_multi_ops = ops_counter.load(Ordering::Relaxed).saturating_sub(ops_start);
     stop_flag.store(true, Ordering::Release);
 
@@ -211,7 +214,7 @@ fn run_multicore_window(
     }
 
     tel_report.affinity_applied &= !pin_failed.load(Ordering::Relaxed);
-    (total_multi_ops as f64 / elapsed_s, tel_report)
+    (total_multi_ops as f64 / elapsed_s, tel_report, elapsed.as_millis() as u64)
 }
 
 pub fn run_cpu_benchmark(
@@ -224,7 +227,7 @@ pub fn run_cpu_benchmark(
     let (harness_cpu, workload_cpus, multi_threads) = resolve_cpu_topology(fp, plan, isolation);
 
     let single_pin = workload_cpus.first().copied();
-    let (single_ops_per_sec, single_affinity_applied) = run_single_core_window(
+    let (single_ops_per_sec, single_affinity_applied, single_window_ms) = run_single_core_window(
         cfg.seed,
         lite_mode,
         single_pin,
@@ -232,7 +235,7 @@ pub fn run_cpu_benchmark(
     );
 
     let multi_secs = cfg.multi_core_secs.max(2);
-    let (multi_ops_per_sec, mut tel_report) = run_multicore_window(
+    let (multi_ops_per_sec, mut tel_report, multi_window_ms) = run_multicore_window(
         cfg.seed,
         lite_mode,
         multi_secs,
@@ -270,6 +273,13 @@ pub fn run_cpu_benchmark(
         duration_secs: cfg.single_core_secs.max(1) + multi_secs,
         telemetry_samples: tel_report.samples.len(),
         result_url: None,
+        method: Some(CpuMethod {
+            single_warmup_ms: SINGLE_WARMUP_MS,
+            multi_warmup_ms: MULTI_WARMUP_MS,
+            single_window_ms,
+            multi_window_ms,
+            multi_throughput_cv_pct: throughput_cv(&tel_report),
+        }),
     };
 
     (result, tel_report)
@@ -287,7 +297,7 @@ pub fn run_jitter_probe(
     let (harness_cpu, workload_cpus, multi_threads) = resolve_cpu_topology(fp, plan, isolation);
     let secs = duration_secs.max(8);
 
-    let (_ops, tel_report) = run_multicore_window(
+    let (_ops, tel_report, _window_ms) = run_multicore_window(
         seed,
         lite_mode,
         secs,
@@ -318,7 +328,7 @@ fn run_single_core_window(
     lite_mode: bool,
     pin_cpu: Option<usize>,
     duration: Duration,
-) -> (f64, bool) {
+) -> (f64, bool, u64) {
     let handle = thread::Builder::new()
         .name("yabs-cpu-sc".to_string())
         .spawn(move || {
@@ -328,12 +338,13 @@ fn run_single_core_window(
             let mut pad = Scratchpad::new(seed, 0, lite_mode);
             let mut state = seed;
 
-            let warmup_end = Instant::now() + Duration::from_millis(300);
+            let warmup_end = Instant::now() + Duration::from_millis(SINGLE_WARMUP_MS);
             while Instant::now() < warmup_end {
                 pad.run_one_op(&mut state);
             }
 
-            let total_deadline = Instant::now() + duration;
+            let measurement_start = Instant::now();
+            let total_deadline = measurement_start + duration;
             let slice_len = Duration::from_millis(500);
             let mut slice_rates: Vec<f64> = Vec::new();
             while Instant::now() < total_deadline && !crate::cmd::is_aborted() {
@@ -352,7 +363,7 @@ fn run_single_core_window(
                 }
             }
             if slice_rates.is_empty() {
-                return (0.0, affinity_applied);
+                return (0.0, affinity_applied, measurement_start.elapsed().as_millis() as u64);
             }
             slice_rates.sort_by(|a, b| a.total_cmp(b));
             let mid = slice_rates.len() / 2;
@@ -361,11 +372,24 @@ fn run_single_core_window(
             } else {
                 (slice_rates[mid - 1] + slice_rates[mid]) / 2.0
             };
-            (median, affinity_applied)
+            (median, affinity_applied, measurement_start.elapsed().as_millis() as u64)
         })
         .expect("failed to spawn single-core cpu worker");
 
-    handle.join().unwrap_or((0.0, false))
+    handle.join().unwrap_or((0.0, false, 0))
+}
+
+fn throughput_cv(report: &TelemetryReport) -> Metric<f64> {
+    let rates: Vec<_> = report.samples.iter().filter_map(|sample| sample.ops_per_sec().value()).collect();
+    if rates.len() < 5 {
+        return Metric::Unavailable(UnavailReason::InsufficientSamples);
+    }
+    let mean = rates.iter().sum::<f64>() / rates.len() as f64;
+    if mean == 0.0 {
+        return Metric::Unavailable(UnavailReason::NotApplicable);
+    }
+    let variance = rates.iter().map(|rate| (rate - mean).powi(2)).sum::<f64>() / (rates.len() - 1) as f64;
+    Metric::Measured(round1(variance.sqrt() / mean * 100.0))
 }
 
 pub fn active_native_isa_tag() -> &'static str {

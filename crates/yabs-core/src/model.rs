@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use crate::metric::Metric;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HostIdentity {
@@ -36,6 +37,8 @@ pub struct CpuInfo {
     #[serde(default)]
     pub mitigations_summary: String,
     pub mitigations_hash: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mitigations: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,7 +48,7 @@ pub struct MemoryInfo {
     pub swap_total_bytes: u64,
     pub cgroup_limit_bytes: Option<u64>,
     pub cgroup_current_bytes: Option<u64>,
-    pub effective_available_bytes: u64,
+    pub effective_available_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,6 +66,87 @@ pub struct VirtInfo {
     pub virtio_balloon_present: bool,
     pub ksm_enabled: bool,
     pub oversell_signals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<VirtualizationLayers>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VirtualizationLayers {
+    /// Observed container/runtime types. The order does not imply nesting order.
+    pub containers: Metric<Vec<ContainerKind>>,
+    pub hypervisor: Metric<HypervisorKind>,
+    pub cloud: Option<CloudProvider>,
+    pub resource_controls: ResourceControls,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerKind {
+    Docker, Podman, Containerd, Kubernetes, Lxc, OpenVz, SystemdNspawn, Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HypervisorKind {
+    NoneDetected, UnknownGuest, Kvm, HyperV, Nitro, Xen, Vmware, Bhyve, VirtualBox, Parallels,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudProvider {
+    Aws, Azure, GoogleCloud,
+}
+
+impl ContainerKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Docker => "Docker",
+            Self::Podman => "Podman",
+            Self::Containerd => "containerd",
+            Self::Kubernetes => "Kubernetes",
+            Self::Lxc => "LXC",
+            Self::OpenVz => "OpenVZ",
+            Self::SystemdNspawn => "systemd-nspawn",
+            Self::Unknown => "Unknown container runtime",
+        }
+    }
+}
+
+impl HypervisorKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoneDetected => "No hypervisor detected",
+            Self::UnknownGuest => "Virtual machine (hypervisor unidentified)",
+            Self::Kvm => "KVM",
+            Self::HyperV => "Hyper-V",
+            Self::Nitro => "Nitro",
+            Self::Xen => "Xen",
+            Self::Vmware => "VMware",
+            Self::Bhyve => "bhyve",
+            Self::VirtualBox => "VirtualBox",
+            Self::Parallels => "Parallels",
+        }
+    }
+}
+
+impl CloudProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Aws => "AWS",
+            Self::Azure => "Azure",
+            Self::GoogleCloud => "Google Cloud",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResourceControls {
+    pub balloon_driver_present: Metric<bool>,
+    pub balloon_reclaimed_bytes: Metric<u64>,
+    pub ksm_enabled: Metric<bool>,
+    pub ksm_sharing_pages: Metric<u64>,
+    /// Fraction of intervals throttled since the resolved cgroup was created.
+    pub cgroup_throttled_period_pct: Metric<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +155,8 @@ pub struct SystemFingerprint {
     pub host: HostIdentity,
     pub distro: String,
     pub kernel_release: String,
+    #[serde(default)]
+    pub clocksource: Metric<String>,
     pub arch: String,
     pub uptime_secs: u64,
     pub cpu: CpuInfo,

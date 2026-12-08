@@ -304,3 +304,79 @@ pub(crate) fn format_metric<T>(
         ),
     }
 }
+
+pub(crate) fn memory_latency(value: Option<f64>) -> String {
+    value.filter(|ns| *ns > 0.0).map_or_else(|| "N/A".to_string(), |ns| format!("{ns:.2} ns"))
+}
+
+pub(crate) fn memory_region(region: Option<yabs_core::bench_model::MemoryRegion>) -> &'static str {
+    use yabs_core::bench_model::MemoryRegion;
+    match region {
+        Some(MemoryRegion::L1) => "L1d",
+        Some(MemoryRegion::L2) => "L2",
+        Some(MemoryRegion::Llc) => "LLC",
+        Some(MemoryRegion::Dram) => "DRAM working set",
+        None => "Working set",
+    }
+}
+
+pub(crate) fn memory_bandwidth_scope(bypasses_llc: Option<bool>) -> &'static str {
+    match bypasses_llc {
+        Some(true) => "Cache bypass supported by working-set size",
+        Some(false) => "Cache may contribute",
+        None => "Cache coverage unknown",
+    }
+}
+
+pub(crate) fn thp_backing(sample: &yabs_core::bench_model::MemoryLatencySample) -> String {
+    let after = format_observed_bytes(sample.thp_pmd_bytes);
+    if sample.thp_pmd_bytes_before == sample.thp_pmd_bytes {
+        after
+    } else {
+        format!("{} → {after}", format_observed_bytes(sample.thp_pmd_bytes_before))
+    }
+}
+
+fn format_observed_bytes(metric: Metric<u64>) -> String {
+    format_metric(metric, true, |bytes| {
+        if bytes == 0 { "0 B observed".to_string() } else { format_bytes(bytes) }
+    })
+}
+
+pub(crate) fn format_available_memory(bytes: Option<u64>) -> String {
+    bytes.map_or_else(|| "N/A".into(), |bytes| {
+        if bytes == 0 { "0 B".into() } else { format_bytes(bytes) }
+    })
+}
+
+pub(crate) fn virt_environment(virt: &yabs_core::model::VirtInfo, audit: bool) -> Vec<(&'static str, String)> {
+    let Some(layers) = &virt.layers else {
+        return vec![("Environment", virt.hypervisor.clone())];
+    };
+    let containers = format_metric(layers.containers.clone(), audit, |kinds| {
+        if kinds.is_empty() {
+            "None detected".to_string()
+        } else {
+            kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>().join(", ")
+        }
+    });
+    let hypervisor = format_metric(layers.hypervisor, audit, |kind| kind.as_str().to_string());
+    let mut facts = vec![("Containers", containers), ("Hypervisor", hypervisor)];
+    if let Some(cloud) = layers.cloud {
+        facts.push(("Cloud", cloud.as_str().to_string()));
+    }
+    facts
+}
+
+pub(crate) fn virt_controls(virt: &yabs_core::model::VirtInfo) -> Vec<(&'static str, String)> {
+    let Some(layers) = &virt.layers else { return Vec::new() };
+    let controls = &layers.resource_controls;
+    let on_off = |metric| format_metric(metric, true, |on| if on { "Yes" } else { "No" }.to_string());
+    vec![
+        ("Balloon driver", on_off(controls.balloon_driver_present)),
+        ("Balloon bytes", format_observed_bytes(controls.balloon_reclaimed_bytes)),
+        ("KSM scanning", on_off(controls.ksm_enabled)),
+        ("KSM sharing pages", format_metric(controls.ksm_sharing_pages, true, |pages| pages.to_string())),
+        ("Cgroup throttled periods (lifetime)", format_metric(controls.cgroup_throttled_period_pct, true, |pct| format!("{pct:.1}%"))),
+    ]
+}

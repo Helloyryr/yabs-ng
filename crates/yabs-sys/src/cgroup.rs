@@ -13,6 +13,7 @@ pub struct CgroupSnapshot {
     pub cpu_quota_cores: Option<f64>,
     pub mem_limit_bytes: Option<u64>,
     pub mem_current_bytes: Option<u64>,
+    pub mem_headroom_bytes: Option<u64>,
     pub cpuset_effective: Option<String>,
 }
 
@@ -117,7 +118,7 @@ pub fn resolve_cgroup_v2_dir_from_root(fs_root: &Path) -> Option<PathBuf> {
             let trimmed = rel.trim_start_matches('/');
             if !trimmed.is_empty() {
                 let nested = root.join(trimmed);
-                if nested.join("cpu.stat").exists() {
+                if nested.is_dir() {
                     return Some(nested);
                 }
             }
@@ -162,6 +163,8 @@ fn collect_cgroup_v2_snapshot(fs_root: &Path, dir: PathBuf) -> CgroupSnapshot {
     let cg_root = fs_root.join("sys/fs/cgroup");
     let mut cpu_quota_cores: Option<f64> = None;
     let mut mem_limit_bytes: Option<u64> = None;
+    let mut mem_headroom_bytes: Option<u64> = None;
+    let mut usage_hidden = false;
 
     // 沿 cgroup v2 祖先链向上取最严格配额（适配 systemd slice 限额）
     let mut cursor = Some(dir.as_path());
@@ -182,6 +185,12 @@ fn collect_cgroup_v2_snapshot(fs_root: &Path, dir: PathBuf) -> CgroupSnapshot {
                         Some(prev) => prev.min(lim),
                         None => lim,
                     });
+                    if let Some(usage) = read_u64(&curr.join("memory.current")) {
+                        let remaining = lim.saturating_sub(usage);
+                        mem_headroom_bytes = Some(mem_headroom_bytes.map_or(remaining, |old| old.min(remaining)));
+                    } else {
+                        usage_hidden = true;
+                    }
                 }
             }
         }
@@ -205,6 +214,7 @@ fn collect_cgroup_v2_snapshot(fs_root: &Path, dir: PathBuf) -> CgroupSnapshot {
         cpu_quota_cores,
         mem_limit_bytes,
         mem_current_bytes,
+        mem_headroom_bytes: if usage_hidden { None } else { mem_headroom_bytes },
         cpuset_effective,
     }
 }
@@ -244,6 +254,26 @@ fn collect_cgroup_v1_snapshot(fs_root: &Path) -> CgroupSnapshot {
         snap.mem_current_bytes = fs::read_to_string(mem_dir.join("memory.usage_in_bytes"))
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok());
+        let root = fs_root.join("sys/fs/cgroup");
+        let mut usage_hidden = false;
+        for path in mem_dir.ancestors().take_while(|path| *path != root) {
+            let Some(limit) = fs::read_to_string(path.join("memory.limit_in_bytes"))
+                .ok()
+                .and_then(|raw| parse_cgroup_v1_mem_limit(&raw))
+            else {
+                continue;
+            };
+            snap.mem_limit_bytes = Some(snap.mem_limit_bytes.map_or(limit, |old| old.min(limit)));
+            if let Some(usage) = read_u64(&path.join("memory.usage_in_bytes")) {
+                let remaining = limit.saturating_sub(usage);
+                snap.mem_headroom_bytes = Some(snap.mem_headroom_bytes.map_or(remaining, |old| old.min(remaining)));
+            } else {
+                usage_hidden = true;
+            }
+        }
+        if usage_hidden {
+            snap.mem_headroom_bytes = None;
+        }
     }
 
     if let Some(cpuset_dir) = resolve_cgroup_v1_controller_dir(
@@ -280,21 +310,15 @@ pub fn collect_memory_info(cg: &CgroupSnapshot) -> MemoryInfo {
 }
 
 pub fn collect_memory_info_from_root(fs_root: &Path, cg: &CgroupSnapshot) -> MemoryInfo {
-    let (total_bytes, available_bytes, swap_total_bytes) =
-        fs::read_to_string(fs_root.join("proc/meminfo"))
-            .map(|c| parse_proc_meminfo(&c))
-            .unwrap_or((0, 0, 0));
+    let meminfo = fs::read_to_string(fs_root.join("proc/meminfo")).unwrap_or_default();
+    let (total_bytes, available_bytes, swap_total_bytes) = parse_proc_meminfo(&meminfo);
+    let host_remaining = meminfo.lines()
+        .find_map(|line| extract_meminfo_kib(line, "MemAvailable:")?.checked_mul(1024));
 
-    let cg_remaining = match (cg.mem_limit_bytes, cg.mem_current_bytes) {
-        (Some(lim), Some(cur)) => Some(lim.saturating_sub(cur)),
-        (Some(lim), None) => Some(lim),
-        _ => None,
-    };
-
-    let effective_available_bytes = match (available_bytes, cg_remaining) {
-        (0, Some(r)) => r,
-        (a, Some(r)) => a.min(r),
-        (a, None) => a,
+    let effective_available_bytes = match (host_remaining, cg.mem_headroom_bytes) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (_, None) if cg.mem_limit_bytes.is_some() => None,
+        (host, group) => host.or(group),
     };
 
     MemoryInfo {
@@ -305,6 +329,10 @@ pub fn collect_memory_info_from_root(fs_root: &Path, cg: &CgroupSnapshot) -> Mem
         cgroup_current_bytes: cg.mem_current_bytes,
         effective_available_bytes,
     }
+}
+
+fn read_u64(path: &Path) -> Option<u64> {
+    fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
 #[cfg(test)]
