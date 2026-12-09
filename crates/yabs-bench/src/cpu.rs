@@ -22,6 +22,7 @@ pub const NATIVE_OPS_PER_INDEX_PT: f64 = 24.0;
 const QUICK_WARMUP_MS: u64 = 300;
 const FULL_WARMUP_MS: u64 = 800;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct CpuBenchConfig {
     pub seed: u64,
     pub full: bool,
@@ -242,6 +243,16 @@ pub fn run_cpu_benchmark(
     plan: &PreflightPlan,
     isolation: &IsolationMode,
 ) -> (CpuBenchResult, TelemetryReport) {
+    run_cpu_with_updates(cfg, fp, plan, isolation, |_, _| {})
+}
+
+pub fn run_cpu_with_updates(
+    cfg: &CpuBenchConfig,
+    fp: &SystemFingerprint,
+    plan: &PreflightPlan,
+    isolation: &IsolationMode,
+    mut update: impl FnMut(CpuBenchResult, TelemetryReport),
+) -> (CpuBenchResult, TelemetryReport) {
     let dot_kernel = DotKernel::detect();
     let placement = resolve_cpu_topology(fp, plan, isolation);
     let workload_cpus = &placement.workload_cpus;
@@ -274,6 +285,23 @@ pub fn run_cpu_benchmark(
         slice_width,
     );
 
+    let single = SliceStats::new(&single_rates);
+    if single_window_ms > 0 && !single_rates.is_empty() {
+        let mut telemetry = yabs_telemetry::stats::summarize(Vec::new(), false, Metric::default(), single_affinity_applied);
+        telemetry.summary.idle_cpu_psi_pct = Some(idle_psi);
+        telemetry.summary.single_core_cpu_psi_pct = Some(single_psi);
+        update(CpuBenchResult {
+            engine: "native (single-core completed)".into(),
+            score_label: format!("Native Index · {}", dot_kernel.kind.as_str()),
+            score_scale: Some(ScoreScale::NativeIndex),
+            single_core_ops_per_sec: round1(single.median),
+            single_core_score: round1(single.median / NATIVE_OPS_PER_INDEX_PT),
+            sc_cv_pct: single.cv,
+            duration_secs: single_window_ms.div_ceil(1000),
+            ..Default::default()
+        }, telemetry);
+    }
+
     let multi_secs = cfg.multi_core_secs.max(2);
     let (mut tel_report, multi_window_ms) = run_multicore_window(
         cfg.seed,
@@ -288,7 +316,6 @@ pub fn run_cpu_benchmark(
     tel_report.affinity_applied &= single_affinity_applied;
     let isa_tag = dot_kernel.kind.as_str();
     let multi_rates = multi_slice_rates(&tel_report, cfg.full);
-    let single = SliceStats::new(&single_rates);
     let multi = SliceStats::new(&multi_rates);
     let summary = &mut tel_report.summary;
     summary.idle_cpu_psi_pct = Some(idle_psi);

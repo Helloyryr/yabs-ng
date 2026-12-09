@@ -21,7 +21,7 @@ pub fn render_markdown(report: &ReportV1) -> String {
             out,
             "| {area} | {} | {} |",
             score.grade,
-            score.health.as_str()
+            score.status_label()
         );
     }
     if !verdict.warnings.is_empty() || !verdict.watches.is_empty() {

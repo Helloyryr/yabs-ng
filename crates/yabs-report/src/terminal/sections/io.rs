@@ -63,6 +63,14 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
             profile.push(format!("Fallback: native-direct-mt ({reason})"));
         }
         write_kv_segments(out, width, compact, st, "Profile", &profile, sep);
+        if let Some(adaptive) = &report.disk.adaptive_profile {
+            let estimates = [
+                format!("{} · {} → {} MiB", adaptive.speed_class, adaptive.requested_mib, adaptive.actual_mib),
+                format!("Probe write {}", format_metric(adaptive.estimated_write_mbps, true, |v| format!("{v:.1} MB/s"))),
+                format!("Probe read {}", format_metric(adaptive.estimated_read_iops, true, |v| format!("{v:.0} IOPS"))),
+            ];
+            write_kv_segments(out, width, compact, st, "Disk sizing", &estimates, sep);
+        }
         let latency = report
             .disk
             .latency_4k
@@ -132,6 +140,20 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
     let st = ctx.st;
 
     // 5. NETWORK
+    if let Some(stack) = &report.network.local_stack {
+        let metrics = [
+            format!("TCP {}", format_metric(stack.congestion_control.clone(), true, |v| v)),
+            format!("qdisc {}", format_metric(stack.default_qdisc.clone(), true, |v| v)),
+            format!("MTU {}", format_metric(stack.active_mtu.clone(), true, |links| {
+                if links.is_empty() { "N/A".into() } else {
+                    links.iter().map(|link| format!("{} {}", link.interface, link.mtu)).collect::<Vec<_>>().join(", ")
+                }
+            })),
+            format!("IPv4 route {}", format_metric(stack.ipv4_route, true, |v| if v { "available" } else { "absent" }.into())),
+            format!("IPv6 route {}", format_metric(stack.ipv6_route, true, |v| if v { "available" } else { "absent" }.into())),
+        ];
+        write_kv_segments(out, width, compact, st, "Local stack", &metrics, &ctx.sep);
+    }
     if report.network.offline_skipped {
         let line = format!(
             "{} {}",
@@ -145,13 +167,17 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
         } else {
             let _ = writeln!(out, "{line}");
         }
-    } else if report.network.iperf3_used {
+    } else if report.network.has_throughput() {
         write_section_header(
             out,
             width,
             compact,
             st,
-            "▸ NETWORK THROUGHPUT (Failover Probe + iperf3 -P 8 Dual-Stack)",
+            if report.network.nodes.iter().any(|node| matches!(node.engine.as_deref(), Some("http" | "https"))) {
+                "▸ NETWORK THROUGHPUT (HTTP(S) / iperf3)"
+            } else {
+                "▸ NETWORK THROUGHPUT (Failover Probe + iperf3 -P 8 Dual-Stack)"
+            },
         );
         if compact {
             render_net_compact_cards(out, width, st, true, &report.network.nodes);

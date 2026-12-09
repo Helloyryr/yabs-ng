@@ -160,6 +160,8 @@ fn narrow_compact_cards_never_overflow_terminal_width() {
         access_pattern: None,
     }];
     let nodes = vec![NetworkNodeProbe {
+        rtt: None,
+        engine: None,
         region: "EU-West".to_string(),
         provider: "Clouvider".to_string(),
         host: "lon.speedtest.clouvider.net".to_string(),

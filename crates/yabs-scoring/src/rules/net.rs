@@ -1,6 +1,6 @@
 use super::{Findings, RatingContext};
 use crate::thresholds::{net_iperf3_grade, NET_RETR_WARN, NET_RETR_WATCH, NET_RTT_WATCH_MS};
-use yabs_core::rating::{Grade, HealthStatus, SubScore};
+use yabs_core::rating::{Grade, HealthStatus, SubScore, UNVERIFIED_NETWORK};
 
 pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubScore {
     let Findings {
@@ -9,43 +9,38 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
         watches,
         ..
     } = findings;
+    if !ctx.net_offline && (ctx.net_unverified || (ctx.net_total_nodes > 0 && ctx.net_failed_nodes == ctx.net_total_nodes)) {
+        watches.push(UNVERIFIED_NETWORK.into());
+        return SubScore { grade: Grade::Na, health: HealthStatus::Watch, detail: UNVERIFIED_NETWORK.into() };
+    }
     if ctx.net_offline || ctx.net_total_nodes == 0 {
         SubScore {
             grade: Grade::Na,
             health: HealthStatus::Skip,
             detail: "offline".to_string(),
         }
-    } else if !ctx.net_iperf3_used {
-        let all_failed = ctx.net_failed_nodes == ctx.net_total_nodes;
+    } else if !ctx.net_throughput_used {
         let partial_failed = ctx.net_failed_nodes > 0;
         let high_rtt = ctx
             .net_median_rtt_ms
             .map(|r| r > NET_RTT_WATCH_MS)
             .unwrap_or(false);
 
-        if all_failed {
-            flags.push("Net Degraded");
-            warnings.push(format!(
-                "All {} regional network endpoints failed or circuit-broke",
-                ctx.net_total_nodes
-            ));
-        } else if partial_failed {
+        if partial_failed {
             watches.push(format!(
                 "{} of {} regional endpoints failed TCP health probe",
                 ctx.net_failed_nodes, ctx.net_total_nodes
             ));
         } else if high_rtt {
             watches.push(format!(
-                "High regional TCP latency observed (median {:.1} ms); install iperf3 for bandwidth grading",
+                "High regional TCP latency observed (median {:.1} ms)",
                 ctx.net_median_rtt_ms.unwrap_or(0.0)
             ));
         }
 
         SubScore {
             grade: Grade::Rtt,
-            health: if all_failed {
-                HealthStatus::Warn
-            } else if partial_failed || high_rtt {
+            health: if partial_failed || high_rtt {
                 HealthStatus::Watch
             } else {
                 HealthStatus::Pass

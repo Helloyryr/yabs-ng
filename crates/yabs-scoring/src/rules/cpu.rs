@@ -25,7 +25,10 @@ pub(super) fn evaluate(
         .first()
         .map_or(HealthStatus::Pass, |signal| signal.2);
     let mut cpu_warn = contention == HealthStatus::Warn;
-    let mut cpu_watch = contention == HealthStatus::Watch || ctx.unoptimized_cpu;
+    let mut cpu_watch = contention == HealthStatus::Watch || ctx.unoptimized_cpu || ctx.single_score <= 0.0;
+    if ctx.single_score <= 0.0 {
+        watches.push("CPU measurement incomplete".into());
+    }
     if ctx.unoptimized_cpu {
         watches.push("CPU score is ungraded because the benchmark build has opt-level=0".into());
     }

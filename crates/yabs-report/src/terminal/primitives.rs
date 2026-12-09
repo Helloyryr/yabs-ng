@@ -450,7 +450,7 @@ pub(crate) fn format_subscore_badge(st: Styler, name: &str, sub: &SubScore) -> S
     let badge = if sub.health == HealthStatus::Skip {
         st.dim("[SKIP]")
     } else {
-        let raw = format!("[{} · {}]", sub.grade.as_str(), sub.health.as_str());
+        let raw = format!("[{} · {}]", sub.grade.as_str(), sub.status_label());
         match sub.health {
             HealthStatus::Pass => st.bold_green(&raw),
             HealthStatus::Watch => st.bold_yellow(&raw),

@@ -105,6 +105,8 @@ pub fn render_terminal_with_options(
         } else {
             "Net-iperf3 (No-Upload)"
         }
+    } else if report.network.has_throughput() {
+        "Net-HTTP(S)"
     } else if uploaded {
         "Net-RTT (GB-Upload)"
     } else {

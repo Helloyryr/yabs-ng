@@ -107,6 +107,18 @@ pub struct SubScore {
     pub detail: String,
 }
 
+pub const UNVERIFIED_NETWORK: &str = "Public test endpoints unreachable";
+
+impl SubScore {
+    pub fn status_label(&self) -> &'static str {
+        if self.health == HealthStatus::Watch && self.grade == Grade::Na && self.detail == UNVERIFIED_NETWORK {
+            "UNVERIFIED"
+        } else {
+            self.health.as_str()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Scorecard {
     pub cpu: SubScore,

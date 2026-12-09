@@ -308,11 +308,14 @@ fn collect_cgroup_v1_snapshot(fs_root: &Path) -> CgroupSnapshot {
         &["cpuset"],
         "cpuset.cpus",
     ) {
-        snap.cpuset_effective = fs::read_to_string(cpuset_dir.join("cpuset.effective_cpus"))
-            .or_else(|_| fs::read_to_string(cpuset_dir.join("cpuset.cpus")))
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        let controllers = fs_root.join("sys/fs/cgroup");
+        snap.cpuset_effective = cpuset_dir.ancestors().take_while(|path| *path != controllers)
+            .flat_map(|path| ["cpuset.effective_cpus", "cpuset.cpus"].map(|name| path.join(name)))
+            .find_map(|file| {
+                let value = fs::read_to_string(file).ok()?;
+                let cpus = value.trim();
+                (!cpus.is_empty()).then(|| cpus.to_owned())
+            });
     }
 
     snap

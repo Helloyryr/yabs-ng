@@ -224,6 +224,9 @@ pub(crate) fn format_metric<T>(
                 UnavailReason::InvalidData => "invalid data",
                 UnavailReason::CounterReset => "counter reset",
                 UnavailReason::InsufficientSamples => "too few samples",
+                UnavailReason::InsufficientMemory => "insufficient memory",
+                UnavailReason::InsufficientDiskSpace => "insufficient disk space",
+                UnavailReason::BudgetExceeded => "wall-clock budget reached",
                 UnavailReason::NotApplicable => "not applicable",
             }
         ),

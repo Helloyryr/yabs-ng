@@ -2,9 +2,15 @@ name: CI
 
 on:
   push:
-    branches: [main, codex/v0.8.0-metrology]
+    branches: [main, codex/v0.8.0-metrology, codex/v0.8.1-survival]
     tags: ['v*']
   pull_request:
+  workflow_dispatch:
+    inputs:
+      real_network:
+        description: Run the public HTTPS smoke test
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -407,6 +413,85 @@ jobs:
           trap - EXIT
           test "$rc" -eq 130
           test -z "$(ls -A /tmp/yabs-rob-4)"
+
+  hostile-constraints:
+    needs: test-and-repro
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: yabs-ng-ci-dist
+          path: dist
+      - name: Run Quick and Audit under 1 CPU, 256 MiB and default seccomp
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y python3-jsonschema
+          chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
+          base="$RUNNER_TEMP/hostile-yabs"
+          mkdir -p "$base/work" "$base/results" "$base/restricted"
+          trap 'docker rm -f yabs-hostile-quick yabs-hostile-audit >/dev/null 2>&1 || true' EXIT
+          for mode in quick audit; do
+            name="yabs-hostile-$mode"
+            started=$SECONDS
+            timeout 44s docker run --name "$name" --network none --read-only --cpus=1 --memory=256m --memory-swap=256m --pids-limit=64 \
+              --cap-drop=ALL --security-opt no-new-privileges \
+              -e TMPDIR=/work -e YABS_WIDTH=88 \
+              -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
+              -v "$base/restricted:/restricted:ro" -v "$base/work:/work" -v "$base/results:/results" \
+              ubuntu:24.04 sh -eu -c 'grep -Eq "^Seccomp:[[:space:]]+2$" /proc/self/status
+                exec yabs-ng run "--$1" --work-dir /restricted --color never --json-out "/results/$1.json"' yabs "$mode" > "$base/results/$mode.txt"
+            test "$((SECONDS - started))" -lt 45
+            test "$(docker inspect --format '{{.State.OOMKilled}}' "$name")" = false
+            /usr/bin/python3 ops/verify_report_contract.py "$base/results/$mode.json" \
+              --terminal "$base/results/$mode.txt" --width 88 --disk-dir "$base/work" --platform linux
+            python3 - "$base/results/$mode.json" <<'PY'
+          import json, sys
+          report = json.load(open(sys.argv[1]))
+          assert report["network"]["offline_skipped"]
+          assert report["timings"]["total_ms"] < 45000
+          assert report["system"]["memory"]["cgroup_limit_bytes"] == 256 * 1024 * 1024
+          assert any(note.startswith("/restricted unavailable") for note in report["preflight"]["notes"])
+          PY
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hostile-constraints-reports
+          path: ${{ runner.temp }}/hostile-yabs/results
+
+  real-network-smoke:
+    if: github.event_name == 'workflow_dispatch' && inputs.real_network
+    needs: test-and-repro
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: yabs-ng-ci-dist
+          path: dist
+      - name: Run opt-in HTTPS measurement
+        run: |
+          chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
+          cat > "$RUNNER_TEMP/public-endpoint.json" <<'JSON'
+          {"version":1,"nodes":[{"region":"Global","provider":"Cloudflare","protocol":"https","url":"https://speed.cloudflare.com/__down?bytes=8000000"}]}
+          JSON
+          mkdir -p "$RUNNER_TEMP/real-network"
+          YABS_WIDTH=88 dist/yabs-ng-x86_64-unknown-linux-musl run --quick --net --net-manifest "$RUNNER_TEMP/public-endpoint.json" \
+            --skip-disk --skip-mem --cpu-secs 2 --max-duration 25 --color never --json-out "$RUNNER_TEMP/real-network/report.json" \
+            > "$RUNNER_TEMP/real-network/report.txt"
+          python3 - "$RUNNER_TEMP/real-network/report.json" <<'PY'
+          import json,sys
+          report=json.load(open(sys.argv[1]))
+          assert any(n.get("engine") == "https" and (n.get("recv_mbps") or 0) > 0 for n in report["network"]["nodes"]), report["network"]
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-network-smoke
+          path: ${{ runner.temp }}/real-network
 
   arm64-native:
     needs: test-and-repro

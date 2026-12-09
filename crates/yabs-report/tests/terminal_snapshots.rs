@@ -182,6 +182,7 @@ fn quick_pass_fixture() -> ReportV1 {
             method: None,
         },
         memory: Some(MemoryBenchResult {
+            unavailable_reason: None,
             engine: "native-stream-chase (64B Sattolo)".to_string(),
             threads_used: 1,
             buffer_mb: 16,
@@ -255,6 +256,8 @@ fn quick_pass_fixture() -> ReportV1 {
                     .to_string(),
         },
         disk: DiskBenchResult {
+            adaptive_profile: None,
+            unavailable_reason: None,
             engine_fallback_reason: None,
             latency_4k: vec![yabs_core::bench_model::DiskLatencyProbe {
                 iodepth: 1,
@@ -323,6 +326,8 @@ fn quick_pass_fixture() -> ReportV1 {
             ],
         },
         network: NetworkBenchResult {
+            unverified: None,
+            local_stack: None,
             offline_skipped: false,
             iperf3_used: false,
             note: Some(
@@ -331,6 +336,8 @@ fn quick_pass_fixture() -> ReportV1 {
             ),
             nodes: vec![
                 NetworkNodeProbe {
+                    rtt: None,
+                    engine: None,
                     region: "EU-West".to_string(),
                     provider: "Clouvider".to_string(),
                     host: "lon.speedtest.clouvider.net".to_string(),
@@ -346,6 +353,8 @@ fn quick_pass_fixture() -> ReportV1 {
                     status: "rtt/v6".to_string(),
                 },
                 NetworkNodeProbe {
+                    rtt: None,
+                    engine: None,
                     region: "US-East".to_string(),
                     provider: "Leaseweb".to_string(),
                     host: "speedtest.nyc1.us.leaseweb.net".to_string(),
@@ -361,6 +370,8 @@ fn quick_pass_fixture() -> ReportV1 {
                     status: "rtt/v6".to_string(),
                 },
                 NetworkNodeProbe {
+                    rtt: None,
+                    engine: None,
                     region: "AP-East".to_string(),
                     provider: "Leaseweb".to_string(),
                     host: "speedtest.sin1.sg.leaseweb.net".to_string(),
@@ -384,6 +395,7 @@ fn quick_pass_fixture() -> ReportV1 {
             disk_ms: 10_300,
             network_ms: 181,
             total_ms: 22_400,
+            ..Default::default()
         },
     }
 }
@@ -474,6 +486,7 @@ fn full_warn_fixture() -> ReportV1 {
     r.cpu.duration_secs = 30;
 
     r.memory = Some(MemoryBenchResult {
+        unavailable_reason: None,
         engine: "native-stream-chase (64B Sattolo)".to_string(),
         threads_used: 4,
         buffer_mb: 64,
@@ -547,11 +560,15 @@ fn full_warn_fixture() -> ReportV1 {
     r.disk.blocks[3].latency_p99_ms = 354.42;
 
     r.network = NetworkBenchResult {
+        unverified: None,
+        local_stack: None,
         offline_skipped: false,
         iperf3_used: true,
         note: None,
         nodes: vec![
             NetworkNodeProbe {
+                rtt: None,
+                engine: None,
                 region: "EU-West".to_string(),
                 provider: "Clouvider".to_string(),
                 host: "lon.speedtest.clouvider.net".to_string(),
@@ -567,6 +584,8 @@ fn full_warn_fixture() -> ReportV1 {
                 status: "partial/v4".to_string(),
             },
             NetworkNodeProbe {
+                rtt: None,
+                engine: None,
                 region: "US-East".to_string(),
                 provider: "Leaseweb".to_string(),
                 host: "speedtest.nyc1.us.leaseweb.net".to_string(),
@@ -582,6 +601,8 @@ fn full_warn_fixture() -> ReportV1 {
                 status: "ok/v4".to_string(),
             },
             NetworkNodeProbe {
+                rtt: None,
+                engine: None,
                 region: "AP-East".to_string(),
                 provider: "Leaseweb".to_string(),
                 host: "speedtest.sin1.sg.leaseweb.net".to_string(),
@@ -653,6 +674,7 @@ fn full_warn_fixture() -> ReportV1 {
         disk_ms: 16_400,
         network_ms: 37_200,
         total_ms: 86_008,
+            ..Default::default()
     };
 
     r
@@ -717,6 +739,7 @@ fn cpu_only_fixture() -> ReportV1 {
         disk_ms: 0,
         network_ms: 0,
         total_ms: 4_702,
+            ..Default::default()
     };
     r
 }

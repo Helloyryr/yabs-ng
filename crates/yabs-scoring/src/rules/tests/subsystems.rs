@@ -2,6 +2,20 @@ use super::*;
 use yabs_core::rating::{Grade, HealthStatus};
 
 #[test]
+fn unavailable_endpoints_do_not_downgrade_the_host() {
+    let tel = StabilityTelemetry::default();
+    let mut ctx = base_ctx(&tel);
+    ctx.net_offline = false;
+    ctx.net_unverified = true;
+    ctx.net_total_nodes = 2;
+    ctx.net_failed_nodes = 2;
+    let verdict = evaluate_context(&ctx);
+    assert!(!verdict.downgraded);
+    assert_eq!(verdict.scorecard.network.grade, Grade::Na);
+    assert_eq!(verdict.scorecard.network.status_label(), "UNVERIFIED");
+}
+
+#[test]
 fn buffered_page_cache_disk_locks_grade_to_ungraded_watch() {
     let tel = StabilityTelemetry::default();
     let mut ctx = base_ctx(&tel);
@@ -53,7 +67,7 @@ fn rtt_only_uses_rtt_badge_and_flags_high_latency() {
     let tel = StabilityTelemetry::default();
     let mut ctx = base_ctx(&tel);
     ctx.net_offline = false;
-    ctx.net_iperf3_used = false;
+    ctx.net_throughput_used = false;
     ctx.net_total_nodes = 3;
     ctx.net_median_rtt_ms = Some(120.0);
     let v_ok = evaluate_context(&ctx);
@@ -95,7 +109,7 @@ fn partial_and_busy_iperf3_nodes_cap_grade_and_surface_watch() {
     let tel = StabilityTelemetry::default();
     let mut ctx = base_ctx(&tel);
     ctx.net_offline = false;
-    ctx.net_iperf3_used = true;
+    ctx.net_throughput_used = true;
     ctx.net_peak_mbps = Some(826.0);
     ctx.net_median_mbps = Some(284.0);
     ctx.net_max_retransmits = Some(420);
@@ -113,7 +127,7 @@ fn heavy_network_retransmits_surface_in_verdict_and_net_scorecard() {
     let tel = StabilityTelemetry::default();
     let mut ctx = base_ctx(&tel);
     ctx.net_offline = false;
-    ctx.net_iperf3_used = true;
+    ctx.net_throughput_used = true;
     ctx.net_peak_mbps = Some(667.0);
     ctx.net_median_mbps = Some(420.0);
     ctx.net_max_retransmits = Some(31_131);

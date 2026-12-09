@@ -2,8 +2,8 @@
 
 The canonical wire format is the JSON object written by `yabs-ng run --json-out`.
 The [Draft 7 schema](yabs-report-1.schema.json) covers reports in schema major 1.
-The current development build emits schema `1.4.0`, tool version `0.8.0-dev`
-and suite revision `8`. Schema versions identify report formats, while suite
+The current development build emits schema `1.4.0`, tool version `0.8.1-dev`
+and suite revision `9`. Schema versions identify report formats, while suite
 revisions identify measurement methods. The project's 1.0 stability commitment
 will follow cross-platform validation.
 
@@ -28,3 +28,5 @@ will follow cross-platform validation.
 The [fixtures](fixtures) exercise Linux grading and all three observation states, macOS with missing Linux telemetry, and previous v1.1 reports. Rust tests replay the scoring and test the JSON representation. The report crate uses the macOS fixture for its terminal snapshots.
 
 Additional cloud names use the optional `system.virt.layers.additional_cloud` field. The closed v1 `cloud` enum and existing grade spellings remain stable.
+
+Suite revision 9 adds supervised stage budgets, adaptive disk sizing, and opt-in native HTTP(S) network measurements. Headroom limits, measurement state and network endpoint eligibility are recorded in the report.

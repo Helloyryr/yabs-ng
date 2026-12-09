@@ -53,6 +53,12 @@ pub struct RunArgs {
     /// Force strictly offline mode (zero network requests, even with --full)
     #[arg(long, visible_alias = "skip-net", default_value_t = false, conflicts_with_all = ["net", "upload", "fetch_tools", "gb"])]
     pub offline: bool,
+    /// Limit the total benchmark wall clock in seconds
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400))]
+    pub max_duration: Option<u64>,
+    /// Versioned network endpoint manifest from a local file or HTTPS URL
+    #[arg(long)]
+    pub net_manifest: Option<String>,
     /// Reduce network locations to 3 primary regions (EU-West, US-East, AP-East)
     #[arg(short = 'r', long, default_value_t = false, conflicts_with = "all_regions")]
     pub reduce_net: bool,
@@ -111,10 +117,10 @@ pub struct RunArgs {
     #[arg(long)]
     pub isolate: bool,
     /// Override disk test file size in MiB (default determined by preflight guard)
-    #[arg(long)]
+    #[arg(long, visible_alias = "disk-size")]
     pub disk_mb: Option<u64>,
     /// Directory for temporary disk benchmark file (auto-avoids tmpfs/NFS by default)
-    #[arg(long)]
+    #[arg(long, visible_alias = "work-dir")]
     pub disk_dir: Option<PathBuf>,
     /// Force built-in native io_uring / multi-thread O_DIRECT disk engine even if fio is available
     #[arg(long, default_value_t = false)]
@@ -157,7 +163,7 @@ pub struct RunArgs {
 #[derive(Subcommand)]
 pub enum Commands {
     /// Run deterministic benchmark suite (default: --quick zero-litter; pass --full for deep audit)
-    Run(RunArgs),
+    Run(Box<RunArgs>),
     /// Inspect hardware ABI, cgroup quotas, isolation plan and preflight guard
     InspectEnv {
         #[arg(long, default_value_t = 0x5941_4253, value_parser = parse_seed)]

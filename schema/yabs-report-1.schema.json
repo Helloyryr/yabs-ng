@@ -252,6 +252,7 @@
         "seq_read_gbps": { "$ref": "#/definitions/nonnegative" },
         "seq_write_gbps": { "$ref": "#/definitions/nonnegative" },
         "seq_copy_gbps": { "$ref": "#/definitions/nonnegative" },
+        "unavailable_reason": { "$ref": "#/definitions/unavailability" },
         "l3_bypassed": { "type": ["boolean", "null"] },
         "skipped_reason": { "$ref": "#/definitions/optional_string" },
         "l1_lat_ns": { "type": ["number", "null"], "minimum": 0 },
@@ -378,6 +379,20 @@
       "properties": {
         "engine": { "type": "string" },
         "engine_fallback_reason": { "type": "string" },
+        "unavailable_reason": { "$ref": "#/definitions/unavailability" },
+        "adaptive_profile": {
+          "type": "object",
+          "required": ["requested_mib", "actual_mib", "estimated_write_mbps", "estimated_read_iops", "speed_class", "adaptive_downscaled", "space_limited"],
+          "properties": {
+            "requested_mib": { "$ref": "#/definitions/count" },
+            "actual_mib": { "$ref": "#/definitions/count" },
+            "estimated_write_mbps": { "$ref": "#/definitions/metric" },
+            "estimated_read_iops": { "$ref": "#/definitions/metric" },
+            "speed_class": { "enum": ["standard", "medium", "slow", "unverified"] },
+            "adaptive_downscaled": { "type": "boolean" },
+            "space_limited": { "type": "boolean" }
+          }
+        },
         "queue_depth": { "type": "string" },
         "effective_iodepth": { "$ref": "#/definitions/count" },
         "engine_tier": { "enum": ["FioAsync", "NativeUring", "NativeMt", "FioPsync", "Unknown"] },
@@ -428,6 +443,18 @@
       "properties": {
         "offline_skipped": { "type": "boolean" },
         "iperf3_used": { "type": "boolean" },
+        "unverified": { "type": "boolean" },
+        "local_stack": {
+          "type": "object",
+          "required": ["congestion_control", "default_qdisc", "active_mtu", "ipv4_route", "ipv6_route"],
+          "properties": {
+            "congestion_control": { "$ref": "#/definitions/observation" },
+            "default_qdisc": { "$ref": "#/definitions/observation" },
+            "active_mtu": { "$ref": "#/definitions/observation" },
+            "ipv4_route": { "$ref": "#/definitions/observation" },
+            "ipv6_route": { "$ref": "#/definitions/observation" }
+          }
+        },
         "note": { "$ref": "#/definitions/optional_string" },
         "nodes": {
           "type": "array",
@@ -446,6 +473,19 @@
               "send_retransmits": { "$ref": "#/definitions/optional_count" },
               "recv_retransmits": { "$ref": "#/definitions/optional_count" },
               "failover_used": { "type": "boolean" },
+              "engine": { "type": "string" },
+              "rtt": {
+                "type": "object",
+                "required": ["min_ms", "p50_ms", "p95_ms", "jitter_ms", "attempts", "failures"],
+                "properties": {
+                  "min_ms": { "$ref": "#/definitions/nonnegative" },
+                  "p50_ms": { "$ref": "#/definitions/nonnegative" },
+                  "p95_ms": { "$ref": "#/definitions/nonnegative" },
+                  "jitter_ms": { "$ref": "#/definitions/nonnegative" },
+                  "attempts": { "type": "integer", "minimum": 1, "maximum": 5 },
+                  "failures": { "type": "integer", "minimum": 0, "maximum": 4 }
+                }
+              },
               "status": { "type": "string" }
             }
           }
@@ -460,11 +500,31 @@
         "memory_ms": { "$ref": "#/definitions/count" },
         "disk_ms": { "$ref": "#/definitions/count" },
         "network_ms": { "$ref": "#/definitions/count" },
-        "total_ms": { "$ref": "#/definitions/count" }
+        "total_ms": { "$ref": "#/definitions/count" },
+        "budget_capped": { "type": "boolean" },
+        "stages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["stage", "state", "elapsed_ms"],
+            "properties": {
+              "stage": { "type": "string" },
+              "state": { "enum": ["completed", "skipped", "budget_capped", "failed"] },
+              "elapsed_ms": { "$ref": "#/definitions/count" }
+            }
+          }
+        }
       }
     }
   },
   "definitions": {
+    "unavailability": {
+      "enum": [
+        "kernel_unexposed", "unsupported_platform", "read_failed", "invalid_data",
+        "counter_reset", "insufficient_samples", "not_applicable", "insufficient_memory",
+        "insufficient_disk_space", "budget_exceeded"
+      ]
+    },
     "nonnegative": { "type": "number", "minimum": 0 },
     "optional_nonnegative": { "type": ["number", "null"], "minimum": 0 },
     "count": { "type": "integer", "minimum": 0 },
@@ -562,12 +622,7 @@
           "required": ["state", "value"],
           "properties": {
             "state": { "const": "unavailable" },
-            "value": {
-              "enum": [
-                "kernel_unexposed", "unsupported_platform", "read_failed", "invalid_data",
-                "counter_reset", "insufficient_samples", "not_applicable"
-              ]
-            }
+            "value": { "$ref": "#/definitions/unavailability" }
           }
         },
         {

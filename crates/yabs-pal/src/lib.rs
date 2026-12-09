@@ -3,6 +3,7 @@
 pub mod affinity;
 pub mod cache;
 pub mod identity;
+pub mod network;
 mod measurement;
 pub mod pages;
 pub mod preflight;

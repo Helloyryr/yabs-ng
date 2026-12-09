@@ -114,6 +114,12 @@ pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, art
     }
 
     // 7. EXECUTION TIMING (1-line dim footer in Quick mode vs full section in Full mode)
+    let capped: Vec<_> = report.timings.stages.iter()
+        .filter(|stage| stage.state == yabs_core::bench_model::StageState::BudgetCapped)
+        .map(|stage| stage.stage.as_str()).collect();
+    if !capped.is_empty() {
+        write_kv_plain(out, width, compact, st, "Wall-clock cap", &capped.join(", "), |text| st.yellow(text));
+    }
     if report.timings.total_ms > 0 {
         let t = &report.timings;
         let mem_plain = match &report.memory {

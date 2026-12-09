@@ -1,12 +1,12 @@
 use flate2::read::GzDecoder;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use tar::{Archive, EntryType};
@@ -14,6 +14,25 @@ use tar::{Archive, EntryType};
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static ABORT_SIGNAL: AtomicI32 = AtomicI32::new(0);
 static ACTIVE_CHILD_PGID: AtomicI32 = AtomicI32::new(0);
+static WORKER_DEADLINE: OnceLock<Instant> = OnceLock::new();
+static RUN_DEADLINE: OnceLock<Instant> = OnceLock::new();
+static REQUESTED_TOOL_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_requested_tool_dir(path: PathBuf) {
+    let _ = REQUESTED_TOOL_DIR.set(path);
+}
+
+pub fn set_run_deadline(deadline: Instant) {
+    let _ = RUN_DEADLINE.set(deadline);
+}
+
+pub fn set_worker_budget(duration: Duration) {
+    let _ = WORKER_DEADLINE.set(Instant::now() + duration);
+}
+
+pub fn worker_time_remaining() -> Option<Duration> {
+    WORKER_DEADLINE.get().map(|deadline| deadline.saturating_duration_since(Instant::now()))
+}
 
 extern "C" fn handle_termination_signal(sig: libc::c_int) {
     let prev = ABORT_SIGNAL.swap(sig, Ordering::SeqCst);
@@ -52,6 +71,8 @@ pub fn abort_signal() -> Option<i32> {
 
 pub fn is_aborted() -> bool {
     ABORT_SIGNAL.load(Ordering::Relaxed) != 0
+        || worker_time_remaining().is_some_and(|left| left.is_zero())
+        || RUN_DEADLINE.get().is_some_and(|deadline| Instant::now() >= *deadline)
 }
 
 /// 可中断休眠：每 50ms 轮询中断标志，收到 SIGINT/SIGTERM 立刻返回 false 以便上层执行 Drop 清理
@@ -109,7 +130,7 @@ impl TempDirGuard {
                 continue;
             }
             let cand = base.join(&dir_name);
-            if fs::create_dir_all(&cand).is_err() {
+            if fs::DirBuilder::new().mode(0o700).create(&cand).is_err() {
                 continue;
             }
             if verify_dir_executable(&cand) {
@@ -119,9 +140,7 @@ impl TempDirGuard {
         }
 
         // 兜底回退至系统默认临时目录
-        let fallback = std::env::temp_dir().join(dir_name);
-        fs::create_dir_all(&fallback)?;
-        Ok(Self { path: fallback })
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "no writable executable temporary directory"))
     }
 
     pub fn path(&self) -> &Path {
@@ -143,13 +162,21 @@ pub fn candidate_exec_bases() -> Vec<PathBuf> {
         }
     };
 
+    if let Some(requested) = REQUESTED_TOOL_DIR.get() {
+        push_unique(requested.clone());
+    }
+    push_unique(std::env::temp_dir());
+    push_unique(PathBuf::from("/tmp"));
+    push_unique(PathBuf::from("/var/tmp"));
+    if let Ok(cwd) = std::env::current_dir() {
+        push_unique(cwd);
+    }
     if let Some(custom) = std::env::var_os("YABS_TMPDIR") {
         push_unique(PathBuf::from(custom));
     }
     if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR") {
         push_unique(PathBuf::from(xdg));
     }
-    push_unique(std::env::temp_dir());
     #[cfg(target_os = "linux")]
     push_unique(PathBuf::from("/dev/shm"));
     if let Some(home) = std::env::var_os("HOME") {
@@ -252,13 +279,14 @@ where
         });
     }
 
-    let mut child = Command::new(program)
-        .args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()?;
-    let child_pgid = child.id() as i32;
+    let mut cmd = Command::new(program);
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let isolated_stage = WORKER_DEADLINE.get().is_some();
+    if !isolated_stage {
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn()?;
+    let child_pgid = if isolated_stage { 0 } else { child.id() as i32 };
     ACTIVE_CHILD_PGID.store(child_pgid, Ordering::SeqCst);
     let _pgid_guard = ActivePgidGuard;
 
@@ -316,25 +344,32 @@ where
         if is_aborted() {
             kill_process_group(child_pgid);
             let _ = child.kill();
-            let _ = child.wait();
             break None;
         }
         if start.elapsed() >= timeout {
             timed_out = true;
             kill_process_group(child_pgid);
             let _ = child.kill();
-            let _ = child.wait();
             break None;
         }
         thread::sleep(Duration::from_millis(100));
     };
 
-    let stdout = out_reader.join().unwrap_or_default();
-    let stderr = err_reader.join().unwrap_or_default();
+    if status.is_none() && child.try_wait()?.is_none() {
+        let _ = thread::Builder::new().spawn(move || { let _ = child.wait(); });
+    }
+    while (!out_reader.is_finished() || !err_reader.is_finished()) && status.is_some()
+        && start.elapsed() < timeout && !is_aborted()
+    {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let complete = out_reader.is_finished() && err_reader.is_finished();
+    let stdout = if out_reader.is_finished() { out_reader.join().unwrap_or_default() } else { String::new() };
+    let stderr = if err_reader.is_finished() { err_reader.join().unwrap_or_default() } else { String::new() };
     let final_line = last_line.lock().map(|g| g.clone()).unwrap_or_default();
 
     Ok(CmdOutput {
-        success: !timed_out && status.map(|s| s.success()).unwrap_or(false),
+        success: complete && !timed_out && status.map(|s| s.success()).unwrap_or(false),
         timed_out,
         stdout,
         stderr,

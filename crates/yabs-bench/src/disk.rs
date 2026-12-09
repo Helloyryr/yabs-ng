@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use yabs_core::bench_model::{DiskAccessPattern, DiskBenchResult, DiskBlockResult, DiskEngineTier, DiskLatencyProbe};
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_telemetry::reader::HotReaders;
+mod adaptive;
+pub use adaptive::{can_fit_disk_workload, probe_storage, DiskEstimate};
 
 #[cfg(target_os = "linux")]
 use crate::cmd::{command_exists, run_with_timeout};
@@ -74,10 +76,10 @@ impl Drop for AlignedBuf {
     }
 }
 
-struct DiskWorkdir(PathBuf);
+pub struct DiskWorkdir(PathBuf);
 
 impl DiskWorkdir {
-    fn new(base: &Path) -> std::io::Result<Self> {
+    pub fn new(base: &Path) -> std::io::Result<Self> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         loop {
             let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -89,6 +91,10 @@ impl DiskWorkdir {
             }
         }
     }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
 }
 
 impl Drop for DiskWorkdir {
@@ -97,10 +103,15 @@ impl Drop for DiskWorkdir {
     }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct DiskBenchConfig {
     pub workdir: PathBuf,
     pub seed: u64,
     pub file_size_mb: u64,
+    pub explicit_size: bool,
+    pub audit: bool,
+    pub available_mib: Option<u64>,
+    pub estimate: Option<DiskEstimate>,
     pub iodepth: usize,
     pub secs_per_block_size: u64,
     pub force_native: bool,
@@ -112,6 +123,11 @@ pub struct DiskBenchConfig {
 /// 2) 否则在 Linux 5.1+ 优先使用内置 `io_uring`（吞吐工作负载最高 QD=32）；
 /// 3) 在旧内核（如 Rocky 8 4.18）、禁用 io_uring 的容器或 macOS 上，无缝回退至多线程并发 O_DIRECT（QD=8）。
 pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
+    if cfg.available_mib.is_some_and(|free| !can_fit_disk_workload(free)) {
+        let mut result = disk_unavailable(0, "Insufficient disk space before allocating a workspace".into());
+        result.unavailable_reason = Some(UnavailReason::InsufficientDiskSpace);
+        return result;
+    }
     let workdir = match DiskWorkdir::new(&cfg.workdir) {
         Ok(guard) => guard,
         Err(err) => {
@@ -121,6 +137,51 @@ pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
             )
         }
     };
+    run_in_disk_workspace(cfg, workdir.path())
+}
+
+pub fn run_in_disk_workspace(cfg: &DiskBenchConfig, workdir: &Path) -> DiskBenchResult {
+    run_disk_with_updates(cfg, workdir, |_, _| {})
+}
+
+pub fn run_disk_with_updates(
+    cfg: &DiskBenchConfig, workdir: &Path, mut update: impl FnMut(DiskBenchResult, Option<u64>),
+) -> DiskBenchResult {
+    let available_mib = cfg.available_mib.unwrap_or_else(|| {
+        yabs_pal::storage::statvfs_bytes(&workdir.to_string_lossy()).map_or(0, |(_, free)| free / (1024 * 1024))
+    });
+    let mut profile = adaptive::select_profile(cfg.estimate.unwrap_or_default(), cfg.file_size_mb, cfg.explicit_size, cfg.audit, available_mib);
+    if profile.actual_mib == 0 {
+        let mut result = disk_unavailable(0, "Insufficient disk space after safety reserve".into());
+        result.unavailable_reason = Some(UnavailReason::InsufficientDiskSpace);
+        result.adaptive_profile = Some(profile);
+        return result;
+    }
+    if cfg.estimate.is_none() {
+        profile = adaptive::select_profile(probe_storage(workdir, cfg.seed), cfg.file_size_mb, cfg.explicit_size, cfg.audit, available_mib);
+    }
+    let mut run_cfg = cfg.clone();
+    run_cfg.file_size_mb = profile.actual_mib;
+    let slow = matches!(profile.speed_class.as_str(), "slow" | "unverified");
+    if slow {
+        run_cfg.force_native = true;
+        run_cfg.iodepth = run_cfg.iodepth.min(8);
+        run_cfg.secs_per_block_size = run_cfg.secs_per_block_size.min(2);
+    }
+    let mut snapshot = disk_unavailable(profile.actual_mib, "Disk preparation did not complete".into());
+    snapshot.adaptive_profile = Some(profile.clone());
+    update(snapshot, None);
+    let mut result = run_selected_engine(&run_cfg, workdir, slow, &mut |mut partial, limit| {
+        partial.adaptive_profile = Some(profile.clone());
+        update(partial, limit);
+    });
+    result.adaptive_profile = Some(profile);
+    result
+}
+
+fn run_selected_engine(
+    cfg: &DiskBenchConfig, workdir: &Path, slow: bool, update: &mut impl FnMut(DiskBenchResult, Option<u64>),
+) -> DiskBenchResult {
     #[cfg(target_os = "linux")]
     if !cfg.force_native {
         let fio_cmd = cfg
@@ -129,7 +190,7 @@ pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
             .filter(|s| !s.is_empty())
             .or_else(|| if command_exists("fio") { Some("fio") } else { None });
         if let Some(cmd) = fio_cmd {
-            let path = workdir.0.join("fio.bin");
+            let path = workdir.join("fio.bin");
             if let Some(fio_res) = run_fio_benchmark(cfg, cmd, &path) {
                 return fio_res;
             }
@@ -139,7 +200,7 @@ pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
     #[cfg(not(target_os = "linux"))]
     let _ = &cfg.fio_bin;
 
-    run_native_disk_benchmark(cfg, &workdir.0.join("native.bin"))
+    run_native_disk_benchmark(cfg, &workdir.join("native.bin"), slow, update)
 }
 
 #[cfg(target_os = "linux")]
@@ -251,6 +312,8 @@ fn run_fio_benchmark(
         .find(|block| block.block_size == "4K")?
         .effective_iodepth?;
     Some(DiskBenchResult {
+        adaptive_profile: None,
+        unavailable_reason: None,
         engine: "fio (YABS-compat, incompressible)".to_string(),
         engine_fallback_reason: None,
         queue_depth: format!("{ioengine}, 4K QD={effective_iodepth}"),
@@ -342,8 +405,10 @@ fn compute_psi_io_pct(start: Metric<u64>, end: Metric<u64>, duration: Duration) 
     })
 }
 
-fn disk_unavailable(file_size_mb: u64, reason: String) -> DiskBenchResult {
+pub fn disk_unavailable(file_size_mb: u64, reason: String) -> DiskBenchResult {
     DiskBenchResult {
+        adaptive_profile: None,
+        unavailable_reason: None,
         engine: "unavailable".into(),
         engine_fallback_reason: None,
         queue_depth: "N/A".into(),
@@ -359,7 +424,9 @@ fn disk_unavailable(file_size_mb: u64, reason: String) -> DiskBenchResult {
     }
 }
 
-fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBenchResult {
+fn run_native_disk_benchmark(
+    cfg: &DiskBenchConfig, test_path: &Path, slow: bool, update: &mut impl FnMut(DiskBenchResult, Option<u64>),
+) -> DiskBenchResult {
     let file_size_mb = cfg.file_size_mb.max(4);
     let Some(file_bytes) = file_size_mb.checked_mul(1024 * 1024) else {
         return disk_unavailable(file_size_mb, "disk test size is out of range".into());
@@ -421,6 +488,10 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBen
         if (bs as u64) > file_bytes {
             continue;
         }
+        if slow {
+            update(native_report(file_size_mb, direct_effective, blocks.clone(), latency_4k.clone(),
+                engine_fallback_reason.clone(), Metric::default()), Some(2500));
+        }
         #[cfg(target_os = "linux")]
         if use_uring {
             match uring::run_uring_mixed_random_rw(
@@ -428,6 +499,8 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBen
             ) {
                 uring::UringOutcome::Completed(res) => {
                     blocks.push(res);
+                    update(native_report(file_size_mb, direct_effective, blocks.clone(), latency_4k.clone(),
+                        engine_fallback_reason.clone(), Metric::default()), None);
                     continue;
                 }
                 uring::UringOutcome::Failed(reason) => {
@@ -435,10 +508,10 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBen
                     engine_fallback_reason = Some(reason.to_string());
                 }
                 uring::UringOutcome::TeardownPending => {
-                    return disk_unavailable(
-                        file_size_mb,
-                        "io_uring did not finish draining requests".into(),
-                    );
+                    let mut partial = native_report(file_size_mb, direct_effective, blocks, latency_4k,
+                        engine_fallback_reason, Metric::default());
+                    partial.engine_fallback_reason = Some("io_uring did not finish draining requests".into());
+                    return partial;
                 }
             }
         }
@@ -453,6 +526,8 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBen
             dur,
         ) {
             blocks.push(res);
+            update(native_report(file_size_mb, direct_effective, blocks.clone(), latency_4k.clone(),
+                engine_fallback_reason.clone(), Metric::default()), None);
         }
     }
 
@@ -461,6 +536,12 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBen
         psi_reader.sample_psi_io_some_us(),
         wall_start.elapsed(),
     );
+    native_report(file_size_mb, direct_effective, blocks, latency_4k, engine_fallback_reason, psi_io_pct)
+}
+
+fn native_report(file_size_mb: u64, direct_effective: bool, blocks: Vec<DiskBlockResult>,
+    latency_4k: Vec<DiskLatencyProbe>, engine_fallback_reason: Option<String>, psi_io_pct: Metric<f64>,
+) -> DiskBenchResult {
     let four_k = blocks.iter().find(|block| block.block_size == "4K");
     let effective_iodepth = four_k
         .and_then(|block| block.effective_iodepth)
@@ -483,6 +564,8 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBen
         .then(|| "no disk throughput workloads completed".into());
 
     DiskBenchResult {
+        adaptive_profile: None,
+        unavailable_reason: None,
         engine: engine.to_string(),
         engine_fallback_reason,
         queue_depth: format!("4K QD={effective_iodepth}, depth varies by workload"),
@@ -772,6 +855,10 @@ mod tests {
             workdir: dir,
             seed: 0x5941_4253,
             file_size_mb: 8,
+            explicit_size: true,
+            audit: false,
+            available_mib: None,
+            estimate: None,
             iodepth: 16,
             secs_per_block_size: 1,
             force_native: true,

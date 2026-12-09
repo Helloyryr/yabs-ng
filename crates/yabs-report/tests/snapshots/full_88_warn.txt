@@ -1,5 +1,5 @@
 ╭──────────────────────────────────────────────────────────────────────────────────────╮
-│  YABS-NG v0.8.0-dev [Full] · Performance Instrument            2026-12-07 02:00 UTC  │
+│  YABS-NG v0.8.1-dev [Full] · Performance Instrument            2026-12-07 02:00 UTC  │
 │  Mode: Net-iperf3 (No-Upload)    │ Privacy: Redacted   │ Seed: 0x59414253            │
 ╰──────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -11,7 +11,7 @@
   Governor/NUMA     : schedutil │ NUMA [0]
   Mitigations       : 6 mitigated, 1 vuln [mmio_stale_data]
   Host              : [REDACTED_HOST] │ 80.96.45.0/24
-  Report            : Schema 1.4.0 │ Suite revision 8 │ Clocksource tsc
+  Report            : Schema 1.4.0 │ Suite revision 9 │ Clocksource tsc
   Virt stack        : Docker │ KVM
   Balloon driver    : Yes
   Balloon bytes     : N/A (too few samples)

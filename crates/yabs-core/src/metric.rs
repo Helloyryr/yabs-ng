@@ -9,6 +9,9 @@ pub enum UnavailReason {
     InvalidData,
     CounterReset,
     InsufficientSamples,
+    InsufficientMemory,
+    InsufficientDiskSpace,
+    BudgetExceeded,
     NotApplicable,
 }
 

@@ -1,19 +1,25 @@
-use crate::cmd::{command_exists, run_with_timeout};
+use crate::cmd::{command_exists, is_aborted, run_with_timeout, worker_time_remaining};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::thread;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe};
+use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe, TcpRttStats};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+mod http;
+mod manifest;
+pub use crate::net_mirrors::{default_regional_mirrors, RegionalMirror};
+pub use manifest::{validate_manifest_source, ManifestSource};
+use manifest::{Node, Protocol};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IpFamily {
     Auto,
     Ipv4Only,
     Ipv6Only,
 }
 
-pub use crate::net_mirrors::{default_regional_mirrors, RegionalMirror};
-
+#[derive(Serialize, Deserialize)]
 pub struct NetBenchConfig {
     pub offline: bool,
     pub reduced: bool,
@@ -22,199 +28,356 @@ pub struct NetBenchConfig {
     pub probe_timeout_ms: u64,
     pub iperf_secs: u64,
     pub iperf3_bin: Option<String>,
+    pub manifest: Option<ManifestSource>,
 }
 
-/// 两段式网络测试：
-/// Phase 1: 并发 TCP 健康探针（支持 IPv4/IPv6 自动双栈）并记录实际连通地址族与 RTT；
-/// Phase 2: 串行运行 iperf3 双向测速；遇超时立刻止损切换同区备选，优先保留完整双向结果。
+#[derive(Debug, Clone, Copy)]
+enum NodeFailure {
+    Busy,
+    NodeUnreachable,
+    Timeout,
+}
+
+impl NodeFailure {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Busy => "Busy",
+            Self::NodeUnreachable => "NodeUnreachable",
+            Self::Timeout => "Timeout",
+        }
+    }
+}
+
 pub fn run_network_benchmark(cfg: &NetBenchConfig) -> NetworkBenchResult {
+    run_network_with_updates(cfg, |_| {})
+}
+
+pub fn run_network_with_updates(
+    cfg: &NetBenchConfig, mut update: impl FnMut(NetworkBenchResult),
+) -> NetworkBenchResult {
     if cfg.offline {
         return NetworkBenchResult {
             offline_skipped: true,
-            iperf3_used: false,
-            note: None,
-            nodes: Vec::new(),
+            ..Default::default()
         };
     }
-
-    let groups = default_regional_mirrors(cfg.reduced);
-    let probe_timeout = Duration::from_millis(cfg.probe_timeout_ms.max(200));
-    let iperf3_cmd: Option<&str> = if cfg.rtt_only {
+    let start = Instant::now();
+    let deadline = start
+        + worker_time_remaining()
+            .unwrap_or(Duration::from_secs(60))
+            .min(Duration::from_secs(60));
+    let iperf = if cfg.rtt_only {
         None
-    } else if let Some(ref custom) = cfg.iperf3_bin {
-        Some(custom.as_str())
-    } else if command_exists("iperf3") {
-        Some("iperf3")
     } else {
-        None
+        cfg.iperf3_bin
+            .as_deref()
+            .or_else(|| command_exists("iperf3").then_some("iperf3"))
     };
-    let has_iperf3 = iperf3_cmd.is_some();
-    let ip_family = cfg.ip_family;
-
-    // Phase 1: 并发健康探测，为每个区域筛选出首个可达镜像及其连通的 IP 协议族
-    let probed = thread::scope(|s| {
-        let mut handles = Vec::with_capacity(groups.len());
-        for group in groups {
-            handles.push(s.spawn(move || {
-                for (idx, m) in group.iter().enumerate() {
-                    if let Some(hit) = tcp_probe_rtt_ms(m.host, m.port_min, probe_timeout, ip_family)
-                    {
-                        return (group, idx, Some(hit));
-                    }
-                }
-                (group, 0, None)
-            }));
-        }
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("net probe panicked"))
-            .collect::<Vec<_>>()
-    });
-
-    // Phase 2: 串行 iperf3 实测带宽
-    let mut nodes = Vec::with_capacity(probed.len());
-    for (group, healthy_idx, hit_opt) in probed {
-        let Some((primary_rtt_ms, primary_is_v6)) = hit_opt else {
-            let primary = &group[0];
-            nodes.push(NetworkNodeProbe {
-                region: primary.region.to_string(),
-                provider: primary.provider.to_string(),
-                host: primary.host.to_string(),
-                port: primary.port_min,
-                reachable: false,
-                rtt_ms: None,
-                send_mbps: None,
-                recv_mbps: None,
-                retransmits: None,
-                send_retransmits: None,
-                recv_retransmits: None,
-                failover_used: group.len() > 1,
-                status: "circuit-broken".to_string(),
-            });
-            continue;
-        };
-
-        let mirror = &group[healthy_idx];
-        if !has_iperf3 {
-            let proto = if primary_is_v6 { "v6" } else { "v4" };
-            nodes.push(NetworkNodeProbe {
-                region: mirror.region.to_string(),
-                provider: mirror.provider.to_string(),
-                host: mirror.host.to_string(),
-                port: mirror.port_min,
-                reachable: true,
-                rtt_ms: Some(round1(primary_rtt_ms)),
-                send_mbps: None,
-                recv_mbps: None,
-                retransmits: None,
-                send_retransmits: None,
-                recv_retransmits: None,
-                failover_used: healthy_idx > 0,
-                status: if healthy_idx > 0 {
-                    format!("rtt/{proto} (failover)")
-                } else {
-                    format!("rtt/{proto}")
-                },
-            });
-            continue;
-        }
-
-        let mut tested = None;
-        let mut partial_fallback = None;
-        let remaining = group.len().saturating_sub(healthy_idx);
-
-        for (offset, cand) in group[healthy_idx..].iter().enumerate() {
-            let idx = healthy_idx + offset;
-            let has_fallback_mirror = offset + 1 < remaining;
-
-            // 若发生 Failover 切换到备选镜像，必须测量备选镜像自己的真实 RTT 和协议族
-            let (cand_rtt_ms, cand_is_v6) = if offset == 0 {
-                (primary_rtt_ms, primary_is_v6)
-            } else {
-                match tcp_probe_rtt_ms(cand.host, cand.port_min, probe_timeout, ip_family) {
-                    Some(hit) => hit,
-                    None => continue,
-                }
-            };
-
-            let (send, recv, send_retr, recv_retr, used_port) = run_iperf3_pair(
-                iperf3_cmd.unwrap(),
-                cand,
-                cfg.iperf_secs.max(3),
-                cand_is_v6,
-                has_fallback_mirror,
-            );
-            if send.is_some() || recv.is_some() {
-                let total_retr = combine_retransmits(send_retr, recv_retr);
-                let proto = if cand_is_v6 { "v6" } else { "v4" };
-                let full_ok = send.is_some() && recv.is_some();
-                let st = if full_ok {
-                    if idx > 0 {
-                        format!("ok/{proto} (fo)")
-                    } else {
-                        format!("ok/{proto}")
-                    }
-                } else {
-                    format!("partial/{proto}")
-                };
-                let probe = NetworkNodeProbe {
-                    region: cand.region.to_string(),
-                    provider: cand.provider.to_string(),
-                    host: cand.host.to_string(),
-                    port: used_port,
-                    reachable: true,
-                    rtt_ms: Some(round1(cand_rtt_ms)),
-                    send_mbps: send.map(round1),
-                    recv_mbps: recv.map(round1),
-                    retransmits: total_retr,
-                    send_retransmits: send_retr,
-                    recv_retransmits: recv_retr,
-                    failover_used: idx > 0,
-                    status: st,
-                };
-                if full_ok {
-                    tested = Some(probe);
-                    break;
-                } else if partial_fallback.is_none() {
-                    partial_fallback = Some(probe);
+    let nodes = match &cfg.manifest {
+        Some(source) => match manifest::load(source) {
+            Ok(m) => m.nodes,
+            Err(error) => {
+                return NetworkBenchResult {
+                    unverified: Some(true),
+                    note: Some(format!("Network manifest unavailable: {error}")),
+                    ..Default::default()
                 }
             }
-        }
-
-        nodes.push(tested.or(partial_fallback).unwrap_or_else(|| NetworkNodeProbe {
-            region: mirror.region.to_string(),
-            provider: mirror.provider.to_string(),
-            host: mirror.host.to_string(),
-            port: mirror.port_min,
-            reachable: true,
-            rtt_ms: Some(round1(primary_rtt_ms)),
-            send_mbps: None,
-            recv_mbps: None,
-            retransmits: None,
-            send_retransmits: None,
-            recv_retransmits: None,
-            failover_used: healthy_idx > 0,
-            status: "iperf3 busy".to_string(),
-        }));
-    }
-
-    let note = if cfg.rtt_only {
-        Some("RTT-only mode enabled (--rtt-only)".to_string())
-    } else if !has_iperf3 {
-        Some(
-            "iperf3 not installed locally; showing TCP RTT probes only (install iperf3 or pass --fetch-tools for throughput)"
-                .to_string(),
-        )
-    } else {
-        None
+        },
+        None => default_nodes(cfg.reduced, cfg.rtt_only || iperf.is_some()),
     };
 
-    NetworkBenchResult {
-        offline_skipped: false,
-        iperf3_used: has_iperf3,
-        note,
-        nodes,
+    let mut groups: Vec<Vec<Node>> = Vec::new();
+    for node in nodes {
+        if let Some(group) = groups
+            .iter_mut()
+            .find(|group| group[0].region == node.region)
+        {
+            group.push(node);
+        } else {
+            groups.push(vec![node]);
+        }
     }
+    let mut result = NetworkBenchResult::default();
+    for group in groups {
+        let mut outcome = None;
+        for (index, node) in group.iter().take(2).enumerate() {
+            if is_aborted() || Instant::now() >= deadline {
+                break;
+            }
+            let node_deadline = deadline.min(Instant::now() + Duration::from_secs(10));
+            let mut probe = measure_node(node, cfg, iperf, node_deadline);
+            if !probe.reachable
+                && !cfg.rtt_only
+                && node.protocol == Protocol::Iperf3
+                && node.url.is_some()
+                && !time_left(node_deadline).is_zero()
+            {
+                let mut fallback = node.clone();
+                fallback.protocol = Protocol::Https;
+                probe = measure_node(&fallback, cfg, None, node_deadline);
+                probe.failover_used = true;
+            }
+            probe.failover_used |= index > 0;
+            let complete = probe.reachable;
+            outcome = Some(probe);
+            if complete {
+                break;
+            }
+        }
+        if let Some(probe) = outcome {
+            result.iperf3_used |= probe.engine.as_deref() == Some("iperf3");
+            result.nodes.push(probe);
+            update(result.clone());
+        }
+    }
+    if !result.nodes.iter().any(|node| node.reachable) {
+        result.unverified = Some(true);
+        result.note = Some("Public test endpoints unreachable".into());
+    }
+    result
+}
+
+fn default_nodes(reduced: bool, include_iperf: bool) -> Vec<Node> {
+    let mut nodes = vec![Node {
+        region: "Global".into(),
+        provider: "Cloudflare (anycast)".into(),
+        protocol: Protocol::Https,
+        host: None,
+        port: None,
+        url: Some("https://speed.cloudflare.com/__down?bytes=25000000".into()),
+        upload_url: Some("https://speed.cloudflare.com/__up".into()),
+        ipv4: None,
+        ipv6: None,
+    }];
+    if include_iperf {
+        nodes.extend(
+            default_regional_mirrors(reduced)
+                .into_iter()
+                .flatten()
+                .map(|node| Node {
+                    region: node.region.into(),
+                    provider: node.provider.into(),
+                    protocol: Protocol::Iperf3,
+                    host: Some(node.host.into()),
+                    port: Some(node.port_min),
+                    url: None,
+                    upload_url: None,
+                    ipv4: None,
+                    ipv6: None,
+                }),
+        );
+    }
+    nodes
+}
+
+fn measure_node(
+    node: &Node,
+    cfg: &NetBenchConfig,
+    iperf: Option<&str>,
+    deadline: Instant,
+) -> NetworkNodeProbe {
+    let mut result = NetworkNodeProbe {
+        region: node.region.clone(),
+        provider: node.provider.clone(),
+        ..Default::default()
+    };
+    let inner = || -> Result<(String, u16, IpFamily), NodeFailure> {
+        let (host, port) = node.endpoint().map_err(|_| NodeFailure::NodeUnreachable)?;
+        let family = match (cfg.ip_family, node.ipv4, node.ipv6) {
+            (IpFamily::Ipv4Only, Some(false), _) | (IpFamily::Ipv6Only, _, Some(false)) => {
+                return Err(NodeFailure::NodeUnreachable)
+            }
+            (IpFamily::Auto, Some(false), _) => IpFamily::Ipv6Only,
+            (IpFamily::Auto, _, Some(false)) => IpFamily::Ipv4Only,
+            (selected, _, _) => selected,
+        };
+        Ok((host, port, family))
+    };
+    let measured = inner().and_then(|(host, port, family)| {
+        result.host = host;
+        result.port = port;
+        let node_deadline = deadline.min(Instant::now() + Duration::from_secs(10));
+        let connect_deadline = node_deadline
+            .min(Instant::now() + Duration::from_millis(cfg.probe_timeout_ms.clamp(1, 3000)));
+        let (rtt, address) = probe_rtt(&result.host, port, family, connect_deadline)?;
+        result.rtt_ms = Some(rtt.p50_ms);
+        result.rtt = Some(rtt);
+        if cfg.rtt_only || node.protocol == Protocol::TcpRtt {
+            result.engine = Some("tcp_rtt".into());
+            return Ok(());
+        }
+        match node.protocol {
+            Protocol::Http | Protocol::Https => {
+                let cap = || time_left(node_deadline).min(Duration::from_secs(5));
+                let download = http::download(
+                    node.url.as_deref().ok_or(NodeFailure::NodeUnreachable)?,
+                    cap(),
+                    family,
+                );
+                if let Ok(value) = download {
+                    result.recv_mbps = Some(value);
+                }
+                if let Some(url) = &node.upload_url {
+                    if let Ok(value) = http::upload(url, cap(), family) {
+                        result.send_mbps = Some(value);
+                    }
+                }
+                if result.send_mbps.is_none() && result.recv_mbps.is_none() {
+                    return Err(download.err().unwrap_or(NodeFailure::NodeUnreachable));
+                }
+                result.engine = Some(
+                    if node.protocol == Protocol::Https {
+                        "https"
+                    } else {
+                        "http"
+                    }
+                    .into(),
+                );
+                Ok(())
+            }
+            Protocol::Iperf3 => {
+                let program = iperf.ok_or(NodeFailure::NodeUnreachable)?;
+                let mut last_error = NodeFailure::NodeUnreachable;
+                for reverse in [false, true] {
+                    let timeout = time_left(node_deadline).min(Duration::from_secs(5));
+                    if timeout < Duration::from_millis(200) {
+                        last_error = NodeFailure::Timeout;
+                        break;
+                    }
+                    let secs = cfg
+                        .iperf_secs
+                        .clamp(1, timeout.as_secs().saturating_sub(1).max(1));
+                    match run_iperf3_single(
+                        program,
+                        &address.ip().to_string(),
+                        port,
+                        secs,
+                        reverse,
+                        address.is_ipv6(),
+                        timeout,
+                    ) {
+                        Ok((mbps, retransmits)) if reverse => {
+                            result.recv_mbps = Some(mbps);
+                            result.recv_retransmits = retransmits;
+                        }
+                        Ok((mbps, retransmits)) => {
+                            result.send_mbps = Some(mbps);
+                            result.send_retransmits = retransmits;
+                        }
+                        Err(error) => {
+                            last_error = if error.to_ascii_lowercase().contains("busy") {
+                                NodeFailure::Busy
+                            } else if error.contains("timeout") {
+                                NodeFailure::Timeout
+                            } else {
+                                NodeFailure::NodeUnreachable
+                            };
+                        }
+                    }
+                }
+                if result.send_mbps.is_none() && result.recv_mbps.is_none() {
+                    return Err(last_error);
+                }
+                result.retransmits =
+                    combine_retransmits(result.send_retransmits, result.recv_retransmits);
+                result.engine = Some("iperf3".into());
+                Ok(())
+            }
+            Protocol::TcpRtt => Ok(()),
+        }
+    });
+    result.reachable = measured.is_ok();
+    result.status = match measured {
+        Err(failure) => failure.label().into(),
+        Ok(()) if result.engine.as_deref() == Some("tcp_rtt") => "rtt".into(),
+        Ok(()) if result.send_mbps.is_none() || result.recv_mbps.is_none() => "partial".into(),
+        Ok(()) => "ok".into(),
+    };
+    result
+}
+
+fn time_left(deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(Instant::now())
+}
+
+fn probe_rtt(
+    host: &str,
+    port: u16,
+    family: IpFamily,
+    deadline: Instant,
+) -> Result<(TcpRttStats, SocketAddr), NodeFailure> {
+    let host = host.to_owned();
+    let (send, receive) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .spawn(move || {
+            let result = (host.as_str(), port).to_socket_addrs().map(|addresses| {
+                addresses
+                    .filter(|a| match family {
+                        IpFamily::Auto => true,
+                        IpFamily::Ipv4Only => a.is_ipv4(),
+                        IpFamily::Ipv6Only => a.is_ipv6(),
+                    })
+                    .take(8)
+                    .collect::<Vec<_>>()
+            });
+            let _ = send.send(result);
+        })
+        .map_err(|_| NodeFailure::NodeUnreachable)?;
+    let candidates = receive
+        .recv_timeout(time_left(deadline))
+        .map_err(|_| NodeFailure::Timeout)?
+        .map_err(|_| NodeFailure::NodeUnreachable)?;
+    let mut samples = Vec::with_capacity(5);
+    let mut chosen = None;
+    let mut attempts = 0;
+    let mut timed_out = false;
+    while attempts < 5 && !is_aborted() && !time_left(deadline).is_zero() {
+        attempts += 1;
+        let sample_ports = chosen.as_slice();
+        let addresses = if sample_ports.is_empty() {
+            candidates.as_slice()
+        } else {
+            sample_ports
+        };
+        for &address in addresses {
+            let remaining = time_left(deadline).min(Duration::from_millis(550));
+            if remaining.is_zero() {
+                break;
+            }
+            let began = Instant::now();
+            match TcpStream::connect_timeout(&address, remaining) {
+                Ok(_) => {
+                    samples.push(began.elapsed().as_secs_f64() * 1000.0);
+                    chosen = Some(address);
+                    break;
+                }
+                Err(error) => timed_out |= error.kind() == std::io::ErrorKind::TimedOut,
+            }
+        }
+    }
+    let address = chosen.ok_or(if timed_out {
+        NodeFailure::Timeout
+    } else {
+        NodeFailure::NodeUnreachable
+    })?;
+    let jitter_ms = samples
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .sum::<f64>()
+        / samples.len().saturating_sub(1).max(1) as f64;
+    samples.sort_by(f64::total_cmp);
+    Ok((
+        TcpRttStats {
+            min_ms: samples[0],
+            p50_ms: samples[(samples.len() - 1) / 2],
+            p95_ms: samples[samples.len() - 1],
+            jitter_ms,
+            attempts,
+            failures: attempts - samples.len() as u8,
+        },
+        address,
+    ))
 }
 
 pub fn combine_retransmits(send: Option<u64>, recv: Option<u64>) -> Option<u64> {
@@ -235,66 +398,6 @@ pub fn should_retry_iperf3_port(err: &str) -> bool {
         || low.contains("refused")
         || low.contains("reset")
         || low.contains("interrupt")
-}
-
-fn run_iperf3_pair(
-    iperf3_cmd: &str,
-    m: &RegionalMirror,
-    secs: u64,
-    use_ipv6: bool,
-    has_fallback_mirror: bool,
-) -> (Option<f64>, Option<f64>, Option<u64>, Option<u64>, u16) {
-    let span = m.port_max.saturating_sub(m.port_min).max(1);
-    let mut used_port = m.port_min;
-    let mut send_mbps = None;
-    let mut send_retr = None;
-    let mut send_timed_out = false;
-
-    for attempt in 0..3u16 {
-        let port = m.port_min + ((attempt * 3) % (span + 1));
-        match run_iperf3_single(iperf3_cmd, m.host, port, secs, false, use_ipv6) {
-            Ok((mbps, retr)) => {
-                send_mbps = Some(mbps);
-                send_retr = retr;
-                used_port = port;
-                break;
-            }
-            Err(err) => {
-                if err.to_ascii_lowercase().contains("timeout") {
-                    send_timed_out = true;
-                }
-                if !should_retry_iperf3_port(&err) {
-                    break;
-                }
-            }
-        }
-    }
-
-    // 若上行已经超时且同区有备选镜像，直接熔断切备，不再在卡死节点上空跑下行
-    if send_mbps.is_none() && send_timed_out && has_fallback_mirror {
-        return (None, None, None, None, used_port);
-    }
-
-    let mut recv_mbps = None;
-    let mut recv_retr = None;
-    for attempt in 0..3u16 {
-        let port = m.port_min + (((attempt + 1) * 3) % (span + 1));
-        match run_iperf3_single(iperf3_cmd, m.host, port, secs, true, use_ipv6) {
-            Ok((mbps, retr)) => {
-                recv_mbps = Some(mbps);
-                recv_retr = retr;
-                used_port = port;
-                break;
-            }
-            Err(err) => {
-                if !should_retry_iperf3_port(&err) {
-                    break;
-                }
-            }
-        }
-    }
-
-    (send_mbps, recv_mbps, send_retr, recv_retr, used_port)
 }
 
 pub fn build_iperf3_args<'a>(
@@ -332,13 +435,13 @@ fn run_iperf3_single(
     secs: u64,
     reverse: bool,
     use_ipv6: bool,
+    timeout: Duration,
 ) -> Result<(f64, Option<u64>), String> {
     let port_s = port.to_string();
     let secs_s = secs.to_string();
     let args = build_iperf3_args(host, &port_s, &secs_s, reverse, use_ipv6);
 
-    let out = run_with_timeout(iperf3_cmd, &args, Duration::from_secs(secs + 5))
-        .map_err(|e| e.to_string())?;
+    let out = run_with_timeout(iperf3_cmd, &args, timeout).map_err(|e| e.to_string())?;
     if out.timed_out {
         return Err("timeout".to_string());
     }
@@ -347,12 +450,16 @@ fn run_iperf3_single(
 
 /// 纯函数解析 `iperf3 -J` JSON 输出，返回 (Mbps, retransmits)
 pub fn parse_iperf3_json(raw_json: &str) -> Result<(f64, Option<u64>), String> {
-    let start = raw_json.find('{').ok_or_else(|| "no JSON payload".to_string())?;
+    let start = raw_json
+        .find('{')
+        .ok_or_else(|| "no JSON payload".to_string())?;
     let val: Value = serde_json::from_str(&raw_json[start..]).map_err(|e| e.to_string())?;
     if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
         return Err(err.to_string());
     }
-    let end = val.get("end").ok_or_else(|| "missing end block".to_string())?;
+    let end = val
+        .get("end")
+        .ok_or_else(|| "missing end block".to_string())?;
     let bps = end
         .get("sum_received")
         .and_then(|s| s.get("bits_per_second"))
@@ -376,36 +483,6 @@ pub fn parse_iperf3_json(raw_json: &str) -> Result<(f64, Option<u64>), String> {
     Ok((bps / 1_000_000.0, retr))
 }
 
-fn tcp_probe_rtt_ms(
-    host: &str,
-    port: u16,
-    timeout: Duration,
-    family: IpFamily,
-) -> Option<(f64, bool)> {
-    let addrs: Vec<SocketAddr> = (host, port).to_socket_addrs().ok()?.collect();
-    let filtered: Vec<SocketAddr> = addrs
-        .into_iter()
-        .filter(|a| match family {
-            IpFamily::Auto => true,
-            IpFamily::Ipv4Only => a.is_ipv4(),
-            IpFamily::Ipv6Only => a.is_ipv6(),
-        })
-        .take(4)
-        .collect();
-
-    for addr in filtered {
-        let t0 = Instant::now();
-        if TcpStream::connect_timeout(&addr, timeout).is_ok() {
-            return Some((t0.elapsed().as_secs_f64() * 1000.0, addr.is_ipv6()));
-        }
-    }
-    None
-}
-
-fn round1(v: f64) -> f64 {
-    (v * 10.0).round() / 10.0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,6 +497,7 @@ mod tests {
             probe_timeout_ms: 500,
             iperf_secs: 3,
             iperf3_bin: None,
+            manifest: None,
         });
         assert!(res.offline_skipped);
         assert!(res.nodes.is_empty());
@@ -449,8 +527,12 @@ mod tests {
 
     #[test]
     fn classifies_iperf3_port_retry_errors() {
-        assert!(should_retry_iperf3_port("the server is busy running a test"));
-        assert!(should_retry_iperf3_port("unable to connect to server: Connection refused"));
+        assert!(should_retry_iperf3_port(
+            "the server is busy running a test"
+        ));
+        assert!(should_retry_iperf3_port(
+            "unable to connect to server: Connection refused"
+        ));
         assert!(!should_retry_iperf3_port("timeout"));
         assert!(!should_retry_iperf3_port("Connection timed out"));
     }
@@ -471,3 +553,6 @@ mod tests {
         assert!(parse_iperf3_json(busy_json).is_err());
     }
 }
+
+#[cfg(test)]
+mod tests_runtime;

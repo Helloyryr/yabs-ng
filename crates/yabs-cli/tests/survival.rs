@@ -1,0 +1,49 @@
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+#[test]
+fn short_budget_returns_partial_json_and_never_implicitly_enables_network() {
+    let start = Instant::now();
+    let result = Command::new(env!("CARGO_BIN_EXE_yabs-ng"))
+        .args([
+            "run",
+            "--max-duration",
+            "1",
+            "--skip-mem",
+            "--skip-disk",
+            "--json-out",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(start.elapsed() < Duration::from_secs(3));
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["network"]["offline_skipped"], true);
+    assert_eq!(report["timings"]["budget_capped"], true);
+    assert!(report["timings"]["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|stage| stage["stage"] == "cpu" && stage["state"] == "budget_capped"));
+}
+
+#[test]
+fn local_manifest_is_validated_before_the_runner_starts() {
+    let scratch =
+        std::env::temp_dir().join(format!("yabs-invalid-manifest-{}.json", std::process::id()));
+    std::fs::write(&scratch, "{invalid").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_yabs-ng"))
+        .args(["run", "--net", "--net-manifest"])
+        .arg(&scratch)
+        .output()
+        .unwrap();
+    std::fs::remove_file(scratch).unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("schema/JSON error"));
+    assert!(result.stdout.is_empty());
+}

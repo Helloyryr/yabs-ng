@@ -132,7 +132,7 @@ yabs-ng verify --file <path> --sha256 <hex>
 
 ## 发布验证（Sigstore Cosign）
 
-当前开发版本为 `0.8.0-dev`。计划依次发布 `v0.8.0`、`v0.9.0` 和 `v1.0.0-rc.1`，等核心子系统通过多平台、多环境的实测验收后再发布 `v1.0.0`。报告 Schema 与测量套件分别记录格式和算法的演进。
+当前开发版本为 `0.8.1-dev`。计划依次发布 `v0.8.1`、`v0.9.0` 和 `v1.0.0-rc.1`，等核心子系统通过多平台、多环境的实测验收后再发布 `v1.0.0`。报告 Schema 与测量套件分别记录格式和算法的演进。
 
 ```bash
 cosign verify-blob \
@@ -144,6 +144,13 @@ sha256sum -c SHA256SUMS --ignore-missing
 ```
 
 ---
+
+## 受限环境与网络端点
+
+- `run` 默认离线。`--audit` 也可离线采集本地 TCP 栈和路由信息。只有 `--net` 或 `--full` 开启外联，`--full --offline` 可保留完整本地报告。
+- Quick 与 Audit 的总预算分别为 60 秒和 240 秒，`--max-duration` 可覆盖。磁盘阶段最多 25 秒，网络阶段最多 60 秒，均受总预算约束。磁盘预探测决定工作集大小，`--disk-size` 与 `--disk-mb` 是等效的显式 MiB 覆盖，仍受空间安全余量约束。
+- `--work-dir` 与 `--disk-dir` 等效。写入受限时按 `TMPDIR`、`/tmp`、`/var/tmp`、当前目录选择本地工作目录。有效可用内存低于 128 MiB 时跳过内存工作集。
+- `--net-manifest` 接受本地 JSON 或 HTTPS URL。 [节点清单 Schema](schema/net-manifest-v1.schema.json) 定义了下载 URL、可选上传 URL 和 TCP/iperf3 节点。公网端点全部不可用时标记 `UNVERIFIED`。HTTP(S) 传输由内置客户端完成，系统无需另装 iperf3。
 
 ## Workspace 架构
 

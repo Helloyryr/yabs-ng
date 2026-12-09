@@ -35,6 +35,8 @@ pub fn render_html(report: &ReportV1) -> String {
         } else {
             "Net-iperf3 · Zero-Upload"
         }
+    } else if report.network.has_throughput() {
+        "Net-HTTP(S)"
     } else if uploaded {
         "Net-RTT · GB-Upload"
     } else {
@@ -62,7 +64,7 @@ pub fn render_html(report: &ReportV1) -> String {
         let label = if sub.health == HealthStatus::Skip {
             format!("{name}: SKIP")
         } else {
-            format!("{name}: {} · {}", sub.grade.as_str(), sub.health.as_str())
+            format!("{name}: {} · {}", sub.grade.as_str(), sub.status_label())
         };
         format!(
             "<span class=\"mono\" style=\"display:inline-block;margin:2px 6px 2px 0;padding:2px 8px;border:1px solid {color};border-radius:4px;color:{color};font-size:12px\">{}</span>",
@@ -432,7 +434,7 @@ fn render_net_html(report: &ReportV1) -> String {
     if report.network.offline_skipped {
         return "<p class=\"mono\">Offline-first policy active: zero external network requests executed.</p>".to_string();
     }
-    let mut s = if report.network.iperf3_used {
+    let mut s = if report.network.has_throughput() {
         String::from(
             "<table><thead><tr><th>Region</th><th>Provider</th><th class=\"num\">Send</th><th class=\"num\">Recv</th><th class=\"num\">Retr</th><th class=\"num\">RTT</th><th>Status</th></tr></thead><tbody>",
         )
@@ -446,7 +448,7 @@ fn render_net_html(report: &ReportV1) -> String {
             .rtt_ms
             .map(|v| format!("{v:.1} ms"))
             .unwrap_or_else(|| "--".to_string());
-        if report.network.iperf3_used {
+        if report.network.has_throughput() {
             let retr = n
                 .retransmits
                 .map(|v| v.to_string())

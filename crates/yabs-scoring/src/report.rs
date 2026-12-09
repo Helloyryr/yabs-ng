@@ -26,7 +26,7 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         .reduce(f64::max);
     let net_max_retransmits = net_res.nodes.iter().filter_map(|n| n.retransmits).max();
     let (net_failed_nodes, net_partial_nodes) =
-        count_net_node_issues(&net_res.nodes, net_res.iperf3_used);
+        count_net_node_issues(&net_res.nodes, net_res.has_throughput());
     let net_median_mbps = compute_median_f64(
         net_res
             .nodes
@@ -113,7 +113,8 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         disk_psi_io_pct: disk_res.psi_io_some_pct.value(),
         disk_skipped: report.preflight.skip_disk || disk_res.queue_depth == "skipped",
         net_offline: net_res.offline_skipped,
-        net_iperf3_used: net_res.iperf3_used,
+        net_throughput_used: net_res.has_throughput(),
+        net_unverified: net_res.unverified == Some(true),
         net_peak_mbps,
         net_median_mbps,
         net_median_rtt_ms,
@@ -160,6 +161,8 @@ mod tests {
     #[test]
     fn counts_net_node_issues_correctly_for_rtt_only_and_iperf3() {
         let mk = |reachable: bool, send: Option<f64>, recv: Option<f64>| NetworkNodeProbe {
+            rtt: None,
+            engine: None,
             region: "EU-West".to_string(),
             provider: "Test".to_string(),
             host: "example.com".to_string(),

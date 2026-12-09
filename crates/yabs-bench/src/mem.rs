@@ -387,6 +387,19 @@ fn measure_bandwidth(
 }
 
 pub fn run_memory_benchmark(cfg: &MemBenchConfig<'_>) -> MemoryBenchResult {
+    run_memory_with_updates(cfg, |_| {})
+}
+
+pub fn run_memory_with_updates(
+    cfg: &MemBenchConfig<'_>, mut update: impl FnMut(MemoryBenchResult),
+) -> MemoryBenchResult {
+    if cfg.avail_mem_bytes.is_some_and(|available| available < 128 * MIB as u64) {
+        return MemoryBenchResult {
+            unavailable_reason: Some(yabs_core::metric::UnavailReason::InsufficientMemory),
+            skipped_reason: Some("Available memory is below 128 MiB".into()),
+            ..Default::default()
+        };
+    }
     let page = pages::page_size();
     let pmd_size = pages::pmd_page_size();
     let budget = memory_budget(cfg.avail_mem_bytes, page);
@@ -455,6 +468,9 @@ pub fn run_memory_benchmark(cfg: &MemBenchConfig<'_>) -> MemoryBenchResult {
         cache,
         latency,
     });
+    let mut partial = result.clone();
+    partial.skipped_reason = Some("Memory bandwidth did not complete; latency samples retained".into());
+    update(partial);
     if !is_aborted() {
         match measure_bandwidth(threads, cfg.workload_cpus, array_bytes, cfg.seed) {
             Ok(([read, write, copy], affinity_applied)) => {
@@ -472,6 +488,9 @@ pub fn run_memory_benchmark(cfg: &MemBenchConfig<'_>) -> MemoryBenchResult {
                 result.skipped_reason = Some(format!("Memory bandwidth unavailable: {err}"))
             }
         }
+    } else {
+        result.skipped_reason = Some("Memory wall-clock budget reached; latency samples retained".into());
+        result.unavailable_reason = Some(yabs_core::metric::UnavailReason::BudgetExceeded);
     }
     result
 }
@@ -619,14 +638,25 @@ mod tests {
             threads: 2,
             workload_cpus: &[],
             available_cpus: &[],
-            avail_mem_bytes: Some(48 * MIB as u64),
+            avail_mem_bytes: Some(128 * MIB as u64),
         });
         assert_eq!(result.threads_used, 2);
         assert!(result.seq_copy_gbps > 0.0);
         assert!(result.dram_lat_ns.is_none());
         let method = result.method.unwrap();
-        assert_eq!(method.allocation_budget_bytes, 12 * MIB as u64);
+        assert_eq!(method.allocation_budget_bytes, 32 * MIB as u64);
         assert!(!method.latency.is_empty());
         assert!(method.bytes_per_bandwidth_array * 2 <= method.allocation_budget_bytes);
+    }
+
+    #[test]
+    fn low_memory_skips_before_allocating_a_working_set() {
+        let result = run_memory_benchmark(&MemBenchConfig {
+            seed: 1, threads: 1, workload_cpus: &[], available_cpus: &[],
+            avail_mem_bytes: Some(96 * MIB as u64),
+        });
+        assert_eq!(result.unavailable_reason, Some(yabs_core::metric::UnavailReason::InsufficientMemory));
+        assert!(result.method.is_none());
+        assert_eq!(memory_budget(Some(512 * MIB as u64), 4096), 128 * MIB);
     }
 }

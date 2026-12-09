@@ -129,6 +129,11 @@ pub(super) fn render(
         }
     }
     if !report.network.offline_skipped {
+        if report.network.unverified == Some(true) {
+            if let Some(note) = &report.network.note {
+                write(out, "Network", std::slice::from_ref(note));
+            }
+        }
         for node in &report.network.nodes {
             let mut metrics = vec![node.region.clone()];
             if let Some(rtt) = node.rtt_ms {
@@ -140,7 +145,7 @@ pub(super) fn render(
             if node.recv_mbps.is_some() {
                 metrics.push(format!("Down {}", format_net_mbps(node.recv_mbps)));
             }
-            if metrics.len() == 1 {
+            if metrics.len() == 1 || !node.reachable {
                 metrics.push(node.status.clone());
             }
             write(out, "Network", &metrics);

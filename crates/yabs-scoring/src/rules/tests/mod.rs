@@ -27,7 +27,8 @@ fn base_ctx<'a>(tel: &'a StabilityTelemetry) -> RatingContext<'a> {
 
         disk_skipped: false,
         net_offline: true,
-        net_iperf3_used: false,
+        net_unverified: false,
+        net_throughput_used: false,
         net_peak_mbps: None,
         net_median_mbps: None,
         net_median_rtt_ms: None,

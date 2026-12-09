@@ -5,7 +5,7 @@ use crate::rating::{ScoreScale, StabilityTelemetry, Verdict};
 use serde::{Deserialize, Serialize};
 
 pub const REPORT_SCHEMA_VERSION: &str = "1.4.0";
-pub const SUITE_REVISION: u32 = 8;
+pub const SUITE_REVISION: u32 = 9;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StageTimings {
@@ -16,6 +16,26 @@ pub struct StageTimings {
     pub disk_ms: u64,
     pub network_ms: u64,
     pub total_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_capped: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<StageExecution>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StageExecution {
+    pub stage: String,
+    pub state: StageState,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StageState {
+    Completed,
+    Skipped,
+    BudgetCapped,
+    Failed,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,7 +53,7 @@ pub struct TelemetryPoint {
     pub cgroup_throttled_ms: Metric<f64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CpuBenchResult {
     pub engine: String,
     /// Honest scale identifier: "Native Index" | "Geekbench 6" | "Geekbench 7"
@@ -146,6 +166,8 @@ impl NativeCpuKernel {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MemoryBenchResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<crate::metric::UnavailReason>,
     pub engine: String,
     pub threads_used: usize,
     pub buffer_mb: u64,
@@ -275,6 +297,10 @@ pub struct DiskBenchResult {
     pub engine: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_fallback_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<crate::metric::UnavailReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adaptive_profile: Option<DiskAdaptiveProfile>,
     pub queue_depth: String,
     #[serde(default)]
     pub effective_iodepth: usize,
@@ -292,6 +318,17 @@ pub struct DiskBenchResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskAdaptiveProfile {
+    pub requested_mib: u64,
+    pub actual_mib: u64,
+    pub estimated_write_mbps: Metric<f64>,
+    pub estimated_read_iops: Metric<f64>,
+    pub speed_class: String,
+    pub adaptive_downscaled: bool,
+    pub space_limited: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NetworkNodeProbe {
     pub region: String,
     pub provider: String,
@@ -308,14 +345,53 @@ pub struct NetworkNodeProbe {
     pub recv_retransmits: Option<u64>,
     pub failover_used: bool,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtt: Option<TcpRttStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TcpRttStats {
+    pub min_ms: f64,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub jitter_ms: f64,
+    pub attempts: u8,
+    pub failures: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalNetworkStack {
+    pub congestion_control: Metric<String>,
+    pub default_qdisc: Metric<String>,
+    pub active_mtu: Metric<Vec<InterfaceMtu>>,
+    pub ipv4_route: Metric<bool>,
+    pub ipv6_route: Metric<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InterfaceMtu {
+    pub interface: String,
+    pub mtu: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NetworkBenchResult {
     pub offline_skipped: bool,
     pub iperf3_used: bool,
     pub note: Option<String>,
     pub nodes: Vec<NetworkNodeProbe>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unverified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_stack: Option<LocalNetworkStack>,
+}
+
+impl NetworkBenchResult {
+    pub fn has_throughput(&self) -> bool {
+        self.iperf3_used || self.nodes.iter().any(|node| node.send_mbps.is_some() || node.recv_mbps.is_some())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
