@@ -17,7 +17,8 @@ pub fn collect_virt_info_from_root(root: &Path) -> VirtInfo {
 
 pub(crate) fn collect_with_cgroup(root: &Path, cg: &CgroupSnapshot) -> VirtInfo {
     let containers = detect_containers(root);
-    let (hypervisor, cloud) = detect_hypervisor(root);
+    let cloud = super::cloud::detect(root);
+    let hypervisor = detect_hypervisor(root, &cloud);
     let virtio = presence(&root.join("sys/bus/virtio/drivers/virtio_balloon"));
     let xen_balloon = presence(&root.join("sys/devices/system/xen_memory/xen_memory0"));
     let balloon_driver_present = match (virtio, xen_balloon) {
@@ -76,7 +77,8 @@ pub(crate) fn collect_with_cgroup(root: &Path, cg: &CgroupSnapshot) -> VirtInfo 
         layers: Some(VirtualizationLayers {
             containers,
             hypervisor,
-            cloud,
+            cloud: cloud.provider,
+            additional_cloud: cloud.additional.map(str::to_owned),
             resource_controls: ResourceControls {
                 balloon_driver_present,
                 balloon_reclaimed_bytes,
@@ -191,7 +193,7 @@ fn detect_containers(root: &Path) -> Metric<Vec<ContainerKind>> {
     }
 }
 
-fn detect_hypervisor(root: &Path) -> (Metric<HypervisorKind>, Option<CloudProvider>) {
+fn detect_hypervisor(root: &Path, cloud: &super::cloud::CloudEvidence) -> Metric<HypervisorKind> {
     use HypervisorKind as Hv;
     let dmi = root.join("sys/class/dmi/id");
     let identity = ["product_name", "sys_vendor", "bios_vendor"]
@@ -200,24 +202,6 @@ fn detect_hypervisor(root: &Path) -> (Metric<HypervisorKind>, Option<CloudProvid
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_lowercase();
-    let board = fs::read_to_string(dmi.join("board_asset_tag")).unwrap_or_default();
-    let aws_nitro_id = board.trim().strip_prefix("i-").is_some_and(|id| {
-        matches!(id.len(), 8 | 17) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
-    });
-    let cloud = if identity.contains("amazon ec2") || aws_nitro_id {
-        Some(CloudProvider::Aws)
-    } else if identity.contains("azure")
-        || board
-            .trim()
-            .eq_ignore_ascii_case("7783-7084-3265-9085-8269-3286-77")
-    {
-        Some(CloudProvider::Azure)
-    } else if identity.contains("google compute engine") {
-        Some(CloudProvider::GoogleCloud)
-    } else {
-        None
-    };
-
     let sys_hint = fs::read_to_string(root.join("sys/hypervisor/type"))
         .ok()
         .and_then(|name| hypervisor_hint(&name));
@@ -247,16 +231,15 @@ fn detect_hypervisor(root: &Path) -> (Metric<HypervisorKind>, Option<CloudProvid
     let is_metal = identity
         .split_whitespace()
         .any(|word| word.split('.').any(|part| part == "metal"));
-    let kind = match (cloud, exposed) {
-        (Some(CloudProvider::Aws), Some(Hv::Kvm)) if aws_nitro_id && !is_metal => {
+    match (cloud.provider, exposed) {
+        (Some(CloudProvider::Aws), Some(Hv::Kvm)) if cloud.nitro && !is_metal => {
             Metric::Measured(Hv::Nitro)
         }
         (_, Some(kind)) => Metric::Measured(kind),
         _ if cpuid.is_some() || cpuinfo.value() == Some(true) => Metric::Measured(Hv::UnknownGuest),
         _ if cpuinfo.value() == Some(false) || is_metal => Metric::Measured(Hv::NoneDetected),
         _ => cpuinfo.map(|_| Hv::NoneDetected),
-    };
-    (kind, cloud)
+    }
 }
 
 fn hypervisor_hint(raw: &str) -> Option<HypervisorKind> {

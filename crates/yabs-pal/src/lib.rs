@@ -13,6 +13,8 @@ mod linux;
 pub use linux::{cgroup, cpu, virt};
 #[cfg(target_os = "macos")]
 mod darwin;
+#[cfg(target_os = "macos")]
+mod darwin_cache;
 
 use std::path::Path;
 use yabs_core::model::SystemFingerprint;

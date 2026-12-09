@@ -123,7 +123,7 @@ pub fn render_html(report: &ReportV1) -> String {
             if report.verdict.downgraded { "downgraded" } else { "" },
         )
         .replace("{{VERDICT_TITLE}}", &escape_html(&report.verdict.final_title))
-        .replace("{{TIER_NAME}}", &escape_html(&format!("{} · {}", report.verdict.archetype, report.verdict.tier_name)))
+        .replace("{{TIER_NAME}}", &escape_html(&report.verdict.tier_name))
         .replace("{{RECOMMENDED_USES}}", &escape_html(&report.verdict.recommended_uses))
         .replace("{{WARNINGS_HTML}}", &warnings_html)
         .replace("{{SCORE_LABEL}}", &escape_html(&cpu.score_label))
@@ -186,7 +186,7 @@ fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
 
     if series.is_empty() {
         return format!(
-            "<svg viewBox=\"0 0 {w} {h}\"><text x=\"240\" y=\"110\" text-anchor=\"middle\" fill=\"#93a3c8\" font-size=\"13\">No 1Hz telemetry samples recorded</text></svg>"
+            "<svg viewBox=\"0 0 {w} {h}\"><text x=\"240\" y=\"110\" text-anchor=\"middle\" fill=\"#93a3c8\" font-size=\"13\">No telemetry samples recorded</text></svg>"
         );
     }
 
@@ -241,7 +241,7 @@ fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
     );
     let warn_y = y_steal(5.0);
     format!(
-        "<svg viewBox=\"0 0 {w} {h}\" role=\"img\" aria-label=\"1Hz Telemetry Chart\">\
+        "<svg viewBox=\"0 0 {w} {h}\" role=\"img\" aria-label=\"Telemetry Chart\">\
          <line x1=\"{pad_l}\" y1=\"{pad_t}\" x2=\"{pad_l}\" y2=\"{b}\" stroke=\"#334155\" stroke-width=\"1\"/>\
          <line x1=\"{pad_l}\" y1=\"{b}\" x2=\"{r}\" y2=\"{b}\" stroke=\"#334155\" stroke-width=\"1\"/>\
          <line x1=\"{pad_l}\" y1=\"{warn_y:.1}\" x2=\"{r}\" y2=\"{warn_y:.1}\" stroke=\"#ef4444\" stroke-dasharray=\"4 3\" stroke-width=\"1\"/>\
@@ -250,7 +250,7 @@ fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
          <path fill=\"none\" stroke=\"#60a5fa\" stroke-width=\"2.4\" d=\"{ops_path}\"/>\
          <text x=\"{pad_l}\" y=\"12\" fill=\"#60a5fa\" font-size=\"10\">{ops_label}</text>\
          <text x=\"{r}\" y=\"12\" text-anchor=\"end\" fill=\"#f59e0b\" font-size=\"10\">{steal_label}</text>\
-         <text x=\"{mid}\" y=\"{lbl_y}\" text-anchor=\"middle\" fill=\"#93a3c8\" font-size=\"10\">Elapsed Seconds (1Hz Samples: {raw_count})</text>\
+         <text x=\"{mid}\" y=\"{lbl_y}\" text-anchor=\"middle\" fill=\"#93a3c8\" font-size=\"10\">Elapsed Seconds (Samples: {raw_count})</text>\
          </svg>",
         b = pad_t + plot_h,
         r = pad_l + plot_w,
@@ -388,7 +388,7 @@ fn render_disk_html(report: &ReportV1) -> String {
         let _ = write!(
             s,
             "<tr><td class=\"mono\">{}</td><td class=\"num\">{} ({})</td><td class=\"num\">{} ({})</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
-            escape_html(&b.effective_iodepth.map_or_else(|| b.block_size.clone(), |qd| format!("{}/{qd}", b.block_size))),
+            escape_html(&crate::format::disk_workload(b)),
             format_bw_mbps(b.read_bw_mbps),
             format_iops(b.read_iops),
             format_bw_mbps(b.write_bw_mbps),
@@ -589,7 +589,7 @@ mod tests {
         let svg = render_telemetry_svg(&pts);
         assert!(svg.contains("<svg"));
         assert!(svg.contains("5% Steal Threshold"));
-        assert!(svg.contains("1Hz Samples: 1205"));
+        assert!(svg.contains("Samples: 1205"));
         assert_eq!(svg.matches("<rect ").count(), MAX_SVG_POINTS);
         assert!(!svg.contains("http://") && !svg.contains("https://"));
     }

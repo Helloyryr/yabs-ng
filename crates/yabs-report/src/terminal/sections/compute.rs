@@ -6,7 +6,6 @@ use crate::terminal::primitives::{
 use crate::terminal::RenderCtx;
 use std::fmt::Write;
 use yabs_core::bench_model::ReportV1;
-use yabs_core::envelope::IsolationMode;
 use yabs_core::rating::HealthStatus;
 
 pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
@@ -14,8 +13,8 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
     let compact = ctx.compact;
     let st = ctx.st;
     let sep = ctx.sep.as_str();
-    let env = &report.envelope;
     let sys = &report.system;
+    let macos = sys.os.as_deref() == Some("macos");
     let cpu = &report.cpu;
     let tel = &report.stability;
 
@@ -76,10 +75,10 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
         )
     };
     let available = sys.cpu.available_cpus.len();
-    let topology = sys.cpu.physical_cores.map_or_else(
+    let topology = if sys.cpu.topology.is_some() { crate::format::cpu_topology(sys) } else { sys.cpu.physical_cores.map_or_else(
         || format!("{available} logical available"),
         |physical| format!("{physical}P/{available}L available"),
-    );
+    ) };
     write_kv_segments(
         out,
         width,
@@ -172,6 +171,28 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
                 format!("Multi throughput CV {}", format_metric(method.multi_throughput_cv_pct, true, |pct| format!("{pct:.1}%"))),
             ], sep,
         );
+        let provenance: Vec<_> = [
+            method.optimization_level.as_ref().map(|opt| format!("opt-level={opt}")),
+            method.sha256_kernel.as_ref().map(|kernel| format!("SHA-256 {kernel}")),
+        ].into_iter().flatten().collect();
+        if !provenance.is_empty() {
+            write_kv_segments(out, width, compact, st, "CPU build", &provenance, sep);
+        }
+        let pct = |value: Option<f64>| value.map_or_else(|| "N/A".into(), |v| format!("{v:.1}%"));
+        if !method.single_slice_scores.is_empty() || !method.multi_slice_scores.is_empty() {
+            write_kv_segments(out, width, compact, st, "CPU Variance", &[
+                format!("Single CV {} / IQR {} / {} slices", pct(cpu.sc_cv_pct), pct(cpu.sc_iqr_pct), method.single_slice_scores.len()),
+                format!("Multi CV {} / IQR {} / {} slices", pct(cpu.mc_cv_pct), pct(cpu.mc_iqr_pct), method.multi_slice_scores.len()),
+                format!("Confidence {}", cpu.confidence.map_or("N/A", |c| match c {
+                    yabs_core::bench_model::Confidence::High => "High",
+                    yabs_core::bench_model::Confidence::Moderate => "Moderate",
+                    yabs_core::bench_model::Confidence::Noisy => "Noisy",
+                })),
+            ], sep);
+            if let Some(cv) = [cpu.sc_cv_pct, cpu.mc_cv_pct].into_iter().flatten().reduce(f64::max).filter(|v| *v >= 6.0) {
+                write_kv_plain(out, width, compact, st, "CPU Noise", &format!("±{cv:.1}% CV"), |text| st.yellow(text));
+            }
+        }
     }
     if let Some(url) = &cpu.result_url {
         write_kv_plain(out, width, compact, st, "Result URL   ", url, |s| {
@@ -179,6 +200,7 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
         });
     }
 
+    if !macos {
     let mut steal_segments = vec![format!("Avg {}", metric(tel.avg_steal_pct, 2.0, 5.0))];
     if !steals.is_empty() {
         if steals.len() >= 5 && steals.len() == report.telemetry_series.len() {
@@ -198,24 +220,19 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
         width,
         compact,
         st,
-        "%Steal (1Hz) ",
+        "Host steal",
         &steal_segments,
         sep,
     );
-    let is_low_core = matches!(
-        env.isolation_mode,
-        IsolationMode::SharedCoreBestEffort { .. } | IsolationMode::SharedLightweight { .. }
-    ) && sys.cpu.available_cpus.len() <= 7;
-    let cpu_psi_styled = format_metric(tel.psi_cpu_some_pct, ctx.full_audit, |v| {
+    let cpu_psi = format_metric(tel.psi_cpu_some_pct, ctx.full_audit, |v| {
         let raw = format!("{v:.1}%");
-        if v > 15.0 && report.verdict.scorecard.cpu.health == HealthStatus::Warn {
-            st.bold_red(&raw)
-        } else if (!is_low_core && v > 10.0) || (is_low_core && v > 45.0) {
-            st.yellow(&raw)
-        } else {
-            st.green(&raw)
-        }
+        if v >= 15.0 { st.bold_red(&raw) } else if v >= 5.0 { st.yellow(&raw) } else { st.green(&raw) }
     });
+    let cpu_psi_styled = match tel.cpu_psi_basis {
+        Some(yabs_core::rating::CpuPsiBasis::WindowTotal) => format!("{cpu_psi} (window total)"),
+        Some(yabs_core::rating::CpuPsiBasis::Avg10) => format!("{cpu_psi} (avg10 fallback)"),
+        None => cpu_psi,
+    };
     write_kv_segments(
         out,
         width,
@@ -223,7 +240,7 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
         st,
         "Throttling   ",
         &[
-            format!("cgroup {}", metric(tel.cgroup_throttled_pct, 2.0, 5.0)),
+            format!("cgroup {}", metric(tel.cgroup_throttled_pct, 2.0, 10.0)),
             format!("System CPU PSI {cpu_psi_styled}"),
             format!("System Mem PSI {}", metric(tel.psi_mem_some_pct, 2.0, 5.0)),
             format!(
@@ -249,6 +266,7 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
         ],
         sep,
     );
+    }
     let _ = writeln!(out);
 }
 
@@ -283,19 +301,26 @@ pub(crate) fn render_memory(out: &mut String, report: &ReportV1, ctx: &RenderCtx
         let cpu = method.latency_cpu.map_or_else(|| "unbound".to_string(), |cpu| format!("CPU {cpu}"));
         write_kv_segments(out, width, compact, st, "Cache scope", &[
             cpu,
-            format!("Local LLC {}", cache.llc_bytes.map_or_else(|| "N/A".into(), format_bytes)),
+            format!("{} {}", if report.system.os.as_deref() == Some("macos") { "Max cluster LLC" } else { "Local LLC" },
+                cache.llc_bytes.map_or_else(|| "N/A".into(), format_bytes)),
             format!("Bandwidth LLC {}", method.bandwidth_llc_bytes.map_or_else(|| "N/A".into(), format_bytes)),
         ], sep);
+        let macos = report.system.os.as_deref() == Some("macos");
+        if macos {
+            write_kv_plain(out, width, compact, st, "THP", "N/A (not applicable on macOS)", |text| st.dim(text));
+        }
         for point in &method.latency {
             let advice = format_metric(point.thp_advice, true, |accepted| {
                 if accepted { "accepted" } else { "rejected" }.into()
             });
             let mut segments = vec![
                 format!("{} {} ({:.2} ns)", memory_region(point.region), format_bytes(point.working_set_bytes), point.latency_ns),
-                format!("THP advice {advice}"),
-                format!("PMD THP {}", thp_backing(point)),
                 format!("Range {:.2}–{:.2} ns", point.min_latency_ns, point.max_latency_ns),
             ];
+            if !macos {
+                segments.push(format!("THP advice {advice}"));
+                segments.push(format!("PMD THP {}", thp_backing(point)));
+            }
             if let Some(ratio) = point.transition_ratio {
                 segments.push(format!("Latency step {ratio:.2}x"));
             }

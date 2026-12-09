@@ -1,11 +1,14 @@
-use crate::reader::HotReaders;
-use crate::stats::{summarize, TelemetryReport, TelemetrySample};
+use crate::reader::{CpuPressure, HotReaders};
+use crate::stats::{summarize_with_freq_limit, TelemetryReport, TelemetrySample};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use yabs_core::metric::{Metric, UnavailReason};
+use yabs_core::rating::CpuPsiBasis;
+
+pub const SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
 
 pub struct SamplerConfig {
     pub harness_cpu: Option<usize>,
@@ -28,13 +31,14 @@ impl SamplerHandle {
     }
 }
 
-/// 启动隔离的 1Hz 遥测采样线程，并在退出时汇总自身 CPU 开销与稳定性统计
+/// 启动隔离的 4Hz 遥测采样线程，并在退出时汇总自身 CPU 开销与稳定性统计
 pub fn start_isolated_sampler(
     cfg: SamplerConfig,
     ops_counter: Option<Arc<AtomicU64>>,
 ) -> SamplerHandle {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let stop_clone = Arc::clone(&stop_flag);
+    let (ready, wait_ready) = std::sync::mpsc::sync_channel(0);
 
     let join = thread::Builder::new()
         .name("yabs-telemetry".to_string())
@@ -50,25 +54,32 @@ pub fn start_isolated_sampler(
             }
 
             let mut readers = HotReaders::open(cfg.cgroup_v2_dir.as_deref(), &cfg.monitor_cpus);
-            let mut samples = Vec::with_capacity(cfg.expected_secs.min(3600));
+            let mut samples = Vec::with_capacity(cfg.expected_secs.min(3600) * 4);
 
-            let wall_start = Instant::now();
             let cpu_ns_start = yabs_pal::affinity::thread_cputime_ns();
 
             let mut prev_steal = readers.sample_steal_ticks();
             let mut prev_thr = readers.sample_cgroup_throttled_us();
-            let mut prev_psi_cpu = readers.sample_psi_cpu_some_us();
+            let first_psi_cpu = readers.sample_cpu_pressure();
+            let psi_start = Instant::now();
+            let mut prev_psi_cpu = first_psi_cpu;
             let mut prev_psi_mem = readers.sample_psi_mem_some_us();
             let mut prev_psi_io = readers.sample_psi_io_some_us();
             let read_ops = || ops_counter.as_ref().map(|ops| ops.load(Ordering::Relaxed));
             let mut prev_ops = read_ops();
 
+            let wall_start = Instant::now();
+            let _ = ready.send(());
             let mut prev_tick = wall_start;
-            let cadence = Duration::from_secs(1);
+            let cadence = SAMPLE_INTERVAL;
             let mut next_tick = prev_tick + cadence;
-            while !stop_clone.load(Ordering::Acquire) {
+            loop {
                 let now = Instant::now();
-                if next_tick > now {
+                let stopping = stop_clone.load(Ordering::Acquire);
+                if stopping && now.duration_since(prev_tick) < cadence / 2 {
+                    break;
+                }
+                if !stopping && next_tick > now {
                     thread::park_timeout(next_tick - now);
                     continue;
                 }
@@ -76,7 +87,7 @@ pub fn start_isolated_sampler(
 
                 let cur_steal = readers.sample_steal_ticks();
                 let cur_thr = readers.sample_cgroup_throttled_us();
-                let cur_psi_cpu = readers.sample_psi_cpu_some_us();
+                let cur_psi_cpu = readers.sample_cpu_pressure();
                 let cur_psi_mem = readers.sample_psi_mem_some_us();
                 let cur_psi_io = readers.sample_psi_io_some_us();
                 let cur_ops = read_ops();
@@ -86,7 +97,10 @@ pub fn start_isolated_sampler(
                     interval_us: now.duration_since(prev_tick).as_micros() as u64,
                     steal_pct: steal_pct(prev_steal, cur_steal),
                     cgroup_throttled_us: counter_delta(prev_thr, cur_thr),
-                    psi_cpu_some_us: counter_delta(prev_psi_cpu, cur_psi_cpu),
+                    psi_cpu_some_us: counter_delta(
+                        pressure_total(prev_psi_cpu),
+                        pressure_total(cur_psi_cpu),
+                    ),
                     psi_mem_some_us: counter_delta(prev_psi_mem, cur_psi_mem),
                     psi_io_some_us: counter_delta(prev_psi_io, cur_psi_io),
                     avg_freq_mhz: readers.sample_avg_freq_mhz(),
@@ -103,22 +117,64 @@ pub fn start_isolated_sampler(
                 prev_psi_mem = cur_psi_mem;
                 prev_psi_io = cur_psi_io;
                 prev_ops = cur_ops;
+                if stopping {
+                    break;
+                }
             }
 
+            let last_psi_cpu = readers.sample_cpu_pressure();
+            let (cpu_psi, basis) = pressure_pct(first_psi_cpu, last_psi_cpu, psi_start.elapsed());
             let cpu_ns_used = counter_delta(cpu_ns_start, yabs_pal::affinity::thread_cputime_ns());
             let wall_ns = wall_start.elapsed().as_nanos().max(1) as f64;
             let overhead_pct = cpu_ns_used.map(|ns| ns as f64 / wall_ns * 100.0);
 
-            summarize(
+            let mut report = summarize_with_freq_limit(
                 samples,
                 cfg.balloon_or_ksm_detected,
                 overhead_pct,
                 affinity_applied,
-            )
+                readers.scaling_max_mhz,
+            );
+            report.summary.psi_cpu_some_pct = cpu_psi;
+            report.summary.cpu_psi_basis = basis;
+            report
         })
         .expect("failed to spawn yabs-telemetry thread");
 
+    let _ = wait_ready.recv();
     SamplerHandle { stop_flag, join }
+}
+
+fn pressure_total(sample: Metric<CpuPressure>) -> Metric<u64> {
+    sample.and_then(|p| {
+        p.total_us
+            .map(Metric::Measured)
+            .unwrap_or(Metric::Unavailable(UnavailReason::KernelUnexposed))
+    })
+}
+
+fn pressure_pct(
+    start: Metric<CpuPressure>,
+    end: Metric<CpuPressure>,
+    elapsed: Duration,
+) -> (Metric<f64>, Option<CpuPsiBasis>) {
+    let elapsed_us = elapsed.as_secs_f64() * 1_000_000.0;
+    if let (Some(first), Some(last)) = (start.value(), end.value()) {
+        if first.total_us.is_none() && last.total_us.is_none() {
+            if let Some(avg10) = last.avg10 {
+                return (Metric::Measured(avg10), Some(CpuPsiBasis::Avg10));
+            }
+        }
+    }
+    let delta = counter_delta(pressure_total(start), pressure_total(end));
+    let pct = delta.and_then(|delta| {
+        if elapsed_us > 0.0 {
+            Metric::Measured((delta as f64 / elapsed_us * 100.0).clamp(0.0, 100.0))
+        } else {
+            Metric::Unavailable(UnavailReason::InsufficientSamples)
+        }
+    });
+    (pct, pct.value().map(|_| CpuPsiBasis::WindowTotal))
 }
 
 fn checked_delta(prev: u64, cur: u64) -> Metric<u64> {
@@ -162,5 +218,66 @@ mod tests {
             Metric::Unavailable(UnavailReason::CounterReset)
         );
         assert_eq!(checked_delta(1000, 1000), Metric::Measured(0));
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn pressure_uses_window_totals_before_avg10_and_clamps() {
+        let sample = |total_us| {
+            Metric::Measured(CpuPressure {
+                total_us,
+                avg10: Some(1.8),
+            })
+        };
+        let second = Duration::from_secs(1);
+        assert_eq!(
+            pressure_pct(sample(Some(11)), sample(Some(98_011)), second),
+            (Metric::Measured(9.8), Some(CpuPsiBasis::WindowTotal))
+        );
+        assert_eq!(
+            pressure_pct(sample(Some(0)), sample(Some(2_000_000)), second),
+            (Metric::Measured(100.0), Some(CpuPsiBasis::WindowTotal))
+        );
+        assert_eq!(
+            pressure_pct(sample(None), sample(None), second),
+            (Metric::Measured(1.8), Some(CpuPsiBasis::Avg10))
+        );
+        assert_ne!(
+            pressure_pct(sample(Some(10)), sample(Some(1)), second).0,
+            Metric::Measured(1.8)
+        );
+    }
+
+    #[test]
+    fn four_seconds_yields_at_least_twelve_rate_samples() {
+        let ops = Arc::new(AtomicU64::new(0));
+        let sampler = start_isolated_sampler(
+            SamplerConfig {
+                harness_cpu: None,
+                cgroup_v2_dir: None,
+                monitor_cpus: vec![],
+                expected_secs: 4,
+                balloon_or_ksm_detected: false,
+            },
+            Some(Arc::clone(&ops)),
+        );
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(4) {
+            ops.fetch_add(100, Ordering::Relaxed);
+            thread::sleep(Duration::from_millis(25));
+        }
+        let result = sampler.stop_and_collect();
+        assert!(
+            result
+                .samples
+                .iter()
+                .filter(|sample| sample.ops_per_sec().value().is_some_and(|rate| rate > 0.0))
+                .count()
+                >= 12
+        );
     }
 }

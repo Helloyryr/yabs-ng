@@ -159,6 +159,7 @@ fn narrow_compact_cards_never_overflow_terminal_width() {
         latency_p99_ms: 0.48,
         effective_iodepth: None,
         engine_tier: None,
+        access_pattern: None,
     }];
     let nodes = vec![NetworkNodeProbe {
         region: "EU-West".to_string(),

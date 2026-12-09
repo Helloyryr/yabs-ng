@@ -2,7 +2,7 @@
 
 **Deterministic Performance Instrument — Offline-First, with static Linux builds.**
 
-`yabs-ng` 是一款用 Rust + `musl` 打造的现代化 Linux 性能与稳定性体检仪器（单静态二进制约 `1.4–1.8 MB`，零运行时依赖）。它在兼容原版 YABS 行业横向标尺（`fio` / `iperf3` / 可选官方 `Geekbench 6/7`）的同时，内置 **1Hz 隔离遥测、动态稳定性降级引擎、内存吞吐与多级缓存延迟、原生 Linux `io_uring` 高队列异步磁盘引擎、默认隐私脱敏与可复现构建校验**，专治廉价/超售云主机“短跑高分、上线卡死”的痛点。
+`yabs-ng` 是一款用 Rust + `musl` 打造的现代化 Linux 性能与稳定性体检仪器（单静态二进制约 `1.4–1.8 MB`，零运行时依赖）。它在兼容原版 YABS 行业横向标尺（`fio` / `iperf3` / 可选官方 `Geekbench 6/7`）的同时，内置 **4Hz 隔离遥测、动态稳定性降级引擎、内存吞吐与多级缓存延迟、原生 Linux `io_uring` 高队列异步磁盘引擎、默认隐私脱敏与可复现构建校验**，专治廉价/超售云主机“短跑高分、上线卡死”的痛点。
 
 ---
 
@@ -11,7 +11,7 @@
 - **双模式分层体验**
   - **快速体检（默认 `--quick`）**：约 `20–30s` 完成、**当前目录零文件残留**（纯终端真彩色输出）。
   - **深度审计（`--full`）**：`30s` 持续 CPU 稳态窗口抓 Burst 积分耗尽与降频、全 5 区域双栈测速，并自动产出离线自包含 HTML/SVG、Markdown 与 JSON 报告。
-- **抓出原版测不出来的超售与争抢**：独立线程以 1Hz 采集 `%Steal`、`CPU/Mem/IO PSI`、cgroup v1/v2 限流与主频波动；实时检测高争抢、高抖动、磁盘假死（`I/O Stalled`）及网络严重重传（`Net Congestion`），并动态降级 `VERDICT` 与适用场景建议。
+- **抓出原版测不出来的超售与争抢**：独立线程以 4Hz 采集 `%Steal`、`CPU/Mem/IO PSI`、cgroup v1/v2 限流与主频波动；实时检测高争抢、高抖动、磁盘假死（`I/O Stalled`）及网络严重重传（`Net Congestion`），并动态降级 `VERDICT` 与适用场景建议。
 - **内存带宽与工作集延迟**：按实际 LLC 容量规划数据规模，沿阶梯工作集执行 64B Sattolo 单环指针追踪，并记录 Linux THP 申请结果和 PMD 大页的实际映射。报告注明缓存覆盖不足和未达到的内存目标。
 - **分层虚拟化探测**：分别显示容器、Hypervisor 与云平台，以及客户机可观测的气球、KSM 和 cgroup 限流数据。
 - **磁盘吞吐与响应延迟分开测量**：吞吐结果按块大小记录实际引擎和队列深度。4 KiB QD1、QD4 的直写随机读写独立采样，只有这两项的 P99 参与磁盘健康告警。吞吐引擎依次尝试 `fio`、内置 Linux `io_uring`、多线程直接 I/O。
@@ -35,7 +35,7 @@ curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh 
 # 深度审计（30s CPU 稳态 + 全 5 区域测速 + 自动生成 HTML/SVG、Markdown 与 JSON）
 curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --full
 
-# 兼容原版 YABS 标尺：官方 Geekbench 6 + 10s 混合抖动探针 + 1Hz 隔离遥测护航
+# 兼容原版 YABS 标尺：官方 Geekbench 6 + 10s 混合抖动探针 + 4Hz 隔离遥测护航
 # 注：日常自用排雷直接跑默认模式（离线约 20–30s，加 --net 约 1 分钟内）即可；
 # 仅需横向对齐全网 Geekbench 6 榜单时再加 --gb 6（现代 EPYC/Ryzen 约 2–4 分钟，老旧无 AVX2 低配 CPU 通常需 10–20 分钟）。
 curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- \
@@ -79,7 +79,7 @@ curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh 
 | 维度 | 经典 YABS | `yabs-ng` |
 | :--- | :--- | :--- |
 | **实现形态** | Bash 脚本 + 外部依赖 | 单静态 Rust `musl` 二进制（`1.4–1.8 MB`，提供 `.deb`/`.rpm`） |
-| **CPU 与超售审计** | Geekbench 单次短跑 | 内置确定性压测 / 可选官方 Geekbench 6/7 + 全程 1Hz 隔离遥测（`%Steal` / PSI / cgroup / 降频 / Burst 衰减） |
+| **CPU 与超售审计** | Geekbench 单次短跑 | 内置确定性压测 / 可选官方 Geekbench 6/7 + 全程 4Hz 隔离遥测（`%Steal` / PSI / cgroup / 降频 / Burst 衰减） |
 | **内存与缓存层次** | 无 | 内置 Seq Read/Write/Copy 带宽 + L1/L2/L3/DRAM 延迟 |
 | **磁盘防作弊与引擎** | `fio`（遇缺或受限即跳过） | ChaCha8 不可压缩直写 + P50/P99 尾延迟 + PSI I/O；`fio` → 原生 `io_uring` (QD=64) → 多线程 `O_DIRECT` 自动降级 |
 | **网络测速与熔断** | `iperf3` 顺序跑（死节点易卡顿） | 并发 800ms 双栈健康探针 + 区域 Failover + 双向重传统计与拥塞告警 |
@@ -117,16 +117,16 @@ yabs-ng verify --file <path> --sha256 <hex>
 
 ### macOS 本地运行
 
-`cargo run --release -p yabs-cli -- inspect-env` 可查看 Darwin CPU 拓扑、内存、存储与虚拟化基础信息。`cargo run --release -p yabs-cli -- run --offline --skip-disk` 可运行离线 CPU 和内存测试。Apple Silicon 会记录实际执行的 NEON 内核。macOS 的内存预算基于 Mach 空闲页，Linux 专有遥测会标明不可采集。
+`cargo run --release -p yabs-cli -- inspect-env` 可查看 Darwin CPU 拓扑、内存、存储与虚拟化基础信息。`cargo run --release -p yabs-cli -- run --offline --skip-disk` 可运行离线 CPU 和内存测试。Apple Silicon 会记录实际执行的 NEON 内核。macOS 的内存预算基于 Mach 空闲页和非活跃页，Linux 专有遥测会标明不可采集。
 
 ## 测量结果与 JSON 格式
 
-- `P95 floor` 是吞吐样本的 P05。它与 P50 的差距描述短时掉速。持续衰减比较长窗口前段均值和稳态均值，至少需要 18 个吞吐样本。短窗口仍可显示 P50，至少 5 个样本才报告 P05。
+- `P95 floor` 是吞吐样本的 P05。它与 P50 的差距描述短时掉速。持续衰减比较长窗口前段均值和稳态均值，至少需要 18 个吞吐样本。短窗口仍可显示 P50，至少 8 个有效样本才报告 P05。
 - 磁盘健康只使用独立的 4 KiB 低队列深度探针。每个探针至少采到 100 次 I/O 才报告 P99。任一探针的 P99 超过 5 ms 会提示关注，超过 20 ms 会触发降级。吞吐表中的 P50/P99 用于描述对应负载。
 - 内存延迟的主存目标为 `max(64 MiB, 4 × LLC)`。已知可用内存时，两组带宽缓冲与各个独立延迟工作集均受 25% 预算约束，预算上限为 2 GiB。可用内存未知时采用 16 MiB 的保守预算。未确认越过相关 LLC 时，报告仍保留实测读数并说明评分资格。Audit 报告分别显示 `MADV_HUGEPAGE` 的结果和采样前后的 PMD THP 字节数。虚拟机里的延迟参与内存评分需要两次观测均确认完整覆盖。
 - 带宽评分按每组共享同一 LLC 的线程核算工作集。绑定成功后，每组的单个数组合计须达到对应 LLC 的两倍。线程未绑定且可能跨 LLC 时，按任一线程可能独占一个 LLC 的情况核算。
 - 虚拟化数据来自本地内核和硬件接口。气球驱动、KSM 扫描状态、当前气球页和 KSM 共享页分别报告。cgroup 节流周期比例使用当前 cgroup 的累计计数。
-- [ReportV1 契约与兼容规则](schema/README.md) 定义了版本、单位、缺测语义和旧报告读取规则。当前输出为 Schema `1.2.0`，套件修订号为 `5`。
+- [ReportV1 契约与兼容规则](schema/README.md) 定义了版本、单位、缺测语义和旧报告读取规则。当前输出为 Schema `1.4.0`，套件修订号为 `7`。
 
 ---
 
@@ -149,7 +149,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 - `yabs-pal`：Linux 与 macOS 平台接口，负责读取系统数据、CPU 亲和性、内存页及遥测计数器。
 - `yabs-sys`：使用平台数据规划资源预检、CPU 隔离策略并组装测量信封。
 - `yabs-scoring`：纯函数 `evaluate(&ReportV1)`，供实时运行和保存的报告共用。
-- `yabs-telemetry`：使用平台计数器完成 1Hz 采样与稳态统计。
+- `yabs-telemetry`：使用平台计数器完成 4Hz 采样与稳态统计。
 - `yabs-bench`：确定性 CPU、内存带宽/延迟、`io_uring`/多线程/`fio` 磁盘、双栈熔断网络（含独立镜像表 `net_mirrors`）与 Geekbench 调度
 - `yabs-privacy`：主机名、IP 前缀保留、UUID/序列号与容器 ID 脱敏
 - `yabs-supplychain`：SHA256 校验即销毁与 Ed25519 清单验签

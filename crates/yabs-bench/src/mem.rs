@@ -4,10 +4,10 @@ use std::hint::black_box;
 use std::sync::{Barrier, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use yabs_pal::{cache, pages};
 use yabs_core::bench_model::{
     CacheGeometry, MemoryBenchResult, MemoryLatencySample, MemoryMethod, MemoryRegion,
 };
+use yabs_pal::{cache, pages};
 
 const MIB: usize = 1024 * 1024;
 const MAX_ALLOCATION: usize = 2 * 1024 * MIB;
@@ -137,7 +137,11 @@ fn measure_latency(
     seed: u64,
 ) -> Option<MemoryLatencySample> {
     let mut storage = pages::AnonymousPages::allocate(bytes).ok()?;
-    if !saturate_ring(ring_nodes(storage.as_mut_bytes(), bytes)?, seed, 0x4D45_0000 ^ bytes as u64) {
+    if !saturate_ring(
+        ring_nodes(storage.as_mut_bytes(), bytes)?,
+        seed,
+        0x4D45_0000 ^ bytes as u64,
+    ) {
         return None;
     }
     let mut idx = 0;
@@ -219,17 +223,36 @@ fn read_pass_u64(slice: &[u64]) -> u64 {
     let mut a5 = 0u64;
     let mut a6 = 0u64;
     let mut a7 = 0u64;
-    for chunk in slice.chunks_exact(8) {
-        a0 = a0.wrapping_add(chunk[0]);
-        a1 = a1.wrapping_add(chunk[1]);
-        a2 = a2.wrapping_add(chunk[2]);
-        a3 = a3.wrapping_add(chunk[3]);
-        a4 = a4.wrapping_add(chunk[4]);
-        a5 = a5.wrapping_add(chunk[5]);
-        a6 = a6.wrapping_add(chunk[6]);
-        a7 = a7.wrapping_add(chunk[7]);
+    let (chunks, tail) = slice.as_chunks::<8>();
+    for &[d0, d1, d2, d3, d4, d5, d6, d7] in chunks {
+        a0 = a0.wrapping_add(d0);
+        a1 = a1.wrapping_add(d1);
+        a2 = a2.wrapping_add(d2);
+        a3 = a3.wrapping_add(d3);
+        a4 = a4.wrapping_add(d4);
+        a5 = a5.wrapping_add(d5);
+        a6 = a6.wrapping_add(d6);
+        a7 = a7.wrapping_add(d7);
     }
-    (a0 ^ a1) ^ (a2 ^ a3) ^ (a4 ^ a5) ^ (a6 ^ a7)
+    tail.iter()
+        .fold(a0 ^ a1 ^ a2 ^ a3 ^ a4 ^ a5 ^ a6 ^ a7, |checksum, &word| {
+            checksum ^ word
+        })
+}
+
+#[inline(never)]
+fn write_pass_u64(dst: &mut [u64], value: u64) {
+    for word in dst {
+        *word = value;
+    }
+}
+
+#[inline(never)]
+fn copy_pass_u64(src: &[u64], dst: &mut [u64]) {
+    debug_assert_eq!(src.len(), dst.len());
+    for (output, input) in dst.iter_mut().zip(src) {
+        *output = *input;
+    }
 }
 
 struct BandwidthSample {
@@ -301,12 +324,12 @@ fn measure_bandwidth(
                 });
                 let mut pattern = init;
                 let write = bandwidth_phase(barrier, || {
-                    dst.fill(pattern);
+                    write_pass_u64(&mut dst, pattern);
                     black_box(&mut dst);
                     pattern = pattern.wrapping_add(1);
                 });
                 let copy = bandwidth_phase(barrier, || {
-                    dst.copy_from_slice(black_box(&src));
+                    copy_pass_u64(black_box(&src), &mut dst);
                     black_box(&mut dst);
                 });
                 Some(([read, write, copy], affinity_applied))
@@ -353,11 +376,8 @@ pub fn run_memory_benchmark(cfg: &MemBenchConfig<'_>) -> MemoryBenchResult {
     } else {
         &cfg.workload_cpus[..threads.min(cfg.workload_cpus.len())]
     };
-    let bandwidth_cache = cache::bandwidth_cache_plan(
-        bandwidth_cpus,
-        threads,
-        cfg.workload_cpus.len() >= threads,
-    );
+    let bandwidth_cache =
+        cache::bandwidth_cache_plan(bandwidth_cpus, threads, cfg.workload_cpus.len() >= threads);
     let bandwidth_target = bandwidth_cache.as_ref().map(|plan| plan.target_array_bytes);
     let array_bytes = bandwidth_array_bytes(budget, threads, page, bandwidth_target);
     let mut result = MemoryBenchResult {
@@ -376,9 +396,7 @@ pub fn run_memory_benchmark(cfg: &MemBenchConfig<'_>) -> MemoryBenchResult {
         let worker = thread::Builder::new().spawn_scoped(scope, || {
             let cpu = requested_cpu
                 .filter(|&cpu| yabs_pal::affinity::pin_current_thread_to_cpu(cpu).unwrap_or(false));
-            let geometry = cpu
-                .map(|cpu| cache::cache_geometry(cpu))
-                .unwrap_or_default();
+            let geometry = cache::latency_cache_geometry(cpu);
             let measurements: Vec<_> = latency_working_sets(&geometry, budget)
                 .into_iter()
                 .map_while(|(bytes, region)| measure_latency(bytes, region, cfg.seed))
@@ -444,6 +462,21 @@ fn round2(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_passes_cover_every_word() {
+        let input = std::array::from_fn::<u64, 19, _>(|i| (i as u64).pow(3) << 8);
+        let mut dst = [0; 19];
+        let expected = (0..8)
+            .map(|lane| input.iter().skip(lane).step_by(8).take(2).sum::<u64>())
+            .chain(input[16..].iter().copied())
+            .fold(0, |a, b| a ^ b);
+        assert_eq!(read_pass_u64(&input), expected);
+        write_pass_u64(&mut dst, 11);
+        assert_eq!(dst, [11; 19]);
+        copy_pass_u64(&input, &mut dst);
+        assert_eq!(dst, input);
+    }
 
     fn geometry() -> CacheGeometry {
         CacheGeometry {

@@ -1,5 +1,5 @@
-use serde::{Deserialize, Serialize};
 use crate::metric::Metric;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HostIdentity {
@@ -21,6 +21,8 @@ pub struct CpuInfo {
     /// Physical cores represented in the effective CPU affinity mask.
     #[serde(default)]
     pub physical_cores: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology: Option<CpuTopology>,
     pub max_freq_mhz: Option<u32>,
     pub scaling_governor: String,
     pub aes_supported: bool,
@@ -39,6 +41,21 @@ pub struct CpuInfo {
     pub mitigations_hash: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mitigations: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CpuTopology {
+    pub logical_cpus: usize,
+    pub physical_cores: Metric<usize>,
+    pub smt_active: Metric<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub perf_levels: Vec<CpuPerfLevel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CpuPerfLevel {
+    pub name: String,
+    pub physical_cores: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,25 +93,45 @@ pub struct VirtualizationLayers {
     pub containers: Metric<Vec<ContainerKind>>,
     pub hypervisor: Metric<HypervisorKind>,
     pub cloud: Option<CloudProvider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additional_cloud: Option<String>,
     pub resource_controls: ResourceControls,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContainerKind {
-    Docker, Podman, Containerd, Kubernetes, Lxc, OpenVz, SystemdNspawn, Unknown,
+    Docker,
+    Podman,
+    Containerd,
+    Kubernetes,
+    Lxc,
+    OpenVz,
+    SystemdNspawn,
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HypervisorKind {
-    NoneDetected, UnknownGuest, Kvm, HyperV, Nitro, Xen, Vmware, Bhyve, VirtualBox, Parallels,
+    NoneDetected,
+    UnknownGuest,
+    Kvm,
+    HyperV,
+    Nitro,
+    Xen,
+    Vmware,
+    Bhyve,
+    VirtualBox,
+    Parallels,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CloudProvider {
-    Aws, Azure, GoogleCloud,
+    Aws,
+    Azure,
+    GoogleCloud,
 }
 
 impl ContainerKind {

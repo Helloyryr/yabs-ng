@@ -88,6 +88,8 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
                 _ => ScoreScale::NativeIndex,
             }),
         single_score: report.cpu.single_core_score,
+        unoptimized_cpu: report.cpu.unoptimized_native_workload(),
+        cpu_max_cv_pct: [report.cpu.sc_cv_pct, report.cpu.mc_cv_pct].into_iter().flatten().reduce(f64::max),
         telemetry: &report.stability,
         has_avx2: fp.arch != "x86_64" || fp.cpu.avx2_supported,
         is_shared_low_core: fp.cpu.available_cpus.len() <= 7

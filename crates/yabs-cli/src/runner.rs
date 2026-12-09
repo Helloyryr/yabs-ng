@@ -165,7 +165,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     let cpu_t0 = Instant::now();
     let (cpu_res, tel_report) = if let Some(gb_ver) = gb {
         progress(&format!(
-            "[2/5] Running official Geekbench {gb_ver} with 1Hz isolated telemetry..."
+            "[2/5] Running official Geekbench {gb_ver} with 4Hz isolated telemetry..."
         ));
         match run_geekbench_with_telemetry(
             &GeekbenchConfig {
@@ -209,6 +209,8 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
                 // Compare frequencies within each workload so the change from
                 // Geekbench to the native probe cannot look like a frequency dip.
                 tel.summary.freq_drop_pct = freq_drop;
+                tel.summary.psi_cpu_some_pct = probe.summary.psi_cpu_some_pct;
+                tel.summary.cpu_psi_basis = probe.summary.cpu_psi_basis;
 
                 (res, tel)
             }
@@ -223,11 +225,12 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     } else {
         let total_cpu_s = effective_single_secs + effective_cpu_secs;
         progress(&format!(
-            "[2/5] [{profile_name}] Running deterministic CPU benchmark & 1Hz telemetry (~{total_cpu_s}s)..."
+            "[2/5] [{profile_name}] Running deterministic CPU benchmark & 4Hz telemetry (~{total_cpu_s}s)..."
         ));
         let (res, tel) = run_cpu_benchmark(
             &CpuBenchConfig {
                 seed,
+                full,
                 single_core_secs: effective_single_secs,
                 multi_core_secs: effective_cpu_secs,
             },

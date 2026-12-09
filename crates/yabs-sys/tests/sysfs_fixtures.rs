@@ -175,15 +175,18 @@ fn cgroup_v1_container_bind_mount_and_unlimited_mem_sentinel() {
 fn cpu_topology_respects_process_affinity_and_shared_smt_siblings() {
     let root = TempRoot::new("cpu-topology");
     root.write("proc/self/status", "Cpus_allowed_list:\t2-5\n");
-    for (cpu, siblings) in [(2, "2,4"), (3, "3,5"), (4, "2,4"), (5, "3,5")] {
-        root.write(
-            &format!("sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list"),
-            siblings,
-        );
+    root.write("sys/devices/system/cpu/online", "0-95");
+    for (cpu, core) in [(2, 0), (3, 1), (4, 0), (5, 1)] {
+        let path = format!("sys/devices/system/cpu/cpu{cpu}/topology");
+        root.write(&format!("{path}/physical_package_id"), "0");
+        root.write(&format!("{path}/core_id"), &core.to_string());
     }
     let cpu = collect_cpu_info_from_root(root.path(), "x86_64", Some("0-7"));
     assert_eq!(cpu.available_cpus, vec![2, 3, 4, 5]);
     assert_eq!(cpu.physical_cores, Some(2));
+    let topology = cpu.topology.unwrap();
+    assert_eq!(topology.logical_cpus, 4);
+    assert_eq!(topology.smt_active, Metric::Measured(true));
 }
 
 #[test]
@@ -347,4 +350,17 @@ fn memory_headroom_distinguishes_exhaustion_from_a_missing_usage_counter() {
     let cg = collect_cgroup_snapshot_from_root(root.path());
     let mem = collect_memory_info_from_root(root.path(), &cg);
     assert_eq!(mem.effective_available_bytes, Some(0));
+}
+
+#[test]
+fn azure_chassis_tag_distinguishes_cloud_from_local_hyperv() {
+    let root = TempRoot::new("azure-chassis");
+    root.write("sys/class/dmi/id/sys_vendor", "Microsoft Corporation");
+    root.write("sys/class/dmi/id/product_name", "Virtual Machine");
+    let local = collect_virt_info_from_root(root.path()).layers.unwrap();
+    assert_eq!(local.hypervisor, Metric::Measured(HypervisorKind::HyperV));
+    assert_eq!(local.cloud, None);
+    root.write("sys/class/dmi/id/chassis_asset_tag", "7783-7084-3265-9085-8269-3286-77");
+    let azure = collect_virt_info_from_root(root.path()).layers.unwrap();
+    assert_eq!(azure.cloud, Some(CloudProvider::Azure));
 }

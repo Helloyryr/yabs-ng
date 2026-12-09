@@ -193,6 +193,12 @@ fn compare_performance(
             "operating system and architecture must match for performance regression".into(),
         );
     }
+    if b.cpu.optimization_level() != c.cpu.optimization_level()
+        || b.cpu.unoptimized_native_workload()
+        || c.cpu.unoptimized_native_workload()
+    {
+        return Err("CPU performance comparisons require matching optimized builds".into());
+    }
     if b.suite_revision != c.suite_revision
         || b.cpu.score_label != c.cpu.score_label
         || b.cpu.threads_used != c.cpu.threads_used
@@ -285,6 +291,8 @@ pub fn run_demo_verdict() -> ExitCode {
     let verdict = evaluate_context(&RatingContext {
         scale: ScoreScale::Geekbench6,
         single_score: 1920.0,
+        cpu_max_cv_pct: None,
+        unoptimized_cpu: false,
         telemetry: &sample,
         has_avx2: true,
         is_shared_low_core: false,

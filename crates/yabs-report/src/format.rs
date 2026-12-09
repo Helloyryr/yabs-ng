@@ -88,7 +88,7 @@ pub fn short_hash(hash: &str) -> String {
     }
 }
 
-/// 将 1Hz %steal 序列做峰值保留分桶（Max-Pooling），返回定长桶值供纯文本/彩色波形共用
+/// 将 %steal 序列做峰值保留分桶（Max-Pooling），返回定长桶值供纯文本/彩色波形共用
 pub fn render_sparkline_buckets(values: &[f32], max_width: usize) -> Vec<f32> {
     if values.is_empty() {
         return Vec::new();
@@ -349,6 +349,18 @@ pub(crate) fn format_available_memory(bytes: Option<u64>) -> String {
     })
 }
 
+pub(crate) fn disk_workload(block: &yabs_core::bench_model::DiskBlockResult) -> String {
+    let mut label = block.block_size.clone();
+    if let Some(pattern) = block.access_pattern {
+        label.push(' ');
+        label.push_str(pattern.short_label());
+    }
+    if let Some(depth) = block.effective_iodepth {
+        label.push_str(&format!(" / QD{depth}"));
+    }
+    label
+}
+
 pub(crate) fn virt_environment(virt: &yabs_core::model::VirtInfo, audit: bool) -> Vec<(&'static str, String)> {
     let Some(layers) = &virt.layers else {
         return vec![("Environment", virt.hypervisor.clone())];
@@ -357,15 +369,54 @@ pub(crate) fn virt_environment(virt: &yabs_core::model::VirtInfo, audit: bool) -
         if kinds.is_empty() {
             "None detected".to_string()
         } else {
-            kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>().join(", ")
+            use yabs_core::model::ContainerKind::*;
+            let kubernetes = kinds.contains(&Kubernetes);
+            let docker = kinds.contains(&Docker);
+            let podman = kinds.contains(&Podman);
+            let containerd = kinds.contains(&Containerd);
+            kinds.iter().filter_map(|kind| match *kind {
+                Kubernetes if audit && containerd => Some("Kubernetes (containerd)"),
+                Kubernetes if audit && docker => Some("Kubernetes (Docker)"),
+                Kubernetes if audit && podman => Some("Kubernetes (Podman)"),
+                Docker | Podman | Containerd if kubernetes => None,
+                Docker if audit && containerd => Some("Docker (via containerd)"),
+                Containerd if docker || podman => None,
+                other => Some(other.as_str()),
+            }).collect::<Vec<_>>().join(", ")
         }
     });
-    let hypervisor = format_metric(layers.hypervisor, audit, |kind| kind.as_str().to_string());
+    let hypervisor = format_metric(layers.hypervisor, audit, |kind| {
+        use yabs_core::model::HypervisorKind;
+        match (kind, virt.hypervisor.as_str()) {
+            (HypervisorKind::NoneDetected, "Bare-Metal") => "Bare-Metal",
+            (HypervisorKind::UnknownGuest, "Virtual Machine") => "Virtual Machine",
+            _ => kind.as_str(),
+        }.to_owned()
+    });
     let mut facts = vec![("Containers", containers), ("Hypervisor", hypervisor)];
     if let Some(cloud) = layers.cloud {
         facts.push(("Cloud", cloud.as_str().to_string()));
+    } else if let Some(cloud) = &layers.additional_cloud {
+        facts.push(("Cloud", cloud.clone()));
     }
     facts
+}
+
+pub(crate) fn cpu_topology(system: &yabs_core::model::SystemFingerprint) -> String {
+    let cpu = &system.cpu;
+    let logical = cpu.topology.as_ref().map_or(cpu.available_cpus.len(), |topology| topology.logical_cpus);
+    let physical = cpu.topology.as_ref().map_or(cpu.physical_cores, |topology| topology.physical_cores.value());
+    if let Some(topology) = cpu.topology.as_ref().filter(|t| !t.perf_levels.is_empty()) {
+        let levels = topology.perf_levels.iter().map(|level| format!("{}{}", level.physical_cores, level.name))
+            .collect::<Vec<_>>().join("+");
+        format!("{logical} cores, {levels}")
+    } else if system.os.as_deref() == Some("macos") && physical == Some(logical) {
+        format!("{logical} cores")
+    } else if let Some(physical) = physical {
+        format!("{logical} vCPU, {physical}P/{logical}L")
+    } else {
+        format!("{logical} vCPU")
+    }
 }
 
 pub(crate) fn virt_controls(virt: &yabs_core::model::VirtInfo) -> Vec<(&'static str, String)> {
@@ -377,6 +428,6 @@ pub(crate) fn virt_controls(virt: &yabs_core::model::VirtInfo) -> Vec<(&'static 
         ("Balloon bytes", format_observed_bytes(controls.balloon_reclaimed_bytes)),
         ("KSM scanning", on_off(controls.ksm_enabled)),
         ("KSM sharing pages", format_metric(controls.ksm_sharing_pages, true, |pages| pages.to_string())),
-        ("Cgroup throttled periods (lifetime)", format_metric(controls.cgroup_throttled_period_pct, true, |pct| format!("{pct:.1}%"))),
+        ("Cgroup periods", format_metric(controls.cgroup_throttled_period_pct, true, |pct| format!("{pct:.1}%"))),
     ]
 }

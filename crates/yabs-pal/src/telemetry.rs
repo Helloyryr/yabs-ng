@@ -9,7 +9,8 @@ pub struct HotReaders {
     psi_cpu: Metric<File>,
     psi_mem: Metric<File>,
     psi_io: Metric<File>,
-    cpufreq_files: Vec<Metric<File>>,
+    cpufreq_files: Vec<[Metric<File>; 2]>,
+    pub scaling_max_mhz: Option<u32>,
     buf: [u8; 4096],
 }
 
@@ -25,7 +26,8 @@ impl HotReaders {
             psi_cpu: unsupported(),
             psi_mem: unsupported(),
             psi_io: unsupported(),
-            cpufreq_files: vec![unsupported()],
+            cpufreq_files: vec![[unsupported(), unsupported()]],
+            scaling_max_mhz: None,
             buf: [0; 4096],
         }
     }
@@ -34,15 +36,26 @@ impl HotReaders {
         let cg_cpu_stat = cgroup_cpu_dir
             .map(|dir| io_metric(File::open(dir.join("cpu.stat"))))
             .unwrap_or(Metric::Unavailable(UnavailReason::KernelUnexposed));
+        let cpufreq_dir = |cpu| root.join(format!("sys/devices/system/cpu/cpu{cpu}/cpufreq"));
         let cpufreq_files = cpus
             .iter()
-            .map(|cpu| {
-                let path = root.join(format!(
-                    "sys/devices/system/cpu/cpu{cpu}/cpufreq/scaling_cur_freq"
-                ));
-                io_metric(File::open(path))
+            .map(|&cpu| {
+                let dir = cpufreq_dir(cpu);
+                ["scaling_cur_freq", "cpuinfo_cur_freq"]
+                    .map(|name| io_metric(File::open(dir.join(name))))
             })
             .collect();
+        let limits: Option<Vec<u32>> = cpus
+            .iter()
+            .map(|&cpu| {
+                let value =
+                    std::fs::read_to_string(cpufreq_dir(cpu).join("scaling_max_freq")).ok()?;
+                value.trim().parse::<u32>().ok().filter(|khz| *khz >= 1000)
+            })
+            .collect();
+        let scaling_max_mhz = limits
+            .filter(|v| !v.is_empty())
+            .map(|v| (v.iter().map(|&n| u64::from(n)).sum::<u64>() / v.len() as u64 / 1000) as u32);
 
         Self {
             proc_stat: io_metric(File::open(root.join("proc/stat"))),
@@ -51,6 +64,7 @@ impl HotReaders {
             psi_mem: io_metric(File::open(root.join("proc/pressure/memory"))),
             psi_io: io_metric(File::open(root.join("proc/pressure/io"))),
             cpufreq_files,
+            scaling_max_mhz,
             buf: [0u8; 4096],
         }
     }
@@ -69,8 +83,23 @@ impl HotReaders {
         )
     }
 
-    pub fn sample_psi_cpu_some_us(&mut self) -> Metric<u64> {
-        read_metric(&mut self.psi_cpu, &mut self.buf, parse_psi_some_total_us)
+    pub fn sample_cpu_pressure(&mut self) -> Metric<CpuPressure> {
+        read_metric(&mut self.psi_cpu, &mut self.buf, |text| {
+            let some = text.lines().find(|line| line.starts_with("some "))?;
+            let total = some
+                .split_whitespace()
+                .find_map(|field| field.strip_prefix("total="));
+            let total_us = match total {
+                Some(value) => Some(value.parse().ok()?),
+                None => None,
+            };
+            let avg10 = some
+                .split_whitespace()
+                .find_map(|field| field.strip_prefix("avg10="))
+                .and_then(|text| text.parse::<f64>().ok())
+                .filter(|pct| (0.0..=100.0).contains(pct));
+            (total_us.is_some() || avg10.is_some()).then_some(CpuPressure { total_us, avg10 })
+        })
     }
 
     pub fn sample_psi_mem_some_us(&mut self) -> Metric<u64> {
@@ -85,10 +114,23 @@ impl HotReaders {
         let mut sum_khz = 0u64;
         let mut count = 0u64;
         let mut unavailable = Metric::Unavailable(UnavailReason::KernelUnexposed);
-        for file in &mut self.cpufreq_files {
-            match read_metric(file, &mut self.buf[..64], |text| {
-                text.trim().parse::<u32>().ok().filter(|&khz| khz > 0)
-            }) {
+        for [primary, fallback] in &mut self.cpufreq_files {
+            let parse = |text: &str| text.trim().parse::<u32>().ok().filter(|&khz| khz > 0);
+            let first = read_metric(primary, &mut self.buf[..64], parse);
+            let sample = if first.value().is_some() {
+                first
+            } else {
+                let second = read_metric(fallback, &mut self.buf[..64], parse);
+                match (first, second) {
+                    (_, Metric::Measured(_)) => second,
+                    (Metric::PermissionDenied, _) | (_, Metric::PermissionDenied) => {
+                        Metric::PermissionDenied
+                    }
+                    (Metric::Unavailable(UnavailReason::KernelUnexposed), _) => second,
+                    _ => first,
+                }
+            };
+            match sample {
                 Metric::Measured(khz) => {
                     sum_khz += u64::from(khz);
                     count += 1;
@@ -106,6 +148,12 @@ impl HotReaders {
             unavailable
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub struct CpuPressure {
+    pub total_us: Option<u64>,
+    pub avg10: Option<f64>,
 }
 
 fn io_metric<T>(result: io::Result<T>) -> Metric<T> {
@@ -213,5 +261,26 @@ mod tests {
             io_metric::<u64>(Err(io::ErrorKind::NotFound.into())),
             Metric::Unavailable(UnavailReason::KernelUnexposed)
         );
+    }
+}
+
+#[cfg(test)]
+mod freq_regression {
+    use super::*;
+
+    #[test]
+    fn allowed_cpuset_freq_falls_back_without_governor() {
+        let root = std::env::temp_dir().join(format!("yabs-freq-fixture-{}", std::process::id()));
+        let path = root.join("sys/devices/system/cpu/cpu3/cpufreq");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("cpuinfo_cur_freq"), "2800000\n").unwrap();
+        let fallback = HotReaders::open_from_root(&root, None, &[3]).sample_avg_freq_mhz();
+        std::fs::write(path.join("scaling_cur_freq"), "3100000\n").unwrap();
+        let primary = HotReaders::open_from_root(&root, None, &[3]).sample_avg_freq_mhz();
+        let hidden = HotReaders::open_from_root(&root, None, &[7]).sample_avg_freq_mhz();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(fallback, Metric::Measured(2800));
+        assert_eq!(primary, Metric::Measured(3100));
+        assert_eq!(hidden, Metric::Unavailable(UnavailReason::KernelUnexposed));
     }
 }

@@ -135,10 +135,7 @@ pub(crate) fn render_disk_compact_cards(out: &mut String, width: usize, st: Styl
             st.dim("·"),
             p99
         );
-        let block = b.effective_iodepth.map_or_else(
-            || b.block_size.clone(),
-            |qd| format!("{} · QD{qd}", b.block_size),
-        );
+        let block = crate::format::disk_workload(b);
         let _ = writeln!(out, "  {}", st.bold(&block));
         for body in [r_line, w_line, lat_line] {
             for wrapped in wrap_ansi_text(&body, avail, avail) {

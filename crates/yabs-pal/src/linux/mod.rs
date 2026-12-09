@@ -1,4 +1,5 @@
 pub mod cgroup;
+mod cloud;
 pub mod cpu;
 pub mod virt;
 

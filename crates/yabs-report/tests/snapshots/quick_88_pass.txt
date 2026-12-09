@@ -1,22 +1,23 @@
 ╭──────────────────────────────────────────────────────────────────────────────────────╮
-│  YABS-NG v1.0.0 [Quick] · Performance Instrument               2026-12-07 02:00 UTC  │
-│  Mode: Net-RTT (No-Upload)       │ Privacy: Redacted   │ Seed: 0x59414253            │
+│  YABS-NG v1.0.1 [Quick] · Performance Instrument               2026-12-07 02:00 UTC  │
+│  Mode: Net-RTT (No-Upload)       │ Privacy: Redacted                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────╯
 
 ▸ PERFORMANCE SUMMARY
-  System : Debian GNU/Linux 13 (trixie) │ x86_64 │ KVM
-  CPU : Intel Xeon Processor (Skylake, IBRS) │ Single 1335 │ Multi 1307 (1T)
-        Native Index · AVX2
-  CPU wait : 0.0% host steal
-  Memory : Copy 13.12 GB/s │ Cache coverage unverified │ DRAM working set 84.50 ns
-  Disk : 1 MiB read 2.07 GB/s │ write 2.07 GB/s │ 4 KiB QD1 P99 0.71 ms
-  Network : EU-West │ TCP 135 ms
-  Network : US-East │ TCP 51 ms
-  Network : AP-East │ TCP 170 ms
+  System      : Debian GNU/Linux 13 (trixie) │ x86_64 │ KVM
+  CPU         : Intel Xeon Processor (Skylake, IBRS) (1 vCPU)
+                Single 1335 │ Multi 1307 (1T · 0.98x) [Native Index · AVX2]
+  Contention  : None observed (0.2% CPU queue wait (PSI) · 0.0% host steal)
+  Memory      : Copy 13.12 GB/s │ Cache coverage unverified │ DRAM working set 84.50 ns
+  Disk        : 1 MiB read 2.07 GB/s │ write 2.07 GB/s │ 4 KiB QD1 P99 0.71 ms
+  Network     : EU-West │ TCP 135 ms
+  Network     : US-East │ TCP 51 ms
+  Network     : AP-East │ TCP 170 ms
 
-▸ RESULT
-  Scorecard : CPU [B · PASS] │ MEM [B · PASS] │ DISK [S · PASS] │ NET [RTT · PASS]
-  Summary : Mid-Range (Balanced) · [PASS] No instability observed
-  Best suited : Web apps (WordPress/Node/Go), small-to-medium databases, Docker
+▸ VERDICT
+  Scorecard   : CPU [B · PASS] │ MEM [B · PASS] │ DISK [S · PASS] │ NET [RTT · PASS]
+  Profile     : Mid-Range (Balanced) · [PASS] No instability observed
+  Best For    : Web apps (WordPress/Node/Go), small-to-medium databases, Docker
                 microservices, staging
-  Elapsed : 22.4s
+  Elapsed     : 22.4s
+  Tip         : Run with --audit for full telemetry & reproducibility envelope.

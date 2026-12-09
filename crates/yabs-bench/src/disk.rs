@@ -8,10 +8,10 @@ use std::ops::{Deref, DerefMut};
 use std::os::unix::fs::{DirBuilderExt, FileExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
-use yabs_core::bench_model::{DiskBenchResult, DiskBlockResult, DiskEngineTier, DiskLatencyProbe};
+use yabs_core::bench_model::{DiskAccessPattern, DiskBenchResult, DiskBlockResult, DiskEngineTier, DiskLatencyProbe};
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_telemetry::reader::HotReaders;
 
@@ -41,8 +41,9 @@ pub(crate) struct AlignedBuf {
 impl AlignedBuf {
     pub(crate) fn new(size: usize) -> Self {
         assert!(size > 0 && size % ALIGNMENT == 0);
-        let layout = Layout::from_size_align(size, ALIGNMENT).expect("invalid aligned layout");
-        // SAFETY: layout size is non-zero and 4096-byte aligned; handle_alloc_error guards null
+        let alignment = ALIGNMENT.max(yabs_pal::pages::page_size());
+        let layout = Layout::from_size_align(size, alignment).expect("invalid aligned layout");
+        // SAFETY: layout is nonzero and page-aligned; handle_alloc_error guards null
         let ptr = unsafe { alloc_zeroed(layout) };
         if ptr.is_null() {
             handle_alloc_error(layout);
@@ -232,6 +233,7 @@ fn run_fio_benchmark(
         let mut block = parse_fio_json(label, &out.stdout)?;
         block.effective_iodepth = Some(per_job_qd * 2);
         block.engine_tier = Some(tier);
+        block.access_pattern = Some(DiskAccessPattern::Random);
         blocks.push(block);
     }
 
@@ -304,6 +306,7 @@ pub fn parse_fio_json(label: &str, raw_json: &str) -> Option<DiskBlockResult> {
         latency_p99_ms: round2(p99_ms),
         effective_iodepth: None,
         engine_tier: None,
+        access_pattern: None,
     })
 }
 
@@ -594,11 +597,13 @@ fn run_mt_mixed_random_rw(
 
     let n_threads = threads.clamp(1, 8);
     let barrier = Arc::new(Barrier::new(n_threads));
+    let epoch = OnceLock::new();
 
     let per_thread: Vec<_> = thread::scope(|s| {
         let mut handles = Vec::with_capacity(n_threads);
         for tid in 0..n_threads {
             let bar = Arc::clone(&barrier);
+            let epoch = &epoch;
             handles.push(s.spawn(move || {
                 let mut io_buf = AlignedBuf::new(bs);
                 let shift = (tid * 4096) % pool.len();
@@ -614,7 +619,7 @@ fn run_mt_mixed_random_rw(
                 let mut writes = 0u64;
 
                 bar.wait();
-                let start = Instant::now();
+                let start = *epoch.get_or_init(Instant::now);
                 let deadline = start + duration;
 
                 while Instant::now() < deadline && !crate::cmd::is_aborted() {
@@ -679,6 +684,7 @@ fn run_mt_mixed_random_rw(
             latency_p99_ms: merged_hist.percentile_ms(0.99),
             effective_iodepth: Some(n_threads),
             engine_tier: Some(DiskEngineTier::NativeMt),
+            access_pattern: Some(DiskAccessPattern::Random),
         },
         total_reads + total_writes,
     ))

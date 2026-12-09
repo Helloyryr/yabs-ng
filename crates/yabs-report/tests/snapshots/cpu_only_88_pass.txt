@@ -1,17 +1,18 @@
 ╭──────────────────────────────────────────────────────────────────────────────────────╮
-│  YABS-NG v1.0.0 [Custom] · Performance Instrument              2026-12-07 02:00 UTC  │
-│  Mode: Offline-First (No-Upload) │ Privacy: Redacted   │ Seed: 0x59414253            │
+│  YABS-NG v1.0.1 [CPU-Only] · Performance Instrument            2026-12-07 02:00 UTC  │
+│  Mode: Offline-First (No-Upload) │ Privacy: Redacted                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────╯
 
 ▸ PERFORMANCE SUMMARY
-  System : Debian GNU/Linux 13 (trixie) │ x86_64 │ KVM
-  CPU : Intel Xeon Processor (Skylake, IBRS) │ Single 1335 │ Multi 1307 (1T)
-        Native Index · AVX2
-  CPU wait : 0.0% host steal
+  System      : Debian GNU/Linux 13 (trixie) │ x86_64 │ KVM
+  CPU         : Intel Xeon Processor (Skylake, IBRS) (1 vCPU)
+                Single 1335 │ Multi 1307 (1T · 0.98x) [Native Index · AVX2]
+  Contention  : None observed (0.2% CPU queue wait (PSI) · 0.0% host steal)
 
-▸ RESULT
-  Scorecard : CPU [S+ · PASS]
-  Summary : Flagship (CPU-Only) · [PASS] No instability observed
-  Best suited : Large Rust/C++ builds, low-latency compute, and CPU-bound workloads
+▸ VERDICT
+  Scorecard   : CPU [S+ · PASS]
+  Profile     : Flagship (CPU-Only) · [PASS] No instability observed
+  Best For    : Large Rust/C++ builds, low-latency compute, and CPU-bound workloads
                 (memory/disk skipped)
-  Elapsed : 4.7s
+  Elapsed     : 4.7s (mem/disk/net skipped)
+  Tip         : Run with --audit for full telemetry & reproducibility envelope.

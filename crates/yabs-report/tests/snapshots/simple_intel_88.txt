@@ -1,0 +1,18 @@
+╭──────────────────────────────────────────────────────────────────────────────────────╮
+│  YABS-NG v1.0.1 [CPU-Only] · Performance Instrument            2026-12-07 02:00 UTC  │
+│  Mode: Offline-First (No-Upload) │ Privacy: Redacted                                 │
+╰──────────────────────────────────────────────────────────────────────────────────────╯
+
+▸ PERFORMANCE SUMMARY
+  System      : Debian GNU/Linux 13 (trixie) │ x86_64 │ KVM
+  CPU         : Intel(R) Xeon(R) 6975P-C (1 vCPU)
+                Single 1335 (±8.2%) │ Multi 1307 (1T · 0.98x) [Native Index · AVX2]
+  Contention  : None observed (0.2% CPU queue wait (PSI) · 0.0% host steal)
+
+▸ VERDICT
+  Scorecard   : CPU [S+ · PASS]
+  Profile     : Flagship (CPU-Only) · [PASS] No instability observed
+  Best For    : Large Rust/C++ builds, low-latency compute, and CPU-bound workloads
+                (memory/disk skipped)
+  Elapsed     : 4.7s (mem/disk/net skipped)
+  Tip         : Run with --audit for full telemetry & reproducibility envelope.

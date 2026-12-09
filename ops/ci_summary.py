@@ -69,6 +69,7 @@ def load_entries(input_dir: Path) -> list[dict[str, Any]]:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         report_path = folder / "report.json"
         term_path = folder / "terminal.txt"
+        audit_path = folder / "audit.txt"
         report = (
             json.loads(report_path.read_text(encoding="utf-8"))
             if report_path.exists() and report_path.stat().st_size > 0
@@ -87,6 +88,7 @@ def load_entries(input_dir: Path) -> list[dict[str, Any]]:
                 "exit_code": int(meta.get("exit_code", 1)),
                 "report": report,
                 "terminal": terminal,
+                "audit": audit_path.read_text(encoding="utf-8") if audit_path.exists() else "",
             }
         )
 
@@ -124,6 +126,7 @@ def extract_row(entry: dict[str, Any]) -> dict[str, Any]:
             "freq_drop": None,
             "verdict": "No smoke-test artifact" if status == "MISSING" else f"exit {entry['exit_code']}",
             "elapsed_ms": None,
+            "topology": "-", "scaling": "-", "sc_cv": None, "virt_stack": "-",
         }
 
     sys_info = rep.get("system", {})
@@ -142,6 +145,30 @@ def extract_row(entry: dict[str, Any]) -> dict[str, Any]:
     archetype = verdict.get("archetype", "")
     verdict_short = f"CPU [{grade} · {health}] · {short_label} ({archetype})"
 
+    topology = cpu_info.get("topology") or {}
+    physical = metric_value(topology.get("physical_cores"))
+    logical = topology.get("logical_cpus")
+    topo = f"{physical}P/{logical}L" if physical is not None else f"{logical}L" if logical else "-"
+    scaling = cpu_res.get("scaling_ratio")
+    layers = sys_info.get("virt", {}).get("layers") or {}
+    containers = (layers.get("containers") or {}).get("value")
+    if isinstance(containers, list):
+        containers = ["kubernetes"] if "kubernetes" in containers else [
+            k for k in containers if k != "containerd" or not {"docker", "podman"}.intersection(containers)
+        ]
+    else:
+        containers = []
+    hypervisor = (layers.get("hypervisor") or {})
+    names = {"docker": "Docker", "containerd": "containerd", "kubernetes": "Kubernetes",
+             "podman": "Podman", "hyper_v": "Hyper-V", "kvm": "KVM", "nitro": "Nitro",
+             "aws": "AWS", "azure": "Azure", "google_cloud": "Google Cloud"}
+    parts = containers + ([hypervisor["value"]] if hypervisor.get("state") == "measured"
+                          and hypervisor["value"] != "none_detected" else [])
+    cloud = layers.get("cloud") or layers.get("additional_cloud")
+    if cloud:
+        parts.append(cloud)
+    virt = " │ ".join(names.get(value, value) for value in parts) or sys_info.get("virt", {}).get("hypervisor", "-")
+
     return {
         "image": entry["image"],
         "pkg": entry["pkg"],
@@ -153,6 +180,10 @@ def extract_row(entry: dict[str, Any]) -> dict[str, Any]:
         "sc": cpu_res.get("single_core_score"),
         "mc": cpu_res.get("multi_core_score"),
         "threads": cpu_res.get("threads_used"),
+        "topology": topo,
+        "scaling": f"{scaling:.2f}x" if isinstance(scaling, (int, float)) else "-",
+        "sc_cv": cpu_res.get("sc_cv_pct"),
+        "virt_stack": virt,
         "steal": metric_value(stab.get("avg_steal_pct")),
         "cpu_psi": metric_value(stab.get("psi_cpu_some_pct")),
         "freq_drop": metric_value(stab.get("freq_drop_pct")),
@@ -197,10 +228,10 @@ def render_summary_md(
                  "Scores are observations on the assigned runners.")
     lines.append("")
     lines.append(
-        "| Smoke test | Image | Pkg | Detected Distro | CPU Model | SC | MC | Steal | CPU PSI | Freq Drop | Verdict |"
+        "| Smoke test | Image | Pkg | Detected Distro | CPU Model | Topology | SC | MC | Scaling | SC CV% | Virt Stack | Steal | CPU PSI | Freq Drop | Verdict |"
     )
     lines.append(
-        "| :---: | :--- | :---: | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |"
+        "| :---: | :--- | :---: | :--- | :--- | :--- | ---: | ---: | ---: | ---: | :--- | ---: | ---: | ---: | :--- |"
     )
 
     for r in rows:
@@ -214,7 +245,7 @@ def render_summary_md(
         lines.append(
             f"| {status} | `{esc_cell(r['image'])}` | `{esc_cell(r['pkg'])}` "
             f"| {esc_cell(r['distro'])} | {esc_cell(r['cpu'])} "
-            f"| {sc_s} | {mc_s} | {fmt_opt_pct(r['steal'])} | {fmt_opt_pct(r['cpu_psi'])} "
+            f"| {r['topology']} | {sc_s} | {mc_s} | {r['scaling']} | {fmt_opt_pct(r['sc_cv'])} | {esc_cell(r['virt_stack'])} | {fmt_opt_pct(r['steal'])} | {fmt_opt_pct(r['cpu_psi'])} "
             f"| {fmt_opt_pct(r['freq_drop'])} | {esc_cell(r['verdict'])} |"
         )
 
@@ -234,6 +265,8 @@ def render_summary_md(
         lines.append(entry["terminal"] or "(no terminal output captured)")
         lines.append("```")
         lines.append("")
+        if entry.get("audit"):
+            lines.extend(["Audit view", "", "```text", entry["audit"].strip(), "```", ""])
         lines.append("</details>")
         lines.append("")
 

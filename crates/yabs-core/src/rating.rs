@@ -80,7 +80,7 @@ impl Grade {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HealthStatus {
     Pass,
     Watch,
@@ -131,6 +131,8 @@ pub struct StabilityTelemetry {
     pub cgroup_throttled_pct: Metric<f64>,
     #[serde(default, deserialize_with = "deserialize_legacy_metric")]
     pub psi_cpu_some_pct: Metric<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_psi_basis: Option<CpuPsiBasis>,
     #[serde(default, deserialize_with = "deserialize_legacy_metric")]
     pub psi_mem_some_pct: Metric<f64>,
     #[serde(default, deserialize_with = "deserialize_legacy_metric")]
@@ -144,6 +146,42 @@ pub struct StabilityTelemetry {
     #[serde(default)]
     pub sustained_jitter_bad_samples: usize,
     pub balloon_or_ksm_detected: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CpuPsiBasis {
+    WindowTotal,
+    Avg10,
+}
+
+impl StabilityTelemetry {
+    /// In descending severity and threshold proximity. Missing sensors stay absent.
+    pub fn cpu_contention(&self) -> Vec<(&'static str, f64, HealthStatus)> {
+        let mut observed: Vec<_> = [
+            ("CPU queue wait (PSI)", self.psi_cpu_some_pct, 5.0, 15.0),
+            ("host steal", self.avg_steal_pct, 2.0, 5.0),
+            ("cgroup throttle", self.cgroup_throttled_pct, 2.0, 10.0),
+        ]
+        .into_iter()
+        .filter_map(|(name, metric, watch, warn)| {
+            let value = metric.value()?;
+            let state = if value >= warn {
+                HealthStatus::Warn
+            } else if value >= watch {
+                HealthStatus::Watch
+            } else {
+                HealthStatus::Pass
+            };
+            Some((name, value, state, value / watch))
+        })
+        .collect();
+        observed.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.3.total_cmp(&a.3)));
+        observed
+            .into_iter()
+            .map(|(name, value, state, _)| (name, value, state))
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

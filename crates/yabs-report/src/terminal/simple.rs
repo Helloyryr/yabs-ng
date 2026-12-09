@@ -1,4 +1,4 @@
-use super::primitives::{format_subscore_badge, write_kv_segments, write_section_header};
+use super::primitives::{format_subscore_badge, render_kv_block, write_section_header};
 use super::RenderCtx;
 use crate::format::{
     format_bw_mbps, format_lat_ms, format_net_mbps, memory_latency, virt_environment,
@@ -14,8 +14,9 @@ pub(super) fn render(
     ctx: &RenderCtx,
 ) {
     let st = ctx.st;
-    let write = |out: &mut String, label: &str, segments: &[String]| {
-        write_kv_segments(out, ctx.width, ctx.compact, st, label, segments, &ctx.sep);
+    let write = |out: &mut String, label: &str, values: &[String]| {
+        let value = values.join(&ctx.sep);
+        render_kv_block(out, &[(label, &value)], 12, ctx.width);
     };
     let sys = &report.system;
     let verdict = &report.verdict;
@@ -34,22 +35,47 @@ pub(super) fn render(
             }),
     );
     write(out, "System", &platform);
-    write(
-        out,
-        "CPU",
-        &[
-            sys.cpu.model_name.clone(),
-            format!("Single {:.0}", report.cpu.single_core_score),
-            format!(
-                "Multi {:.0} ({}T)",
-                report.cpu.multi_core_score, report.cpu.threads_used
-            ),
-            report.cpu.score_label.clone(),
-        ],
+    let cpu = &report.cpu;
+    let cpu_spec = format!(
+        "{} ({})",
+        sys.cpu.model_name,
+        crate::format::cpu_topology(sys)
     );
-    if let Some(cpu_steal) = report.stability.avg_steal_pct.value() {
-        write(out, "CPU wait", &[format!("{cpu_steal:.1}% host steal")]);
+    let mut single = format!("Single {:.0}", cpu.single_core_score);
+    if let Some(cv) = cpu.sc_cv_pct {
+        single.push_str(&format!(" (±{cv:.1}%)"));
     }
+    let ratio = cpu.scaling_ratio.or_else(|| {
+        yabs_core::bench_model::CpuBenchResult::score_ratio(
+            cpu.single_core_score,
+            cpu.multi_core_score,
+        )
+    });
+    let mut multi = format!("Multi {:.0} ({}T", cpu.multi_core_score, cpu.threads_used);
+    if let Some(ratio) = ratio {
+        multi.push_str(&format!(" · {ratio:.2}x"));
+    }
+    multi.push(')');
+    if let Some(cv) = cpu.mc_cv_pct.filter(|cv| *cv >= 6.0) {
+        multi.push_str(&format!(" (±{cv:.1}% CV)"));
+    }
+    let scores = format!("{single}{}{multi} [{}]", ctx.sep, cpu.score_label);
+    render_kv_block(out, &[("CPU", &cpu_spec), ("", &scores)], 12, ctx.width);
+    let signals = report.stability.cpu_contention();
+    let severity = signals.first().map(|sample| sample.2);
+    let values = signals
+        .into_iter()
+        .filter(|(label, v, _)| *label != "cgroup throttle" || *v > 0.0)
+        .map(|(label, value, _)| format!("{value:.1}% {label}"))
+        .collect::<Vec<_>>();
+    let contention = match severity {
+        Some(HealthStatus::Warn) => format!("Active — {}", values.join(", ")),
+        Some(HealthStatus::Watch) => format!("Elevated — {}", values.join(", ")),
+        Some(_) if !values.is_empty() => format!("None observed ({})", values.join(" · ")),
+        Some(_) => "None observed (cgroup throttle measured)".into(),
+        None => "Unobservable in this environment".into(),
+    };
+    write(out, "Contention", &[contention]);
     if let Some(mem) = &report.memory {
         if let Some(reason) = &mem.skipped_reason {
             write(out, "Memory", std::slice::from_ref(reason));
@@ -115,7 +141,7 @@ pub(super) fn render(
         }
     }
     let _ = writeln!(out);
-    write_section_header(out, ctx.width, ctx.compact, st, "▸ RESULT");
+    write_section_header(out, ctx.width, ctx.compact, st, "▸ VERDICT");
     let grades = [
         ("CPU", &verdict.scorecard.cpu),
         ("MEM", &verdict.scorecard.memory),
@@ -127,7 +153,7 @@ pub(super) fn render(
     .map(|(name, score)| format_subscore_badge(st, name, score))
     .collect::<Vec<_>>();
     write(out, "Scorecard", &grades);
-    write(out, "Summary", std::slice::from_ref(&verdict.final_title));
+    write(out, "Profile", std::slice::from_ref(&verdict.final_title));
     for warning in verdict.warnings.iter().chain(&verdict.watches).take(2) {
         write(out, "Finding", std::slice::from_ref(warning));
     }
@@ -136,17 +162,33 @@ pub(super) fn render(
     }
     write(
         out,
-        "Best suited",
+        "Best For",
         std::slice::from_ref(&verdict.recommended_uses),
     );
-    if report.timings.total_ms > 0 {
-        write(
-            out,
-            "Elapsed",
-            &[crate::format::format_duration_ms(report.timings.total_ms)],
-        );
+    let mut skipped = Vec::new();
+    if report.memory.is_none() {
+        skipped.push("mem");
     }
-    for (label, path) in artifacts {
+    if verdict.scorecard.disk.health == HealthStatus::Skip {
+        skipped.push("disk");
+    }
+    if report.network.offline_skipped {
+        skipped.push("net");
+    }
+    let mut elapsed = crate::format::format_duration_ms(report.timings.total_ms);
+    if !skipped.is_empty() {
+        elapsed.push_str(&format!(" ({} skipped)", skipped.join("/")));
+    }
+    write(out, "Elapsed", &[elapsed]);
+    for (label, path) in artifacts
+        .iter()
+        .filter(|(label, _)| *label == "Report JSON")
+    {
         write(out, label, std::slice::from_ref(path));
     }
+    write(
+        out,
+        "Tip",
+        &["Run with --audit for full telemetry & reproducibility envelope.".into()],
+    );
 }

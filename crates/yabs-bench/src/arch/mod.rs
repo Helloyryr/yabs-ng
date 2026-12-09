@@ -1,3 +1,5 @@
+pub(crate) mod sha256;
+
 use yabs_core::bench_model::NativeCpuKernel;
 
 #[cfg(target_arch = "aarch64")]
@@ -30,6 +32,10 @@ impl DotKernel {
                 dot: x86_64::fp64_dot8_avx2,
             };
         }
+        Self::scalar()
+    }
+
+    pub fn scalar() -> Self {
         Self {
             kind: NativeCpuKernel::Scalar,
             dot: fp64_dot8_scalar,

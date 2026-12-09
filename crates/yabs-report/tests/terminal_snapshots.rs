@@ -64,10 +64,10 @@ fn assert_snapshot(name: &str, actual: &str) {
 fn quick_pass_fixture() -> ReportV1 {
     ReportV1 {
         schema_version: yabs_core::bench_model::REPORT_SCHEMA_VERSION.into(),
-        tool_version: "1.0.0".into(),
+        tool_version: "1.0.1".into(),
         suite_revision: yabs_core::bench_model::SUITE_REVISION,
         envelope: MeasurementEnvelope {
-            tool_version: "1.0.0".to_string(),
+            tool_version: "1.0.1".to_string(),
             run_profile: "Quick".to_string(),
             binary_sha256: "088570f3111122223333444455556666777788889999aaaabbbbccccdddd572b"
                 .to_string(),
@@ -108,6 +108,7 @@ fn quick_pass_fixture() -> ReportV1 {
                 logical_cores: 1,
                 available_cpus: vec![0],
                 physical_cores: None,
+                topology: None,
                 max_freq_mhz: Some(2600),
                 scaling_governor: "performance".to_string(),
                 aes_supported: true,
@@ -165,6 +166,12 @@ fn quick_pass_fixture() -> ReportV1 {
             multi_core_ops_per_sec: 1_306_800.0,
             single_core_score: 1334.7,
             multi_core_score: 1306.8,
+            scaling_ratio: None,
+            sc_cv_pct: None,
+            mc_cv_pct: None,
+            sc_iqr_pct: None,
+            mc_iqr_pct: None,
+            confidence: None,
             burst_score: Metric::default(),
             sustained_p50_score: Metric::Measured(1304.3),
             sustained_p95_floor_score: Metric::Measured(1297.7),
@@ -196,6 +203,7 @@ fn quick_pass_fixture() -> ReportV1 {
             steal_over_5_time_pct: Metric::Measured(0.0),
             cgroup_throttled_pct: Metric::Measured(0.0),
             psi_cpu_some_pct: Metric::Measured(0.2),
+            cpu_psi_basis: None,
             psi_mem_some_pct: Metric::Measured(0.0),
             freq_drop_pct: Metric::Measured(0.0),
             ..Default::default()
@@ -270,7 +278,10 @@ fn quick_pass_fixture() -> ReportV1 {
                     read_iops: 51_800.0,
                     write_iops: 51_800.0,
                     latency_p50_ms: 0.14,
-                    latency_p99_ms: 0.37,                    effective_iodepth: None,                    engine_tier: None,
+                    latency_p99_ms: 0.37,
+                    effective_iodepth: Some(8),
+                    engine_tier: None,
+                    access_pattern: Some(yabs_core::bench_model::DiskAccessPattern::Random),
                 },
                 DiskBlockResult {
                     block_size: "64K".to_string(),
@@ -279,7 +290,10 @@ fn quick_pass_fixture() -> ReportV1 {
                     read_iops: 22_900.0,
                     write_iops: 22_900.0,
                     latency_p50_ms: 0.32,
-                    latency_p99_ms: 0.97,                    effective_iodepth: None,                    engine_tier: None,
+                    latency_p99_ms: 0.97,
+                    effective_iodepth: Some(8),
+                    engine_tier: None,
+                    access_pattern: Some(yabs_core::bench_model::DiskAccessPattern::Random),
                 },
                 DiskBlockResult {
                     block_size: "512K".to_string(),
@@ -288,7 +302,10 @@ fn quick_pass_fixture() -> ReportV1 {
                     read_iops: 3_900.0,
                     write_iops: 3_900.0,
                     latency_p50_ms: 1.74,
-                    latency_p99_ms: 6.65,                    effective_iodepth: None,                    engine_tier: None,
+                    latency_p99_ms: 6.65,
+                    effective_iodepth: Some(8),
+                    engine_tier: None,
+                    access_pattern: Some(yabs_core::bench_model::DiskAccessPattern::Random),
                 },
                 DiskBlockResult {
                     block_size: "1M".to_string(),
@@ -297,7 +314,10 @@ fn quick_pass_fixture() -> ReportV1 {
                     read_iops: 1_900.0,
                     write_iops: 1_900.0,
                     latency_p50_ms: 3.57,
-                    latency_p99_ms: 10.16,                    effective_iodepth: None,                    engine_tier: None,
+                    latency_p99_ms: 10.16,
+                    effective_iodepth: Some(4),
+                    engine_tier: None,
+                    access_pattern: Some(yabs_core::bench_model::DiskAccessPattern::Random),
                 },
             ],
         },
@@ -406,6 +426,7 @@ fn full_warn_fixture() -> ReportV1 {
         logical_cores: 4,
         available_cpus: vec![0, 1, 2, 3],
         physical_cores: None,
+        topology: None,
         max_freq_mhz: Some(3000),
         scaling_governor: "schedutil".to_string(),
         aes_supported: true,
@@ -429,6 +450,7 @@ fn full_warn_fixture() -> ReportV1 {
         containers: Metric::Measured(vec![yabs_core::model::ContainerKind::Docker]),
         hypervisor: Metric::Measured(yabs_core::model::HypervisorKind::Kvm),
         cloud: None,
+        additional_cloud: None,
         resource_controls: yabs_core::model::ResourceControls {
             balloon_driver_present: Metric::Measured(true),
             balloon_reclaimed_bytes: Metric::default(),
@@ -495,6 +517,7 @@ fn full_warn_fixture() -> ReportV1 {
         steal_over_5_time_pct: Metric::Measured(10.0),
         cgroup_throttled_pct: Metric::Measured(0.0),
         psi_cpu_some_pct: Metric::Measured(18.4),
+        cpu_psi_basis: None,
         psi_mem_some_pct: Metric::Measured(0.3),
         freq_drop_pct: Metric::Measured(16.2),
         burst_to_sustained_decay_pct: Metric::Measured(7.7),
@@ -774,13 +797,13 @@ fn snapshot_cpu_only_88_pass() {
 #[test]
 fn explicit_views_and_ascii_keep_the_same_measurement() {
     let report = full_warn_fixture();
-    let artifacts = [("Audit Markdown", "report.md".to_string())];
+    let artifacts = [("Report JSON", "r.json".to_string()), ("Audit Markdown", "report.md".to_string())];
     let simple = render_terminal_with_options(&report, &artifacts, RenderOptions {
         width: 50, color: true, ascii: true, view: TerminalView::Simple,
     });
     assert!(simple.is_ascii());
     assert!(!simple.contains('\x1b'));
-    assert!(simple.contains("PERFORMANCE SUMMARY") && simple.contains("report.md"));
+    assert!(simple.contains("PERFORMANCE SUMMARY") && simple.contains("r.json") && !simple.contains("report.md"));
     assert!(!simple.contains("MEASUREMENT ENVELOPE"));
     assert!(simple.contains("1850") && simple.contains("4921"));
     assert_max_width(&simple, 50);
@@ -809,8 +832,104 @@ fn darwin_report_renders_both_views_from_the_golden_json() {
             width, view, ascii, color: false,
         });
         assert!(out.contains("macOS") && out.contains("NEON"));
-        assert_eq!(out.contains("unsupported platform"), view == TerminalView::Audit);
+        assert_eq!(out.contains("Linux telemetry"), view == TerminalView::Audit);
         assert_max_width(&out, width);
         assert_snapshot(name, &out);
     }
+}
+
+#[test]
+fn simple_shows_elevated_cpu_psi_without_hiding_it_behind_steal() {
+    let mut report = quick_pass_fixture();
+    report.stability.avg_steal_pct = Metric::Measured(0.0);
+    report.stability.psi_cpu_some_pct = Metric::Measured(9.8);
+    let text = render_terminal_with_options(&report, &[], RenderOptions {
+        width: 88, view: TerminalView::Simple, ..RenderOptions::plain_default()
+    });
+    assert!(text.contains("9.8% CPU queue wait (PSI)"), "{text}");
+    assert!(!text.contains("Seed"));
+    assert_max_width(&text, 88);
+}
+
+#[test]
+fn simple_fixed_columns_for_short_and_long_cpu_models() {
+    for (name, width, model, mut report) in [
+        ("simple_intel_88.txt", 88, "Intel(R) Xeon(R) 6975P-C", cpu_only_fixture()),
+        ("simple_epyc_full_88.txt", 88, "AMD EPYC 7763 64-Core Processor", full_warn_fixture()),
+        ("simple_epyc_full_50.txt", 50, "AMD EPYC 7763 64-Core Processor", full_warn_fixture()),
+    ] {
+        report.system.cpu.model_name = model.into();
+        report.cpu.sc_cv_pct = Some(8.2);
+        report.cpu.confidence = Some(yabs_core::bench_model::Confidence::Noisy);
+        let text = render_terminal_with_options(&report, &[], RenderOptions {
+            width, view: TerminalView::Simple, ..RenderOptions::plain_default()
+        });
+        assert!(text.contains(model) || width == 50);
+        assert!(text.contains("±8.2%"));
+        assert!(text.contains("                Single "));
+        assert_max_width(&text, width);
+        for label in ["System", "CPU", "Contention", "Profile", "Best For", "Tip"] {
+            let prefix = format!("  {label:12}: ");
+            assert!(text.lines().any(|line| line.starts_with(&prefix)), "{label} at width {width}");
+        }
+        assert_snapshot(name, &text);
+    }
+}
+
+#[test]
+fn container_stack_combines_docker_and_containerd_for_both_views() {
+    use yabs_core::model::{CloudProvider, ContainerKind, HypervisorKind};
+    let mut report = full_warn_fixture();
+    let layers = report.system.virt.layers.as_mut().unwrap();
+    layers.containers = Metric::Measured(vec![ContainerKind::Containerd, ContainerKind::Docker]);
+    layers.hypervisor = Metric::Measured(HypervisorKind::HyperV);
+    layers.cloud = Some(CloudProvider::Azure);
+    let plain = |view| render_terminal_with_options(&report, &[], RenderOptions { view, ..RenderOptions::plain_default() });
+    let simple = plain(TerminalView::Simple);
+    assert!(simple.contains("Docker") && !simple.contains("containerd"));
+    assert!(simple.contains("Hyper-V │ Azure"));
+    assert!(plain(TerminalView::Audit).contains("Docker (via containerd)"));
+}
+
+#[test]
+fn audit_reports_sample_noise_and_psi_basis() {
+    use yabs_core::bench_model::CpuMethod;
+    use yabs_core::rating::CpuPsiBasis;
+    let mut report = quick_pass_fixture();
+    report.cpu.sc_cv_pct = Some(8.2);
+    report.cpu.confidence = Some(yabs_core::bench_model::Confidence::Noisy);
+    report.cpu.method = Some(CpuMethod {
+        native_kernel: None,
+        optimization_level: None,
+        sha256_kernel: None, single_warmup_ms: 300, multi_warmup_ms: 300,
+        single_window_ms: 2000, multi_window_ms: 2000, multi_throughput_cv_pct: Metric::default(),
+        single_slice_scores: vec![91.8,108.2,91.8,108.2], multi_slice_scores: vec![],
+    });
+    report.stability.cpu_psi_basis = Some(CpuPsiBasis::Avg10);
+    let audit = render_terminal_with_options(&report, &[], RenderOptions {
+        view: TerminalView::Audit, ..RenderOptions::plain_default()
+    });
+    assert!(audit.contains("±8.2% CV") && audit.contains("Confidence Noisy"));
+    assert!(audit.contains("avg10 fallback"));
+}
+
+#[test]
+fn darwin_full_audit_collapses_unsupported_fields_and_aligns_keys() {
+    use yabs_core::model::HypervisorKind;
+    let mut report = full_warn_fixture();
+    report.system.os = Some("macos".into());
+    report.system.virt.hypervisor = "Bare-Metal".into();
+    report.system.virt.layers.as_mut().unwrap().hypervisor = Metric::Measured(HypervisorKind::NoneDetected);
+    let text = render_terminal_with_options(&report, &[], RenderOptions {
+        view: TerminalView::Audit, ..RenderOptions::plain_default()
+    });
+    assert_eq!(text.matches("N/A (not applicable on macOS)").count(), 1);
+    assert!(!text.contains("PMD THP") && !text.contains("KSM scanning"));
+    assert!(text.contains("Bare-Metal"));
+    assert!(text.contains("4K Rand / QD") || text.contains("4K Rand"));
+    for key in ["Available RAM", "Linux telemetry", "Memory plan", "Cache scope", "THP", "Pointer chase"] {
+        let prefix = format!("  {key:17}:");
+        assert!(text.lines().any(|line| line.starts_with(&prefix)), "missing aligned {key}");
+    }
+    assert_max_width(&text, 88);
 }

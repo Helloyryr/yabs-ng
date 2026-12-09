@@ -14,6 +14,22 @@ pub fn supports_thread_pinning() -> bool {
     cfg!(target_os = "linux")
 }
 
+pub(crate) fn current_affinity_cpus() -> Option<Vec<usize>> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: the kernel receives exactly one correctly sized cpu_set_t.
+        let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+        if unsafe { libc::sched_getaffinity(0, std::mem::size_of_val(&set), &mut set) } == 0 {
+            // SAFETY: indices are below CPU_SETSIZE and the set is initialized.
+            let cpus: Vec<_> = (0..libc::CPU_SETSIZE as usize)
+                .filter(|&cpu| unsafe { libc::CPU_ISSET(cpu, &set) })
+                .collect();
+            return (!cpus.is_empty()).then_some(cpus);
+        }
+    }
+    None
+}
+
 pub fn cpu_siblings(cpu: usize) -> Vec<usize> {
     if supports_thread_pinning() {
         cpu_siblings_from_root(std::path::Path::new("/"), cpu)

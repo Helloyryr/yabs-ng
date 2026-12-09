@@ -98,6 +98,22 @@ pub fn summarize(
     observer_cpu_overhead_pct: Metric<f64>,
     affinity_applied: bool,
 ) -> TelemetryReport {
+    summarize_with_freq_limit(
+        samples,
+        balloon_or_ksm_detected,
+        observer_cpu_overhead_pct,
+        affinity_applied,
+        None,
+    )
+}
+
+pub(crate) fn summarize_with_freq_limit(
+    samples: Vec<TelemetrySample>,
+    balloon_or_ksm_detected: bool,
+    observer_cpu_overhead_pct: Metric<f64>,
+    affinity_applied: bool,
+    scaling_max_mhz: Option<u32>,
+) -> TelemetryReport {
     let steals = observations(
         &samples,
         |s| s.steal_pct,
@@ -126,13 +142,24 @@ pub fn summarize(
             if values.len() < 2 {
                 return Metric::Unavailable(UnavailReason::InsufficientSamples);
             }
-            let (min, max) = values.iter().fold((u32::MAX, 0), |(min, max), &(mhz, _)| {
-                (min.min(mhz), max.max(mhz))
+            let quarter = values.len().div_ceil(4);
+            let baseline = scaling_max_mhz.unwrap_or_else(|| {
+                values[..quarter]
+                    .iter()
+                    .map(|&(mhz, _)| mhz)
+                    .max()
+                    .unwrap_or(0)
             });
-            if max == 0 {
+            if baseline == 0 {
                 return Metric::Unavailable(UnavailReason::InvalidData);
             }
-            Metric::Measured(f64::from(max - min) / f64::from(max) * 100.0)
+            let mut tail: Vec<_> = values[values.len() - quarter..]
+                .iter()
+                .map(|&(mhz, _)| f64::from(mhz))
+                .collect();
+            tail.sort_by(f64::total_cmp);
+            let current = (tail[(tail.len() - 1) / 2] + tail[tail.len() / 2]) / 2.0;
+            Metric::Measured((1.0 - current / f64::from(baseline)).max(0.0) * 100.0)
         },
     );
 
@@ -147,8 +174,15 @@ pub fn summarize(
     let mut jitter_bad_samples = 0;
 
     if let Metric::Measured(ops) = throughput {
-        let sustained = if ops.len() >= 18 {
-            let burst_len = (ops.len() / 5).clamp(4, 6);
+        let window_us: u64 = samples
+            .iter()
+            .filter(|sample| sample.ops_per_sec().value().is_some())
+            .map(|sample| sample.interval_us)
+            .sum();
+        let sustained = if ops.len() >= 18 && window_us >= 17_500_000 {
+            let burst_len = (ops.len() * (window_us / 5).clamp(4_000_000, 6_000_000) as usize
+                / window_us as usize)
+                .clamp(1, ops.len() - 1);
             let (burst, sustained) = ops.split_at(burst_len);
             let early_avg = mean(burst);
             burst_ops_avg = Metric::Measured(early_avg);
@@ -162,7 +196,9 @@ pub fn summarize(
 
         let p50 = percentile(sustained, 0.50);
         sustained_ops_p50 = Metric::Measured(p50);
-        if sustained.len() >= 5 {
+        // At 4 Hz even the two-second quick window has eight slices.
+        // With few slices the nearest-rank P05 is a conservative floor estimate.
+        if sustained.len() >= 8 {
             let p05 = percentile(sustained, 0.05);
             sustained_ops_p05 = Metric::Measured(p05);
             if p50 > 0.0 {
@@ -192,6 +228,7 @@ pub fn summarize(
             steal_over_5_secs: steals.value().map_or(0, |s| s.over_5_secs),
             cgroup_throttled_pct: time_pct(&samples, |s| s.cgroup_throttled_us),
             psi_cpu_some_pct: time_pct(&samples, |s| s.psi_cpu_some_us),
+            cpu_psi_basis: None,
             psi_mem_some_pct: time_pct(&samples, |s| s.psi_mem_some_us),
             psi_io_some_pct: time_pct(&samples, |s| s.psi_io_some_us),
             freq_drop_pct,
@@ -254,6 +291,19 @@ mod tests {
     }
 
     #[test]
+    fn sustained_floor_is_measured_for_eight_quarter_second_slices() {
+        let samples = (0..8)
+            .map(|i| TelemetrySample {
+                interval_us: 250_000,
+                ..sample(if i == 0 { 100 } else { 250 })
+            })
+            .collect();
+        let report = summarize(samples, false, Metric::default(), false);
+        assert_eq!(report.sustained_ops_p05, Metric::Measured(400.0));
+        assert_eq!(report.sustained_ops_p50, Metric::Measured(1000.0));
+    }
+
+    #[test]
     fn uses_elapsed_time_and_distinguishes_missing_from_zero() {
         let samples = vec![
             TelemetrySample {
@@ -281,5 +331,29 @@ mod tests {
         assert_eq!(report.summary.avg_steal_pct, Metric::Measured(0.0));
         assert_eq!(report.sustained_ops_p50, Metric::Measured(1000.0));
         assert_eq!(report.sustained_ops_p05, Metric::default());
+    }
+}
+
+#[cfg(test)]
+mod frequency_regression {
+    use super::*;
+
+    #[test]
+    fn frequency_drop_uses_early_peak_and_tail_median() {
+        let rates = [3000, 2950, 2800, 2700, 2750, 2970, 2690, 2710];
+        let telemetry = rates
+            .iter()
+            .map(|&mhz| TelemetrySample {
+                interval_us: 250_000,
+                avg_freq_mhz: Metric::Measured(mhz),
+                ..Default::default()
+            })
+            .collect();
+        let actual = summarize(telemetry, false, Metric::default(), false)
+            .summary
+            .freq_drop_pct
+            .value()
+            .unwrap();
+        assert!((actual - (1.0 - 2700.0 / 3000.0) * 100.0).abs() < 1e-10);
     }
 }

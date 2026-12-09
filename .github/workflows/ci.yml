@@ -20,23 +20,76 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Test workspace and macOS NEON run
+      - name: Test workspace and macOS NEON views
         run: |
           cargo test --workspace --locked
-          cargo run --locked -p yabs-cli -- run --offline --skip-disk --cpu-secs 2 --json-out - > "$RUNNER_TEMP/yabs-macos.json"
-          python3 - "$RUNNER_TEMP/yabs-macos.json" <<'PY'
-          import json
-          import sys
+          cargo build --release --locked -p yabs-cli
+          python3 -m venv "$RUNNER_TEMP/yabs-schema"
+          "$RUNNER_TEMP/yabs-schema/bin/pip" install 'jsonschema>=4,<5'
+          for view in simple audit; do
+            YABS_WIDTH=88 target/release/yabs-ng run "--$view" --offline --skip-disk --cpu-secs 2 --color never --json-out "$RUNNER_TEMP/mac-$view.json" > "$RUNNER_TEMP/mac-$view.txt"
+            "$RUNNER_TEMP/yabs-schema/bin/python" ops/verify_report_contract.py "$RUNNER_TEMP/mac-$view.json" --terminal "$RUNNER_TEMP/mac-$view.txt" --platform macos --native-kernel neon
+          done
+          python3 - "$RUNNER_TEMP/mac-simple.json" "$RUNNER_TEMP/mac-audit.txt" <<'PY'
+          import json, sys
           from pathlib import Path
-
-          run = json.loads(Path(sys.argv[1]).read_text())
-          assert run["system"]["os"] == "macos"
-          assert run["system"]["arch"] == "aarch64"
-          assert run["system"]["cpu"]["neon_supported"]
-          assert run["cpu"]["method"]["native_kernel"] == "neon"
-          assert run["cpu"]["single_core_score"] > 0
-          assert run["stability"]["avg_steal_pct"] == {"state": "unavailable", "value": "unsupported_platform"}
+          report = json.loads(Path(sys.argv[1]).read_text())
+          topology = report["system"]["cpu"]["topology"]
+          assert report["system"]["arch"] == "aarch64" and topology["logical_cpus"] > 0
+          if topology.get("perf_levels"):
+              assert {level["name"] for level in topology["perf_levels"]} == {"P", "E"}
+              assert sum(level["physical_cores"] for level in topology["perf_levels"]) == topology["physical_cores"]["value"]
+          audit = Path(sys.argv[2]).read_text()
+          assert "Linux telemetry" in audit and "N/A on macOS" in audit
+          assert "System CPU PSI" not in audit and "KSM scanning" not in audit
+          assert "opt-level=3" in audit and "SHA-256 arm_sha2" in audit
           PY
+
+  linux-full-contract:
+    needs: test-and-repro
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: yabs-ng-ci-dist
+          path: dist
+      - name: Validate native Ubuntu and offline Alpine with all local benchmarks
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y python3-jsonschema
+          cargo build --release --locked -p yabs-cli
+          chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
+          work="$RUNNER_TEMP/yabs-full"
+          mkdir -p "$work/test" "$work/out"
+          chmod 777 "$work/test" "$work/out"
+          for platform in ubuntu alpine; do
+            for variant in simple-88 audit-88 simple-50; do
+              case "$variant" in
+                simple-88) width=88; view=--simple ;;
+                audit-88) width=88; view=--audit ;;
+                simple-50) width=50; view=--simple ;;
+              esac
+              name="$platform-$variant"
+              args=(run "$view" --offline --force-native-disk --disk-mb 64 --cpu-secs 2 --color never)
+              if [[ "$platform" == "ubuntu" ]]; then
+                YABS_WIDTH="$width" target/release/yabs-ng "${args[@]}" --disk-dir "$work/test" --json-out "$work/out/$name.json" > "$work/out/$name.txt"
+              else
+                docker run --rm --network none -e "YABS_WIDTH=$width" \
+                  -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
+                  -v "$work:/work" alpine:latest yabs-ng "${args[@]}" --disk-dir /work/test --json-out "/work/out/$name.json" > "$work/out/$name.txt"
+              fi
+              /usr/bin/python3 ops/verify_report_contract.py "$work/out/$name.json" \
+                --terminal "$work/out/$name.txt" --width "$width" --disk-dir "$work/test" --full --platform linux
+            done
+          done
+      - name: Upload full Linux acceptance reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-full-reports
+          path: ${{ runner.temp }}/yabs-full/out
 
   test-and-repro:
     runs-on: ubuntu-latest
@@ -212,7 +265,11 @@ jobs:
                 *'\"distro\"'*) ;;
                 *) echo 'inspect-env missing distro field' >&2; exit 1 ;;
               esac
-              yabs-ng run --skip-disk --skip-mem --cpu-secs 2 --color never --json-out /out/report.json > /out/terminal.txt
+              yabs-ng run --simple --offline --skip-disk --skip-mem --cpu-secs 2 --color never --json-out /out/report.json > /out/terminal.txt
+              if [ '$IMAGE' = 'ubuntu:24.04' ]; then
+                yabs-ng run --audit --offline --skip-disk --skip-mem --cpu-secs 2 --color never > /out/audit.txt
+                chmod 644 /out/audit.txt
+              fi
               chmod 644 /out/report.json /out/terminal.txt
               cat /out/terminal.txt
             "
@@ -255,44 +312,14 @@ jobs:
           name: yabs-ng-ci-dist
           path: dist
 
-      - name: 1) Validate full local measurements in Ubuntu and Alpine
-        shell: bash
+      - name: Validate historical and current JSON fixtures
         run: |
-          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y python3-jsonschema
           chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
-          mkdir -p /tmp/yabs-rob-1 && chmod 777 /tmp/yabs-rob-1
-          for image in ubuntu:24.04 alpine:latest; do
-            output="${image%%:*}.json"
-            docker run --rm \
-              -v "${PWD}/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
-              -v "/tmp/yabs-rob-1:/work" "$image" \
-              yabs-ng run --offline --disk-dir /work --disk-mb 64 --cpu-secs 6 --color never --json-out "/work/$output"
+          for fixture in schema/fixtures/*.json; do
+            /usr/bin/python3 ops/verify_report_contract.py "$fixture"
           done
-          /usr/bin/python3 - <<'PY'
-          import json
-          from pathlib import Path
-          from jsonschema import Draft7Validator
-
-          def reject_constant(token):
-              raise ValueError(f"Invalid JSON number: {token}")
-
-          schema = json.loads(Path("schema/yabs-report-1.schema.json").read_text())
-          Draft7Validator.check_schema(schema)
-          validator = Draft7Validator(schema)
-          for path in sorted(Path("schema/fixtures").glob("*.json")):
-              validator.validate(json.loads(path.read_text(), parse_constant=reject_constant))
-          for path in sorted(Path("/tmp/yabs-rob-1").glob("*.json")):
-              report = json.loads(path.read_text(), parse_constant=reject_constant)
-              validator.validate(report)
-              assert report["cpu"]["single_core_score"] > 0
-              assert report["memory"]["seq_copy_gbps"] > 0
-              assert set(row["block_size"] for row in report["disk"]["blocks"]) == {"4K", "64K", "512K", "1M"}
-              assert report["disk"]["direct_io_effective"]
-              assert {probe["iodepth"] for probe in report["disk"]["latency_4k"]} == {1, 4}
-              print(path.name, report["disk"]["engine"], "schema and CPU/Mem/Disk OK")
-          PY
 
       - name: 2) Low-resource constrained container (--cpus=0.5 --memory=512m, no OOM)
         shell: bash
@@ -377,30 +404,24 @@ jobs:
     needs: test-and-repro
     runs-on: ubuntu-24.04-arm
     steps:
+      - uses: actions/checkout@v4
       - name: Download built aarch64 static binary
         uses: actions/download-artifact@v4
         with:
           name: yabs-ng-ci-dist
           path: dist
 
-      - name: Native ARM64 inspect-env + Disk/Mem/CPU smoke test
+      - name: Native ARM64 audit and schema
         shell: bash
         run: |
           set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y python3-jsonschema
           chmod +x dist/yabs-ng-aarch64-unknown-linux-musl
-          ./dist/yabs-ng-aarch64-unknown-linux-musl inspect-env > /tmp/arm64-env.json
-          ./dist/yabs-ng-aarch64-unknown-linux-musl run --offline --disk-mb 64 --cpu-secs 3 --color never --json-out /tmp/arm64-report.json
-          python3 - <<'PY'
-          import json
-          env = json.load(open("/tmp/arm64-env.json"))
-          rep = json.load(open("/tmp/arm64-report.json"))
-          assert env["system"]["arch"] == "aarch64", f"unexpected arch: {env['system']['arch']}"
-          assert env["system"]["cpu"]["neon_supported"] is True, "NEON should be detected on aarch64"
-          assert "NEON" in rep["cpu"]["score_label"], f"unexpected score_label: {rep['cpu']['score_label']}"
-          assert rep["cpu"]["method"]["native_kernel"] == "neon"
-          assert len(rep["disk"]["blocks"]) >= 4, "ARM64 disk benchmark missing blocks"
-          print("ARM64 native OK:", env["system"]["cpu"]["model_name"], rep["cpu"]["score_label"])
-          PY
+          YABS_WIDTH=88 ./dist/yabs-ng-aarch64-unknown-linux-musl run --audit --offline --skip-disk --cpu-secs 2 --color never --json-out "$RUNNER_TEMP/arm64-report.json" > "$RUNNER_TEMP/arm64-audit.txt"
+          grep -q aarch64 "$RUNNER_TEMP/arm64-audit.txt"
+          grep -q NEON "$RUNNER_TEMP/arm64-audit.txt"
+          /usr/bin/python3 ops/verify_report_contract.py "$RUNNER_TEMP/arm64-report.json" --terminal "$RUNNER_TEMP/arm64-audit.txt" --platform linux --native-kernel neon
 
   ci-summary:
     needs: [test-and-repro, distro-matrix]

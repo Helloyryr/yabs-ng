@@ -13,7 +13,16 @@ pub(crate) fn render_banner(out: &mut String, report: &ReportV1, ctx: &RenderCtx
     let compact = ctx.compact;
     let st = ctx.st;
     let sep = ctx.sep.as_str();
-    let run_profile = ctx.run_profile.as_str();
+    let run_profile = if ctx.full_audit {
+        ctx.run_profile.as_str()
+    } else if report.memory.is_none() && report.verdict.scorecard.disk.health == yabs_core::rating::HealthStatus::Skip
+        && report.network.offline_skipped {
+        "CPU-Only"
+    } else if ctx.run_profile.starts_with("Full") {
+        "Standard"
+    } else {
+        "Quick"
+    };
     let ts_banner = ctx.ts_banner.as_str();
     let uploaded = ctx.uploaded;
     let mode_str = ctx.mode_str;
@@ -53,16 +62,10 @@ pub(crate) fn render_banner(out: &mut String, report: &ReportV1, ctx: &RenderCtx
         } else {
             st.yellow(privacy_str)
         };
-        let meta = format!(
-            "{} {} {} {} {} {} {}",
-            st.dim("Mode:"),
-            mode_styled,
-            st.dim("·"),
-            st.dim("Privacy:"),
-            priv_styled,
-            st.dim("·"),
-            st.dim(&format!("Seed {:#010x}", env.prng_seed))
-        );
+        let mut meta = format!("{} {} · {} {}", st.dim("Mode:"), mode_styled, st.dim("Privacy:"), priv_styled);
+        if ctx.full_audit {
+            meta.push_str(&format!(" · Seed {:#010x}", env.prng_seed));
+        }
         for line in wrap_ansi_text(&meta, width, width) {
             let _ = writeln!(out, "{line}");
         }
@@ -90,17 +93,10 @@ pub(crate) fn render_banner(out: &mut String, report: &ReportV1, ctx: &RenderCtx
         } else {
             st.yellow(&format!("{:<10}", privacy_str))
         };
-        let meta_line = format!(
-            "  {} {}{}{} {}{}{} {}",
-            st.dim("Mode:"),
-            mode_styled,
-            sep,
-            st.dim("Privacy:"),
-            priv_styled,
-            sep,
-            st.dim("Seed:"),
-            st.dim(&format!("{:#010x}", env.prng_seed))
-        );
+        let mut meta_line = format!("  {} {}{}{} {}", st.dim("Mode:"), mode_styled, sep, st.dim("Privacy:"), priv_styled);
+        if ctx.full_audit {
+            meta_line.push_str(&format!("{sep}Seed: {:#010x}", env.prng_seed));
+        }
         write_banner_line(out, width, st, &meta_line);
         let _ = writeln!(out, "{}", st.dim(&format!("╰{border}╯")));
         let _ = writeln!(out);
@@ -193,6 +189,13 @@ pub(crate) fn render_envelope(out: &mut String, report: &ReportV1, ctx: &RenderC
         ],
         sep,
     );
+    let macos = sys.os.as_deref() == Some("macos");
+    let available_ram = crate::format::format_available_memory(sys.memory.effective_available_bytes);
+    if macos {
+        write_kv_plain(out, width, compact, st, "Available RAM", &available_ram, |value| st.cyan(value));
+        write_kv_plain(out, width, compact, st, "Linux telemetry",
+            "N/A on macOS (cgroup, PSI, host steal, cpufreq, KSM, balloon)", |value| st.dim(value));
+    } else {
     write_kv_segments(
         out,
         width,
@@ -204,7 +207,7 @@ pub(crate) fn render_envelope(out: &mut String, report: &ReportV1, ctx: &RenderC
             format!(
                 "Mem {} (Avail {})",
                 mem_lim,
-                st.cyan(&crate::format::format_available_memory(sys.memory.effective_available_bytes))
+                st.cyan(&available_ram)
             ),
         ],
         sep,
@@ -218,6 +221,7 @@ pub(crate) fn render_envelope(out: &mut String, report: &ReportV1, ctx: &RenderC
         &[env.scaling_governor.clone(), format!("NUMA {:?}", env.numa_nodes)],
         sep,
     );
+    }
     write_kv_plain(out, width, compact, st, "Mitigations  ", mit_display, |s| {
         if s.contains("0 vuln") {
             st.green(s)
@@ -235,7 +239,16 @@ pub(crate) fn render_envelope(out: &mut String, report: &ReportV1, ctx: &RenderC
         format!("Suite revision {}", report.suite_revision),
         format!("Clocksource {}", format_metric(sys.clocksource.clone(), true, |value| value)),
     ], sep);
-    for (label, value) in virt_environment(&sys.virt, true).into_iter().chain(virt_controls(&sys.virt)) {
+    let (available, unavailable): (Vec<_>, Vec<_>) = virt_environment(&sys.virt, true)
+        .into_iter().partition(|(_, value)| {
+            !value.starts_with("N/A") && value != "None detected" && value != "No hypervisor detected"
+        });
+    if !available.is_empty() {
+        let values = available.into_iter().map(|(_, value)| value).collect::<Vec<_>>();
+        write_kv_segments(out, width, compact, st, "Virt stack", &values, sep);
+    }
+    let controls = if macos { Vec::new() } else { virt_controls(&sys.virt) };
+    for (label, value) in unavailable.into_iter().filter(|(label, _)| !macos || *label != "Containers").chain(controls) {
         write_kv_plain(out, width, compact, st, label, &value, |s| st.dim(s));
     }
     for (name, status) in &sys.cpu.mitigations {

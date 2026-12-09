@@ -1,5 +1,5 @@
 use serde_json::Value;
-use yabs_core::bench_model::{FullRunReport, NativeCpuKernel, ReportV1, REPORT_SCHEMA_VERSION};
+use yabs_core::bench_model::{FullRunReport, NativeCpuKernel, ReportV1};
 use yabs_core::metric::Metric;
 
 const LINUX: &str = include_str!("../../../schema/fixtures/linux-kvm.json");
@@ -14,7 +14,7 @@ fn canonical_linux_and_macos_wire_shapes_roundtrip() {
     ] {
         let wire: Value = serde_json::from_str(json).unwrap();
         let report: ReportV1 = serde_json::from_value(wire.clone()).unwrap();
-        assert_eq!(report.schema_version, REPORT_SCHEMA_VERSION);
+        assert_eq!(report.schema_version, "1.2.0");
         assert_eq!(
             report.cpu.method.as_ref().unwrap().native_kernel,
             Some(expected_kernel)

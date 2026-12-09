@@ -5,8 +5,8 @@ use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::model::{
-    CpuInfo, HypervisorKind, MemoryInfo, ResourceControls, SystemFingerprint, VirtInfo,
-    VirtualizationLayers,
+    CpuInfo, CpuPerfLevel, CpuTopology, HypervisorKind, MemoryInfo, ResourceControls,
+    SystemFingerprint, VirtInfo, VirtualizationLayers,
 };
 
 pub(super) fn fingerprint(workdir: &Path) -> SystemFingerprint {
@@ -17,12 +17,40 @@ pub(super) fn fingerprint(workdir: &Path) -> SystemFingerprint {
         .and_then(|value| usize::try_from(value).ok())
         .filter(|&count| count > 0)
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |count| count.get()));
-    let physical = sysctl_u64(c"hw.physicalcpu")
-        .value()
-        .and_then(|value| usize::try_from(value).ok())
-        .filter(|&count| (1..=logical).contains(&count));
+    let physical_count = |name| {
+        sysctl_u64(name).and_then(|value| {
+            usize::try_from(value)
+                .ok()
+                .filter(|&count| (1..=logical).contains(&count))
+                .map_or(
+                    Metric::Unavailable(UnavailReason::InvalidData),
+                    Metric::Measured,
+                )
+        })
+    };
+    let physical = physical_count(c"hw.physicalcpu");
+    let mut perf_levels = Vec::new();
+    if arch == "aarch64" && sysctl_u64(c"hw.nperflevels").value() == Some(2) {
+        if let (Some(p), Some(e)) = (
+            physical_count(c"hw.perflevel0.physicalcpu").value(),
+            physical_count(c"hw.perflevel1.physicalcpu").value(),
+        ) {
+            if physical.value() == Some(p + e) {
+                perf_levels = vec![
+                    CpuPerfLevel {
+                        name: "P".into(),
+                        physical_cores: p,
+                    },
+                    CpuPerfLevel {
+                        name: "E".into(),
+                        physical_cores: e,
+                    },
+                ];
+            }
+        }
+    }
     let total = sysctl_u64(c"hw.memsize").value().unwrap_or_default();
-    let free = physical_free_bytes().map(|bytes| if total > 0 { bytes.min(total) } else { bytes });
+    let available = physical_available_bytes(total);
 
     SystemFingerprint {
         host: identity::collect_host_identity(),
@@ -37,7 +65,13 @@ pub(super) fn fingerprint(workdir: &Path) -> SystemFingerprint {
                 .unwrap_or_else(|| format!("Unknown {arch} CPU")),
             logical_cores: logical,
             available_cpus: (0..logical).collect(),
-            physical_cores: physical,
+            physical_cores: physical.value(),
+            topology: Some(CpuTopology {
+                logical_cpus: logical,
+                physical_cores: physical,
+                smt_active: physical.map(|p| p < logical),
+                perf_levels,
+            }),
             max_freq_mhz: sysctl_u64(c"hw.cpufrequency_max")
                 .value()
                 .filter(|&hz| hz >= 1_000_000)
@@ -57,11 +91,11 @@ pub(super) fn fingerprint(workdir: &Path) -> SystemFingerprint {
         },
         memory: MemoryInfo {
             total_bytes: total,
-            available_bytes: free.unwrap_or_default(),
+            available_bytes: available.unwrap_or_default(),
             swap_total_bytes: swap_total_bytes().unwrap_or_default(),
             cgroup_limit_bytes: None,
             cgroup_current_bytes: None,
-            effective_available_bytes: free,
+            effective_available_bytes: available,
         },
         storage: storage::collect_storage_info(workdir),
         virt: virtualization(),
@@ -83,7 +117,11 @@ fn virtualization() -> VirtInfo {
     VirtInfo {
         hypervisor: hypervisor
             .value()
-            .map_or("Unknown", HypervisorKind::as_str)
+            .map_or("Unknown", |kind| match kind {
+                HypervisorKind::NoneDetected => "Bare-Metal",
+                HypervisorKind::UnknownGuest => "Virtual Machine",
+                other => other.as_str(),
+            })
             .into(),
         is_container: false,
         virtio_balloon_present: false,
@@ -93,6 +131,7 @@ fn virtualization() -> VirtInfo {
             containers: unsupported(),
             hypervisor,
             cloud: None,
+            additional_cloud: None,
             resource_controls: ResourceControls {
                 balloon_driver_present: unsupported(),
                 balloon_reclaimed_bytes: unsupported(),
@@ -126,7 +165,7 @@ fn sysctl_read(key: &CStr, bytes: &mut [u8]) -> Metric<usize> {
     }
 }
 
-fn sysctl_u64(key: &CStr) -> Metric<u64> {
+pub(crate) fn sysctl_u64(key: &CStr) -> Metric<u64> {
     let mut bytes = [0; 8];
     sysctl_read(key, &mut bytes).and_then(|width| match width {
         // Darwin uses native-width values for several hardware selectors.
@@ -168,7 +207,7 @@ fn swap_total_bytes() -> Option<u64> {
     (len == bytes.len()).then(|| u64::from_ne_bytes(bytes[..8].try_into().unwrap()))
 }
 
-fn physical_free_bytes() -> Option<u64> {
+fn physical_available_bytes(total: u64) -> Option<u64> {
     // Keep one send right per process. mach_host_self returns a new right on every call.
     static HOST_PORT: OnceLock<libc::mach_port_t> = OnceLock::new();
     // SAFETY: fetching the current host port has no pointer arguments.
@@ -186,10 +225,25 @@ fn physical_free_bytes() -> Option<u64> {
             &mut count,
         )
     };
-    // Free pages include speculative pages. Treat them as a conservative bound
-    // and leave inactive, purgeable and compressed pages out of the budget.
-    (status == libc::KERN_SUCCESS && count >= 1)
-        .then(|| u64::from(stats.free_count) * pages::page_size() as u64)
+    (status == libc::KERN_SUCCESS && count >= 3).then(|| {
+        available_from_pages(
+            u64::from(stats.free_count),
+            u64::from(stats.inactive_count),
+            pages::page_size() as u64,
+            total,
+        )
+    })
+}
+
+fn available_from_pages(free: u64, inactive: u64, page_bytes: u64, total: u64) -> u64 {
+    // Mach free_count already includes speculative pages. Inactive pages are
+    // reclaimable candidates. Count each pool once and never exceed installed RAM.
+    let bytes = free.saturating_add(inactive).saturating_mul(page_bytes);
+    if total > 0 {
+        bytes.min(total)
+    } else {
+        bytes
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -220,6 +274,16 @@ fn has_cpu_feature(_: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn darwin_available_memory_includes_inactive_pages_and_respects_physical_limit() {
+        let page = 16 << 10;
+        assert_eq!(
+            available_from_pages(8000, 400_000, page, 24 << 30),
+            408_000 * page
+        );
+        assert_eq!(available_from_pages(8000, 400_000, page, 4 << 30), 4 << 30);
+    }
 
     #[test]
     fn native_fingerprint_exposes_darwin_basics_without_linux_telemetry() {

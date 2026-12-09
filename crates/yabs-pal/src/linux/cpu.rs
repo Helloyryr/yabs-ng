@@ -2,7 +2,8 @@ use crate::identity::sha256_bytes;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use yabs_core::model::CpuInfo;
+use yabs_core::metric::{Metric, UnavailReason};
+use yabs_core::model::{CpuInfo, CpuTopology};
 
 /// 解析 Linux sysfs/cpuset 列表格式，例如 "0-3,6,8-9" -> [0, 1, 2, 3, 6, 8, 9]
 pub fn parse_id_list(raw: &str) -> Vec<usize> {
@@ -220,39 +221,32 @@ pub fn collect_cpu_info_from_root(
         logical_fallback
     };
 
-    let allowed_cpus = fs::read_to_string(root.join("proc/self/status"))
+    let proc_allowed = fs::read_to_string(root.join("proc/self/status"))
         .ok()
         .and_then(|text| {
             text.lines()
                 .find_map(|line| line.strip_prefix("Cpus_allowed_list:").map(parse_id_list))
         })
         .filter(|cpus| !cpus.is_empty());
-    let mut available_cpus = cpuset_override
-        .map(parse_id_list)
-        .filter(|v| !v.is_empty())
-        .or_else(|| {
-            fs::read_to_string(root.join("sys/devices/system/cpu/online"))
-                .ok()
-                .map(|s| parse_id_list(&s))
-                .filter(|v| !v.is_empty())
-        })
-        .or_else(|| allowed_cpus.clone())
-        .unwrap_or_else(|| (0..logical_cores).collect());
-    if let Some(allowed) = allowed_cpus {
-        available_cpus.retain(|cpu| allowed.binary_search(cpu).is_ok());
-        if available_cpus.is_empty() {
-            available_cpus = allowed;
+    let allowed_cpus = match root == Path::new("/") {
+        true => crate::affinity::current_affinity_cpus().or(proc_allowed),
+        false => proc_allowed,
+    };
+    let cpuset = cpuset_override.map(parse_id_list).filter(|cpus| !cpus.is_empty());
+    let available_cpus = match (allowed_cpus, cpuset) {
+        (Some(allowed), Some(cpuset)) => {
+            let intersection: Vec<_> = allowed.iter().copied()
+                .filter(|cpu| cpuset.binary_search(cpu).is_ok()).collect();
+            // An empty intersection can mean a cgroup migration between reads.
+            if intersection.is_empty() { allowed } else { intersection }
         }
-    }
-    let physical_cores = available_cpus
-        .iter()
-        .map(|&cpu| {
-            crate::affinity::cpu_siblings_from_root(root, cpu)
-                .first()
-                .copied()
-        })
-        .collect::<Option<BTreeSet<_>>>()
-        .map(|cores| cores.len());
+        (Some(cpus), None) | (None, Some(cpus)) => cpus,
+        (None, None) => fs::read_to_string(root.join("sys/devices/system/cpu/online"))
+            .ok().map(|text| parse_id_list(&text)).filter(|cpus| !cpus.is_empty())
+            .unwrap_or_else(|| (0..logical_cores).collect()),
+    };
+    let topology = topology_from_root(root, &available_cpus);
+    let physical_cores = topology.physical_cores.value();
 
     let first_cpu = available_cpus.first().copied().unwrap_or(0);
     let cpufreq_base = root.join(format!("sys/devices/system/cpu/cpu{first_cpu}/cpufreq"));
@@ -281,6 +275,7 @@ pub fn collect_cpu_info_from_root(
         logical_cores,
         available_cpus,
         physical_cores,
+        topology: Some(topology),
         max_freq_mhz,
         scaling_governor,
         aes_supported: parsed.aes,
@@ -294,6 +289,31 @@ pub fn collect_cpu_info_from_root(
         mitigations_summary,
         mitigations_hash,
         mitigations,
+    }
+}
+
+fn topology_from_root(root: &Path, cpus: &[usize]) -> CpuTopology {
+    let mut cores = BTreeSet::new();
+    let read_id = |dir: &Path, file: &str| match fs::read_to_string(dir.join(file)) {
+        Ok(value) => value.trim().parse::<i32>().ok().filter(|id| *id >= 0)
+            .map_or(Metric::Unavailable(UnavailReason::InvalidData), Metric::Measured),
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Metric::PermissionDenied,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Metric::Unavailable(UnavailReason::KernelUnexposed),
+        Err(_) => Metric::Unavailable(UnavailReason::ReadFailed),
+    };
+    let physical_cores = cpus.iter().try_for_each(|cpu| {
+        let path = root.join(format!("sys/devices/system/cpu/cpu{cpu}/topology"));
+        match read_id(&path, "physical_package_id").and_then(|pkg| read_id(&path, "core_id").map(|core| (pkg, core))) {
+            Metric::Measured(core) => { cores.insert(core); Ok(()) }
+            Metric::Unavailable(reason) => Err(Metric::Unavailable(reason)),
+            Metric::PermissionDenied => Err(Metric::PermissionDenied),
+        }
+    }).map_or_else(|reason| reason, |()| Metric::Measured(cores.len()));
+    CpuTopology {
+        logical_cpus: cpus.len(),
+        physical_cores,
+        smt_active: physical_cores.map(|physical| physical < cpus.len()),
+        perf_levels: Vec::new(),
     }
 }
 

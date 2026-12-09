@@ -120,6 +120,7 @@ mod tests {
                 logical_cores: cores,
                 available_cpus: (0..cores).collect(),
                 physical_cores: None,
+                topology: None,
                 max_freq_mhz: Some(3000),
                 scaling_governor: "performance".to_string(),
                 aes_supported: true,

@@ -73,10 +73,10 @@ pub fn build_advice(
 
     let base = match archetype {
         "CPU-Only" => match tier {
-            Tier::LowEnd => "Static sites, cron jobs, and light compute (memory/disk skipped)",
-            Tier::MidRange => "Web apps, API workers, and moderate builds (memory/disk skipped)",
-            Tier::HighEnd => "High-concurrency APIs, CI/CD builds, and compute workers (memory/disk skipped)",
-            Tier::Flagship => "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads (memory/disk skipped)",
+            Tier::LowEnd => "Static sites, cron jobs, and light compute",
+            Tier::MidRange => "Web apps, API workers, and moderate builds",
+            Tier::HighEnd => "High-concurrency APIs, CI/CD builds, and compute workers",
+            Tier::Flagship => "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads",
         },
         "Storage / Archival" => "Cold backups, media/object storage, archival sync, and sequential bulk workloads (avoid random-I/O databases)",
         "Compute-Heavy" => "CPU-bound builds, encoding, batch compute, and API workers (watch storage/network bottlenecks)",

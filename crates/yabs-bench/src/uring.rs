@@ -534,6 +534,7 @@ mod linux_impl {
             latency_p99_ms: hist.percentile_ms(0.99),
             effective_iodepth: Some(eff_qd),
             engine_tier: Some(DiskEngineTier::NativeUring),
+            access_pattern: Some(yabs_core::bench_model::DiskAccessPattern::Random),
         })
     }
 }

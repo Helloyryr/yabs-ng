@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Fail fast on invalid benchmark contracts or over-wide terminal output."""
+
+import argparse
+import json
+import math
+import re
+import unicodedata
+from pathlib import Path
+
+from jsonschema import Draft7Validator
+
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def read_json(path):
+    def reject(token):
+        raise ValueError(f"non-finite JSON number: {token}")
+
+    def finite_number(token):
+        number = float(token)
+        require(math.isfinite(number), f"non-finite JSON number: {token}")
+        return number
+
+    return json.loads(path.read_text(encoding="utf-8"), parse_constant=reject, parse_float=finite_number)
+
+
+def columns(text):
+    return sum(0 if unicodedata.category(char) in ("Mn", "Me", "Cf") else
+               2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+               for char in text)
+
+
+def terminal_contract(path, width):
+    text = ANSI.sub("", path.read_text(encoding="utf-8"))
+    require("SPlus" not in text, f"{path}: Rust grade spelling")
+    box = False
+    for index, line in enumerate(text.splitlines(), 1):
+        require(not any(ord(char) < 32 for char in line), f"{path}:{index}: control character")
+        require(columns(line) <= width, f"{path}:{index}: display width {columns(line)} > {width}")
+        if line.startswith("╭"):
+            require(not box and line.endswith("╮"), f"{path}:{index}: broken top border")
+            box = True
+        elif box:
+            if line.startswith("╰"):
+                require(line.endswith("╯"), f"{path}:{index}: broken bottom border")
+                box = False
+            else:
+                require(line.startswith("│") and line.endswith("│"), f"{path}:{index}: broken side border")
+            require(columns(line) == width, f"{path}:{index}: incomplete frame")
+    require(not box, f"{path}: unclosed frame")
+
+
+def full_workload(report):
+    cpu, memory, disk = (report[key] for key in ("cpu", "memory", "disk"))
+    require(cpu["single_core_score"] > 0 and cpu["multi_core_score"] > 0, "CPU benchmark did not finish")
+    require(memory and memory["seq_copy_gbps"] > 0, "memory benchmark did not finish")
+    method = memory["method"]
+    llc = method["cache"].get("llc_bytes")
+    budget = method["allocation_budget_bytes"]
+    require(2 * method["bytes_per_bandwidth_array"] <= budget, "bandwidth arrays exceed memory budget")
+    if method.get("available_memory_bytes") is not None:
+        require(budget <= method["available_memory_bytes"] // 4, "memory budget exceeds 25%")
+    if llc:
+        target = max(64 * 1024**2, 4 * llc)
+        require(method["dram_target_bytes"] == target, "DRAM target does not follow LLC size")
+        if budget >= target:
+            require(any(p["working_set_bytes"] >= target and p["region"] == "dram" for p in method["latency"]),
+                    "DRAM target was feasible but not measured")
+        else:
+            require(not any(p["region"] == "dram" for p in method["latency"]),
+                    "budget-limited working set labeled DRAM")
+    require(disk["direct_io_effective"], "disk direct I/O is unavailable")
+    if report["suite_revision"] >= 7:
+        if cpu.get("score_scale") == "native_index":
+            require(cpu["method"].get("optimization_level") in {"2", "3"},
+                    "full native benchmark requires an optimized build")
+        require(all(b.get("access_pattern") in {"random", "sequential"} for b in disk["blocks"]),
+                "disk workloads must declare their access pattern")
+    require({b["block_size"] for b in disk["blocks"]} == {"4K", "64K", "512K", "1M"},
+            "disk throughput matrix is incomplete")
+    low_queue = {p["iodepth"]: p["p99_ms"] for p in disk["latency_4k"]}
+    require(1 in low_queue, "missing independent 4 KiB QD1 probe")
+    verdict = report["verdict"]
+    findings = verdict.get("warnings", []) + verdict.get("watches", [])
+    if max(low_queue.values()) <= 5:
+        require(not any("storage tail latency" in line.lower() for line in findings),
+                "storage tail latency finding without an elevated 4 KiB low-queue P99")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report", type=Path)
+    parser.add_argument("--terminal", type=Path)
+    parser.add_argument("--width", type=int, default=88)
+    parser.add_argument("--full", action="store_true", help="require CPU, memory and disk workloads")
+    parser.add_argument("--disk-dir", type=Path, help="require a clean temporary workload directory")
+    parser.add_argument("--platform", choices=["linux", "macos"])
+    parser.add_argument("--native-kernel", choices=["neon", "avx2_fma", "scalar"])
+    args = parser.parse_args()
+
+    try:
+        schema = read_json(Path(__file__).resolve().parents[1] / "schema/yabs-report-1.schema.json")
+        Draft7Validator.check_schema(schema)
+        report = read_json(args.report)
+        Draft7Validator(schema).validate(report)
+        require("SPlus" not in args.report.read_text(encoding="utf-8"), "Rust grade spelling in JSON")
+        if args.full:
+            full_workload(report)
+        if args.platform:
+            require(report["system"]["os"] == args.platform, "wrong OS in report")
+        if args.native_kernel:
+            require(report["cpu"]["method"]["native_kernel"] == args.native_kernel,
+                    "unexpected native CPU kernel")
+        if args.platform == "macos":
+            for key in ("avg_steal_pct", "psi_cpu_some_pct", "cgroup_throttled_pct"):
+                require(report["stability"][key] == {"state": "unavailable", "value": "unsupported_platform"},
+                        f"macOS {key} must be unsupported")
+        if args.terminal:
+            terminal_contract(args.terminal, args.width)
+        if args.disk_dir:
+            require(not any(args.disk_dir.iterdir()), "temporary workload directory is not empty")
+    except Exception as error:
+        parser.exit(1, f"FAIL {args.report}: {error}\n")
+    print(f"PASS {args.report}: Schema {report['schema_version']}"
+          f"{', CPU + memory + disk' if args.full else ''}"
+          f"{', terminal <= ' + str(args.width) + ' columns' if args.terminal else ''}"
+          f"{', no workload residue' if args.disk_dir else ''}")
+
+
+if __name__ == "__main__":
+    main()

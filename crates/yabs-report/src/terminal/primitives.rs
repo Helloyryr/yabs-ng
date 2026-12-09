@@ -176,6 +176,33 @@ pub(crate) fn style_profile_badge(st: Styler, profile: &str) -> String {
     }
 }
 
+pub(crate) fn render_kv_block(out: &mut String, rows: &[(&str, &str)], label_width: usize, total_width: usize) {
+    let indent = label_width + 4;
+    let limit = total_width.saturating_sub(indent);
+    let continuation = " ".repeat(indent);
+    for &(label, value) in rows {
+        let value = value.replace(['\n', '\r', '\t'], " ");
+        let mut lines = wrap_ansi_text(&value, limit, limit);
+        let last = lines.len() - 1;
+        if last > 0 && lines[last].split_whitespace().count() == 1
+            && visible_width(&lines[last]) * 100 <= total_width * 18
+            && !value.contains('\x1b')
+        {
+            if let Some((left, tail)) = lines[last - 1].rsplit_once(' ') {
+                if visible_width(tail) + 1 + visible_width(&lines[last]) <= limit && tail != "│" {
+                    let balanced = format!("{tail} {}", lines[last]);
+                    lines[last - 1] = left.to_owned();
+                    lines[last] = balanced;
+                }
+            }
+        }
+        let prefix = if label.is_empty() { continuation.clone() } else { format!("  {label:label_width$}: ") };
+        for (index, line) in lines.iter().enumerate() {
+            let _ = writeln!(out, "{}{line}", if index == 0 { &prefix } else { &continuation });
+        }
+    }
+}
+
 pub(crate) fn build_banner_title_line(
     inner_width: usize,
     st: Styler,
@@ -240,44 +267,28 @@ pub(crate) fn write_section_header(out: &mut String, width: usize, compact: bool
     }
 }
 
+fn audit_kv_prefix(st: Styler, label: &str) -> (String, String) {
+    let label = label.trim();
+    const LABEL_WIDTH: usize = 17;
+    let prefix = format!("  {}", st.dim(&format!("{label:LABEL_WIDTH$}: ")));
+    let indent = " ".repeat(visible_width(&prefix));
+    (prefix, indent)
+}
+
 pub(crate) fn write_kv_plain(
     out: &mut String,
     width: usize,
-    compact: bool,
+    _compact: bool,
     st: Styler,
     label: &str,
     text: &str,
     style_val: impl Fn(&str) -> String,
 ) {
-    if compact {
-        let trimmed = label.trim();
-        let pfx_plain = format!("  {trimmed}: ");
-        let pfx_w = visible_width(&pfx_plain);
-        let first_avail = width.saturating_sub(pfx_w).max(12);
-        let cont_avail = width.saturating_sub(4).max(16);
-        let lines = wrap_plain_text(text, first_avail, cont_avail);
-        let pfx = format!("  {} ", st.dim(&format!("{trimmed}:")));
-        for (i, line) in lines.into_iter().enumerate() {
-            if i == 0 {
-                let _ = writeln!(out, "{pfx}{}", style_val(&line));
-            } else {
-                let _ = writeln!(out, "    {}", style_val(&line));
-            }
-        }
-        return;
-    }
-
-    let prefix_vis = 2 + visible_width(label) + 3;
-    let indent = " ".repeat(prefix_vis);
-    let avail = width.saturating_sub(prefix_vis).max(20);
-    let lines = wrap_plain_text(text, avail, avail);
-    let pfx = format!("  {} ", st.dim(&format!("{label} :")));
-    for (i, line) in lines.into_iter().enumerate() {
-        if i == 0 {
-            let _ = writeln!(out, "{pfx}{}", style_val(&line));
-        } else {
-            let _ = writeln!(out, "{indent}{}", style_val(&line));
-        }
+    let (prefix, indent) = audit_kv_prefix(st, label);
+    let avail = width.saturating_sub(indent.len());
+    for (i, line) in wrap_plain_text(text, avail, avail).iter().enumerate() {
+        let start = if i == 0 { &prefix } else { &indent };
+        let _ = writeln!(out, "{start}{}", style_val(line));
     }
 }
 
@@ -290,30 +301,10 @@ pub(crate) fn write_kv_segments(
     segments: &[String],
     sep_styled: &str,
 ) {
-    if compact {
-        let trimmed = label.trim();
-        let pfx_plain = format!("  {trimmed}: ");
-        let pfx_w = visible_width(&pfx_plain);
-        let pfx = format!("  {} ", st.dim(&format!("{trimmed}:")));
-        let first_avail = width.saturating_sub(pfx_w).max(12);
-        let cont_avail = width.saturating_sub(4).max(16);
-        let compact_sep = st.dim(" · ");
-        let joined = segments.join(&compact_sep);
-        let wrapped = wrap_ansi_text(&joined, first_avail, cont_avail);
-        for (i, line) in wrapped.into_iter().enumerate() {
-            if i == 0 {
-                let _ = writeln!(out, "{pfx}{line}");
-            } else {
-                let _ = writeln!(out, "    {line}");
-            }
-        }
-        return;
-    }
-
-    let prefix_vis = 2 + visible_width(label) + 3;
-    let indent = " ".repeat(prefix_vis);
-    let avail = width.saturating_sub(prefix_vis).max(20);
-    let pfx = format!("  {} ", st.dim(&format!("{label} :")));
+    let (pfx, indent) = audit_kv_prefix(st, label);
+    let avail = width.saturating_sub(indent.len());
+    let compact_sep = st.dim(" · ");
+    let sep_styled = if compact { &compact_sep } else { sep_styled };
     if segments.iter().any(|segment| visible_width(segment) > avail) {
         let wrapped = wrap_ansi_text(&segments.join(sep_styled), avail, avail);
         for (i, text) in wrapped.iter().enumerate() {

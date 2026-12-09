@@ -51,7 +51,7 @@ pub struct RunArgs {
     #[arg(long, default_value_t = false, conflicts_with = "offline")]
     pub net: bool,
     /// Force strictly offline mode (zero network requests, even with --full)
-    #[arg(long, default_value_t = false, conflicts_with_all = ["net", "upload", "fetch_tools", "gb"])]
+    #[arg(long, visible_alias = "skip-net", default_value_t = false, conflicts_with_all = ["net", "upload", "fetch_tools", "gb"])]
     pub offline: bool,
     /// Reduce network locations to 3 primary regions (EU-West, US-East, AP-East)
     #[arg(short = 'r', long, default_value_t = false, conflicts_with = "all_regions")]
@@ -68,7 +68,7 @@ pub struct RunArgs {
     /// Force IPv6 only for network probes and iperf3 (default: auto dual-stack)
     #[arg(short = '6', long, default_value_t = false, conflicts_with = "ipv4")]
     pub ipv6: bool,
-    /// Run official Geekbench 6 or 7 wrapped with 1Hz isolated telemetry
+    /// Run official Geekbench 6 or 7 wrapped with 4Hz isolated telemetry
     #[arg(long, value_parser = parse_gb_version)]
     pub gb: Option<u8>,
     /// Explicitly allow uploading results (required for unlicensed Geekbench Tryout)

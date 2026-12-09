@@ -4,8 +4,8 @@ use crate::model::{PreflightPlan, SystemFingerprint};
 use crate::rating::{ScoreScale, StabilityTelemetry, Verdict};
 use serde::{Deserialize, Serialize};
 
-pub const REPORT_SCHEMA_VERSION: &str = "1.2.0";
-pub const SUITE_REVISION: u32 = 5;
+pub const REPORT_SCHEMA_VERSION: &str = "1.4.0";
+pub const SUITE_REVISION: u32 = 7;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StageTimings {
@@ -45,6 +45,18 @@ pub struct CpuBenchResult {
     pub multi_core_ops_per_sec: f64,
     pub single_core_score: f64,
     pub multi_core_score: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scaling_ratio: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sc_cv_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mc_cv_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sc_iqr_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mc_iqr_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<Confidence>,
     #[serde(default, deserialize_with = "deserialize_legacy_metric")]
     pub burst_score: Metric<f64>,
     #[serde(default, deserialize_with = "deserialize_legacy_metric")]
@@ -66,13 +78,54 @@ pub struct CpuBenchResult {
 pub struct CpuMethod {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_kernel: Option<NativeCpuKernel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimization_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256_kernel: Option<String>,
     pub single_warmup_ms: u64,
     pub multi_warmup_ms: u64,
     pub single_window_ms: u64,
     pub multi_window_ms: u64,
     pub multi_throughput_cv_pct: Metric<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub single_slice_scores: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub multi_slice_scores: Vec<f64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Confidence {
+    High,
+    Moderate,
+    Noisy,
+}
+
+impl Confidence {
+    pub fn from_cv(cv: f64) -> Self {
+        if cv >= 6.0 {
+            Self::Noisy
+        } else if cv >= 3.0 {
+            Self::Moderate
+        } else {
+            Self::High
+        }
+    }
+}
+
+impl CpuBenchResult {
+    pub fn optimization_level(&self) -> Option<&str> {
+        self.method.as_ref()?.optimization_level.as_deref()
+    }
+
+    pub fn unoptimized_native_workload(&self) -> bool {
+        self.optimization_level() == Some("0")
+    }
+
+    pub fn score_ratio(single: f64, multi: f64) -> Option<f64> {
+        let ratio = multi / single;
+        (single > 0.0 && multi > 0.0 && ratio.is_finite()).then(|| (ratio * 100.0).round() / 100.0)
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NativeCpuKernel {
@@ -174,6 +227,22 @@ pub enum DiskEngineTier {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskAccessPattern {
+    Random,
+    Sequential,
+}
+
+impl DiskAccessPattern {
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Random => "Rand",
+            Self::Sequential => "Seq",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiskBlockResult {
     pub block_size: String,
@@ -187,6 +256,8 @@ pub struct DiskBlockResult {
     pub effective_iodepth: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_tier: Option<DiskEngineTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_pattern: Option<DiskAccessPattern>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

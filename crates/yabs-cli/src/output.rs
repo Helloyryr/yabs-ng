@@ -58,7 +58,8 @@ pub fn emit_run_outputs(
             eprintln!("\nfailed to write JSON report to {:?}: {e}", jpath);
             return ExitCode::FAILURE;
         }
-        artifacts.push(("JSON Provenance", jpath.display().to_string()));
+        let label = if opts.json_out.is_some() { "Report JSON" } else { "JSON Provenance" };
+        artifacts.push((label, jpath.display().to_string()));
     }
 
     // Zero-litter default in --quick: only emit HTML if --html / --html-out OR in --full (unless --no-html)

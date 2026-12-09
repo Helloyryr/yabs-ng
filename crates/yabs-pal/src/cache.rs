@@ -18,6 +18,14 @@ pub fn cache_geometry(cpu: usize) -> CacheGeometry {
     }
 }
 
+pub fn latency_cache_geometry(cpu: Option<usize>) -> CacheGeometry {
+    #[cfg(target_os = "macos")]
+    if let Some((geometry, _)) = crate::darwin_cache::visible_cache_layout() {
+        return geometry;
+    }
+    cpu.map(cache_geometry).unwrap_or_default()
+}
+
 fn read_cpu_cache(root: &Path, cpu: usize) -> CpuCache {
     let path = root.join(format!("sys/devices/system/cpu/cpu{cpu}/cache"));
     let mut cache = CpuCache::default();
@@ -71,6 +79,10 @@ pub fn bandwidth_cache_plan(
     threads: usize,
     pinned: bool,
 ) -> Option<BandwidthCachePlan> {
+    #[cfg(target_os = "macos")]
+    if let Some((_, domains)) = crate::darwin_cache::visible_cache_layout() {
+        return plan_for_cache_domains(domains, threads, false);
+    }
     if !cfg!(target_os = "linux") {
         return None;
     }

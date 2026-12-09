@@ -26,6 +26,18 @@ pub fn cpu_tier(scale: ScoreScale, single_score: f64) -> (Tier, &'static str, &'
     }
 }
 
+pub fn cpu_profile(grade: Grade) -> &'static str {
+    match grade {
+        Grade::SPlus => "Apex",
+        Grade::S => "Flagship",
+        Grade::A => "High-End",
+        Grade::B => "Upper Mid-Range",
+        Grade::C => "Mid-Range",
+        Grade::D => "Entry-Level",
+        Grade::Na | Grade::Rtt => "Constrained",
+    }
+}
+
 pub fn cpu_grade(scale: ScoreScale, single_score: f64) -> Grade {
     match scale {
         ScoreScale::Geekbench5 => {

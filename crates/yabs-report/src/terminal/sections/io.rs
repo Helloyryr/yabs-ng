@@ -33,7 +33,11 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
         }
     } else {
         let direct_label = if report.disk.direct_io_effective {
-            st.green("Direct-IO ON")
+            if report.system.os.as_deref() == Some("macos") {
+                st.green("F_NOCACHE ON")
+            } else {
+                st.green("Direct-IO ON")
+            }
         } else {
             st.yellow("Direct-IO OFF (Page Cache)")
         };
@@ -47,20 +51,15 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
             st,
             &format!("▸ DISK I/O ({})", report.disk.engine),
         );
-        write_kv_segments(
-            out,
-            width,
-            compact,
-            st,
-            "Profile      ",
-            &[
-                report.disk.queue_depth.clone(),
-                format!("{} MiB", report.disk.test_file_size_mb),
-                direct_label,
-                format!("System I/O PSI {psi_io_styled}"),
-            ],
-            sep,
-        );
+        let mut profile = vec![
+            report.disk.queue_depth.clone(),
+            format!("{} MiB", report.disk.test_file_size_mb),
+            direct_label,
+        ];
+        if report.system.os.as_deref() != Some("macos") {
+            profile.push(format!("System I/O PSI {psi_io_styled}"));
+        }
+        write_kv_segments(out, width, compact, st, "Profile", &profile, sep);
         let latency = report
             .disk
             .latency_4k
@@ -68,14 +67,14 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
             .map(|probe| format!("QD{} P99 {}", probe.iodepth, format_lat_ms(probe.p99_ms)))
             .collect::<Vec<_>>();
         if !latency.is_empty() {
-            write_kv_segments(out, width, compact, st, "4K response  ", &latency, sep);
+            write_kv_segments(out, width, compact, st, "4K Rand response", &latency, sep);
         } else if report.disk.direct_io_effective {
             write_kv_plain(
                 out,
                 width,
                 compact,
                 st,
-                "4K response  ",
+                "4K Rand response",
                 "N/A (too few samples)",
                 |text| st.dim(text),
             );
@@ -102,10 +101,7 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
                     );
                     let p50 = format_lat_ms(b.latency_p50_ms);
                     let p99 = format_lat_ms(b.latency_p99_ms);
-                    let block = b.effective_iodepth.map_or_else(
-                        || b.block_size.clone(),
-                        |qd| format!("{}/{}", b.block_size, qd),
-                    );
+                    let block = crate::format::disk_workload(b);
                     vec![st.bold(&block), r_bw, w_bw, p50, p99]
                 })
                 .collect();
@@ -113,7 +109,7 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
                 out,
                 st,
                 &[
-                    ("Block/QD", Align::Left, 8),
+                    ("Block / QD", Align::Left, 14),
                     ("Read BW (IOPS)", Align::Left, 18),
                     ("Write BW (IOPS)", Align::Left, 18),
                     ("P50 Lat", Align::Right, 8),
