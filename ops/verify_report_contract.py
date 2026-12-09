@@ -74,7 +74,9 @@ def full_workload(report):
     if llc:
         target = max(64 * 1024**2, 4 * llc)
         require(method["dram_target_bytes"] == target, "DRAM target does not follow LLC size")
-        feasible_target = (target + alignment - 1) // alignment * alignment
+        feasible_target = target
+        if target >= alignment:
+            feasible_target = (target + alignment - 1) // alignment * alignment
         if budget >= feasible_target:
             require(any(p["working_set_bytes"] >= target and p["region"] == "dram" for p in method["latency"]),
                     "DRAM target was feasible but not measured")

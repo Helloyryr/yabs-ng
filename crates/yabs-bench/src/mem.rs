@@ -63,9 +63,11 @@ fn latency_working_sets(
 ) -> Vec<(usize, Option<MemoryRegion>)> {
     let target = dram_target(cache);
     let alignment = alignment.map(|size| size as u64);
-    let planned_target = alignment.map_or(target, |align| {
-        target.checked_next_multiple_of(align).unwrap_or(u64::MAX)
-    });
+    let planned_target = alignment
+        .filter(|&align| target >= align)
+        .map_or(target, |align| {
+            target.checked_next_multiple_of(align).unwrap_or(u64::MAX)
+        });
     let largest = planned_target.min(budget as u64);
     let mut sizes = vec![
         16 * 1024,
@@ -540,7 +542,7 @@ mod tests {
 
     #[test]
     fn pmd_alignment_preserves_cache_tiers_and_memory_budget() {
-        for pmd in [2 * MIB, 32 * MIB] {
+        for pmd in [2 * MIB, 32 * MIB, 512 * MIB] {
             for llc in [8 * MIB, 16 * MIB, 33 * MIB / 2, 32 * MIB, 64 * MIB, 256 * MIB] {
                 let cache = CacheGeometry { llc_bytes: Some(llc as u64), ..geometry() };
                 for budget in [64 * MIB - 4096, 128 * MIB, MAX_ALLOCATION] {
@@ -549,8 +551,13 @@ mod tests {
                         bytes <= budget && (bytes < pmd || bytes % pmd == 0)
                             && (region != Some(MemoryRegion::Llc) || bytes <= llc)
                     }));
-                    let fits_dram = (dram_target(&cache) as usize).next_multiple_of(pmd) <= budget;
+                    let target = dram_target(&cache) as usize;
+                    let expected = if target < pmd { target } else { target.next_multiple_of(pmd) };
+                    let fits_dram = expected <= budget;
                     assert_eq!(sets.iter().any(|&(_, region)| region == Some(MemoryRegion::Dram)), fits_dram);
+                    if fits_dram {
+                        assert_eq!(sets.last(), Some(&(expected, Some(MemoryRegion::Dram))));
+                    }
                 }
             }
         }
