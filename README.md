@@ -1,170 +1,203 @@
 # yabs-ng
 
-**Deterministic Performance Instrument — Offline-First, with static Linux builds.**
+**Deterministic Performance Instrument — Offline-First, Static Builds, Zero Residue by Default.**
 
-`yabs-ng` 是一款用 Rust + `musl` 打造的现代化 Linux 性能与稳定性体检仪器（单静态二进制约 `1.4–1.8 MB`，零运行时依赖）。它在兼容原版 YABS 行业横向标尺（`fio` / `iperf3` / 可选官方 `Geekbench 6/7`）的同时，内置 **4Hz 隔离遥测、动态稳定性降级引擎、内存吞吐与多级缓存延迟、原生 Linux `io_uring` 高队列异步磁盘引擎、默认隐私脱敏与可复现构建校验**，专治廉价/超售云主机“短跑高分、上线卡死”的痛点。
-
----
-
-## 核心特性
-
-- **双模式分层体验**
-  - **快速体检（默认 `--quick`）**：约 `20–30s` 完成、**当前目录零文件残留**（纯终端真彩色输出）。
-  - **深度审计（`--full`）**：`30s` 持续 CPU 稳态窗口抓 Burst 积分耗尽与降频、全 5 区域双栈测速，并自动产出离线自包含 HTML/SVG、Markdown 与 JSON 报告。
-- **抓出原版测不出来的超售与争抢**：独立线程以 4Hz 采集 `%Steal`、`CPU/Mem/IO PSI`、cgroup v1/v2 限流与主频波动；实时检测高争抢、高抖动、磁盘假死（`I/O Stalled`）及网络严重重传（`Net Congestion`），并动态降级 `VERDICT` 与适用场景建议。
-- **内存带宽与工作集延迟**：按实际 LLC 容量规划数据规模，沿阶梯工作集执行 64B Sattolo 单环指针追踪，并记录 Linux THP 申请结果和 PMD 大页的实际映射。报告注明缓存覆盖不足和未达到的内存目标。
-- **分层虚拟化探测**：分别显示容器、Hypervisor 与云平台，以及客户机可观测的气球、KSM 和 cgroup 限流数据。
-- **磁盘吞吐与响应延迟分开测量**：吞吐结果按块大小记录实际引擎和队列深度。4 KiB QD1、QD4 的直写随机读写独立采样，只有这两项的 P99 参与磁盘健康告警。吞吐引擎依次尝试 `fio`、内置 Linux `io_uring`、多线程直接 I/O。
-- **双栈熔断网络测速**：先并发 800ms 双栈（IPv4/IPv6）TCP 健康探测并秒级绕过死节点，再串行跑 `iperf3 -P 8` 双向带宽与双向重传统计。
-- **全发行版生产加固兼容**：覆盖 19+ 主流发行版（Ubuntu 22.04–26.04、Debian 11–13、Rocky/Alma 8–10、CentOS Stream、Oracle/Amazon Linux、Fedora、openSUSE、Alpine、Arch；支持 `cgroup v1/v2`、IPv6-only 路由、OpenVZ 与非 root 虚拟化识别、`/tmp noexec` & SELinux 避让，并自适应 `< 78` 列手机 SSH/窄终端紧凑卡片布局；每次发版提供 `.deb` / `.rpm` / `.apk` / `.pkg.tar.zst` 与三端静态 ELF）。
-- **零信任供应链与默认隐私脱敏**：默认不上传任何主机数据，主机名/IP/UUID/容器 ID 自动脱敏；`run.sh` 强制校验 `SHA256SUMS`，发布产物附带 Sigstore Cosign 无密钥签名并经过 CI 字节级可复现构建门禁。
+`yabs-ng` 是一款用 Rust 打造的现代化服务器性能与稳定性体检仪器（Linux 提供零依赖静态 `musl` 单二进制，同时支持 macOS 本地运行）。它在兼容经典 YABS 横向标尺（`fio` / `iperf3` / 可选官方 `Geekbench 6/7`）的同时，内置 **4Hz 遥测与三阶段 CPU PSI 争抢分析、动态稳定性降级、内存多级缓存延迟、自适应防卡死磁盘引擎、内置 HTTP(S) 双栈网络测速与 `diff` 统计回归对比**，专治廉价/超售云主机“短跑高分、上线卡死”的痛点。
 
 ---
 
-## 快速开始
+## 一眼选对命令：简单版 vs 完整版
 
-### 1. 一键零信任运行（POSIX `sh`，无需 `bash`）
+> **两个概念先分清**：`--quick` / `--full` 控制**测什么与测多久**；`--simple` / `--audit` 控制**终端展示的详细程度**（二者可自由组合）。所有模式均内置**硬墙钟熔断与慢盘自适应缩容**，老旧低配 VPS 也不会无限卡死。
 
+| 使用场景 | 推荐命令（一键零信任运行） | 预估耗时 | 测试项目 | 输出与文件落盘 |
+| :--- | :--- | :---: | :--- | :--- |
+| **简单版 · 快速体检（默认）** | `curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh \| sh` | **15–30 秒**<br>（硬上限 60s） | 离线：CPU + 内存 + 自适应磁盘 | 精简真彩终端摘要<br>**当前目录零文件残留** |
+| **简单版 + 网络测速** | `curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh \| sh -s -- --net` | **45–75 秒** | CPU + 内存 + 磁盘 + 3 区域双栈网络 | 精简终端摘要（含延迟/抖动/吞吐）<br>**当前目录零文件残留** |
+| **简单版 · 展开底层细节** | `curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh \| sh -s -- --audit` | **15–30 秒** | 与默认快速体检完全相同（纯离线） | 专家级 Audit 终端视图（展开 PSI/THP/虚拟化栈/缓解项），零落盘 |
+| **完整版 · 深度审计（`--full`）** | `curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh \| sh -s -- --full` | **1.5–3 分钟**<br>（硬上限 4m + 网 1m） | 30s CPU 稳态 + 内存大页/缓存延迟 + 磁盘 + 5 区域双栈网络 | 专家级 Audit 视图 + 自动保存 **HTML/SVG、Markdown、JSON** |
+| **完整版 · 纯离线审计** | `curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh \| sh -s -- --full --offline` | **45–90 秒** | 同上（跳过外网测速，仍采集本地 TCP/路由信息） | 专家级 Audit 视图 + 本地离线三件套报告 |
+| **对标 Geekbench 6 榜单** | `curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh \| sh -s -- --gb 6 --upload --net --fetch-tools --allow-unverified-download` | 现代 U **2–4 分钟**<br>老旧低配 U **10–20 分钟** | 官方 Geekbench 6 + 4Hz 遥测护航 + 内存/磁盘/网络 | 官方跑分链接 + 超售与稳定性体检报告 |
+
+**常用组合微调：**
 ```bash
-# 快速体检（离线、零落盘、约 20–30s，自适应终端真彩色）
-curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh
+# 只要完整版报告文件，但终端保持精简好看
+yabs-ng run --full --simple
 
-# 快速体检 + 3 区域双栈网络实测（EU-West / US-East / AP-East）
-curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --net
+# 手机 SSH 或 50 列窄屏 / 老旧无 Unicode 终端
+YABS_WIDTH=50 yabs-ng run --ascii
 
-# 深度审计（30s CPU 稳态 + 全 5 区域测速 + 自动生成 HTML/SVG、Markdown 与 JSON）
-curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --full
+# 极低配或只测 CPU（约 5 秒出结果）
+yabs-ng run --skip-mem --skip-disk
 
-# 兼容原版 YABS 标尺：官方 Geekbench 6 + 10s 混合抖动探针 + 4Hz 隔离遥测护航
-# 注：日常自用排雷直接跑默认模式（离线约 20–30s，加 --net 约 1 分钟内）即可；
-# 仅需横向对齐全网 Geekbench 6 榜单时再加 --gb 6（现代 EPYC/Ryzen 约 2–4 分钟，老旧无 AVX2 低配 CPU 通常需 10–20 分钟）。
-curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- \
-  --gb 6 --upload --net --fetch-tools --allow-unverified-download
+# 自定义时间上限（秒）或磁盘测试体积（MiB）
+yabs-ng run --max-duration 45 --disk-size 128
 ```
 
-### 2. 原生包安装（Ubuntu / Debian / RHEL 系 / Alpine / Arch）
+---
 
-前往 [GitHub Releases](https://github.com/Helloyryr/yabs-ng/releases/latest) 获取对应架构（`amd64` / `arm64` / `riscv64`）的安装包。以下命令以已发布的 v0.7.3 为例。
+## 测完你能看到什么？（测试结果说明）
+
+无论是简单版还是完整版，底层都由同一份结构化契约（`ReportV1`）驱动，每一项结果都严格区分 **实测为 `0`** 与 **不可观测 `N/A`**，绝不伪造数据：
+
+1. **系统与三层虚拟化栈（`System` / `Virt stack`）**
+   - 自动拆分识别 **容器层**（Docker / Podman / Kubernetes / LXC / OpenVZ）、**Hypervisor 层**（KVM / Hyper-V / Nitro / Xen / Bare-Metal）与 **离线云厂商指纹**（AWS / Azure / GCP / OCI 等，零隐式外联）。
+   - 精确按当前 `cpuset` / cgroup 限额统计真实物理与逻辑拓扑（如 `4 vCPU, 2P/4L` 或 Apple Silicon `8P+4E`），不把宿主机 96 核误报给 4 核容器。
+2. **CPU 算力与超售体检（`CPU` / `Contention`）**
+   - 给出单核、多核分数、多核扩展比（如 `2.85x`）、实际执行的指令集内核（`AVX2` / `NEON` / `SHA-NI` / `ARM-SHA2`）以及切片波动率（`±CV%`）。
+   - **三阶段 CPU PSI + `%Steal` + cgroup 限流 + 主频监控**：拆分空载、单核与满载三个窗口的 CPU PSI，精准区分“满载自致排队”与“真实宿主机邻居争抢”；`--full` 模式下通过 30s 持续窗口捕获 Burst 积分耗尽与降频衰减。
+3. **内存吞吐与缓存层次延迟（`Memory`）**
+   - 按探测到的真实 LLC（L3/L2）容量动态规划 `4 × LLC` 主存工作集，输出 `Read / Write / Copy` 带宽与阶梯指针追踪延迟（`L1 → L2 → L3 → DRAM`）。
+   - 在 Linux 上自动探测 `MADV_HUGEPAGE` 与实际 PMD 大页映射，防止 4KB 页表抖动误杀 KVM 虚拟机内存评分；若受可用内存限制打不穿缓存，会诚实标记 `Cache coverage unverified` 而非给虚高分。
+4. **磁盘真实响应与防作弊直写（`Disk`）**
+   - 使用不可压缩 ChaCha8 数据流绕过透明压缩与缓存作弊，优先走 `fio` → 内置 Linux `io_uring` → 多线程 `O_DIRECT` 自动降级。
+   - **延迟与吞吐彻底解耦**：单独运行 `4 KiB QD1 / QD4` 随机读写测真实存储响应（仅以此触发尾延迟告警），同时测 `4K / 64K / 512K / 1M` 各档 IOPS 与顺序/随机带宽；正式测试前先做 500ms 预探测，遇到慢盘或低空间自动缩容，杜绝卡死。
+5. **双栈零腐烂网络测速（`Network`，仅 `--net` / `--full` 启用）**
+   - 离线也可采集本地 TCP 拥塞算法（`bbr` / `cubic`）、qdisc、MTU 与双栈路由。
+   - 内置纯 Rust HTTP(S)/TCP 测速引擎，**系统无需另装 `iperf3`**（本机装有 `iperf3` 时自动启用双向重传统计）；支持 `--net-manifest <本地JSON或HTTPS>` 外挂节点清单，单节点超时秒级熔断；若公网节点全挂会诚实标为 `UNVERIFIED`，绝不给用户机器打冤枉 `F` 分。
+6. **综合评级与落地建议（`VERDICT`）**
+   - 给出 `CPU / MEM / DISK / NET` 四维等级（`S+ Apex`、`S Flagship`、`A High-End`、`B Upper Mid-Range`、`C Mid-Range`、`D Entry-Level`、`F Constrained`）及健康态（`PASS` / `WATCH` / `WARN` / `SKIP`）。
+   - 只要检测到活跃超售争抢、高测量方差或存储严重尾延迟，立即动态降级并给出明确的生产部署建议。
+
+---
+
+## 安装方式
+
+### 1. 一键安装至 `/usr/local/bin/yabs-ng`
+
+`run.sh` 严格兼容 POSIX `sh`（支持 Alpine BusyBox `ash` 与 Debian `dash`），自动校验 `SHA256SUMS` 并清理临时文件：
+
+```bash
+curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- --install
+```
+
+如需在无网环境运行已下载的二进制：
+
+```bash
+sh run.sh --offline-bin /path/to/yabs-ng --sha256 <DIGEST> --quick
+# 省略 --sha256 时自动校验同目录下 SHA256SUMS 中对应条目
+```
+
+### 2. 发行版原生包安装（以 `v0.8.2` 为例）
+
+前往 [GitHub Releases](https://github.com/Helloyryr/yabs-ng/releases/latest) 获取对应架构（`amd64` / `arm64` / `riscv64`）的安装包：
 
 ```bash
 # Ubuntu 22.04–26.04 / Debian 11–13
-curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.7.3/yabs-ng_0.7.3_amd64.deb
-sudo dpkg -i yabs-ng_0.7.3_amd64.deb
-yabs-ng run --net
+curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng_0.8.2_amd64.deb](https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng_0.8.2_amd64.deb)
+sudo dpkg -i yabs-ng_0.8.2_amd64.deb
 
-# Rocky Linux 8/9/10 (RHEL 系)
-curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.7.3/yabs-ng-0.7.3-1.x86_64.rpm
-sudo rpm -ivh --nosignature yabs-ng-0.7.3-1.x86_64.rpm
-yabs-ng run --net
+# Rocky / Alma / RHEL 8–10 / CentOS Stream / Fedora / openSUSE / Oracle / Amazon Linux
+curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng-0.8.2-1.x86_64.rpm](https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng-0.8.2-1.x86_64.rpm)
+sudo rpm -ivh --nosignature yabs-ng-0.8.2-1.x86_64.rpm
 
 # Alpine Linux (musl / BusyBox)
-curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.7.3/yabs-ng_0.7.3_x86_64.apk
-sudo apk add --allow-untrusted ./yabs-ng_0.7.3_x86_64.apk
+curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng_0.8.2_x86_64.apk](https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng_0.8.2_x86_64.apk)
+sudo apk add --allow-untrusted ./yabs-ng_0.8.2_x86_64.apk
 
 # Arch Linux
-curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.7.3/yabs-ng-0.7.3-1-x86_64.pkg.tar.zst
-sudo pacman -U --noconfirm ./yabs-ng-0.7.3-1-x86_64.pkg.tar.zst
+curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng-0.8.2-1-x86_64.pkg.tar.zst](https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng-0.8.2-1-x86_64.pkg.tar.zst)
+sudo pacman -U --noconfirm ./yabs-ng-0.8.2-1-x86_64.pkg.tar.zst
 ```
 
-或使用引导脚本直接安装二进制至 `/usr/local/bin/yabs-ng`：
+### 3. macOS 本地构建与运行（支持 Apple Silicon）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --install
+cargo run --release -p yabs-cli -- inspect-env
+cargo run --release -p yabs-cli -- run --quick              # Simple 视图（含 CPU / 统一内存 / 磁盘）
+cargo run --release -p yabs-cli -- run --audit --skip-disk  # Audit 视图（跳过磁盘）
 ```
+
+Apple Silicon 会自动识别 P/E 核拓扑（如 `8P+4E`）、启用 ARM 硬件 `NEON` / `SHA2`，并通过 Mach 空闲页 + 非活跃页与 `sysctl` 缓存拓扑准确测量统一内存带宽；Linux 专属探针（cgroup/PSI/steal/THP）均诚实标注为平台不支持。
 
 ---
 
-## 与原版 YABS 的能力对比
+## 进阶用法：`diff` 横向选型与回归门禁
 
-| 维度 | 经典 YABS | `yabs-ng` |
-| :--- | :--- | :--- |
-| **实现形态** | Bash 脚本 + 外部依赖 | 单静态 Rust `musl` 二进制（`1.4–1.8 MB`，提供 `.deb`/`.rpm`） |
-| **CPU 与超售审计** | Geekbench 单次短跑 | 内置确定性压测 / 可选官方 Geekbench 6/7 + 全程 4Hz 隔离遥测（`%Steal` / PSI / cgroup / 降频 / Burst 衰减） |
-| **内存与缓存层次** | 无 | 内置 Seq Read/Write/Copy 带宽 + L1/L2/L3/DRAM 延迟 |
-| **磁盘防作弊与引擎** | `fio`（遇缺或受限即跳过） | ChaCha8 不可压缩直写 + P50/P99 尾延迟 + PSI I/O；`fio` → 原生 `io_uring` (QD=64) → 多线程 `O_DIRECT` 自动降级 |
-| **网络测速与熔断** | `iperf3` 顺序跑（死节点易卡顿） | 并发 800ms 双栈健康探针 + 区域 Failover + 双向重传统计与拥塞告警 |
-| **隐私与文件清理** | 默认上传 Geekbench，可能留临时文件 | 默认零上传、默认脱敏、默认 `--quick` 零落盘；支持自包含离线 HTML/SVG 与 JSON `diff` 回归门禁 |
-| **加固环境兼容** | `/tmp noexec` 易失败 | 自动探测可执行目录绕过 `noexec`/SELinux；兼容 `cgroup v1/v2` 与无 `tar` 最小化镜像 |
-
----
-
-## 常用命令与退出码
+任何一次运行只要加上 `--json-out report.json` 即可保存完整测量信封，之后用 `yabs-ng diff` 做统计级对比（自动依据双方 `CV%` 计算合成噪声带，噪声范围内的微弱抖动标记为 `~ noise` 而非误报涨跌；跨不兼容算法版本自动标为 `INCOMPARABLE`）：
 
 ```bash
-yabs-ng run [OPTIONS]                 # 执行基准测试（--quick / --full / --net / --gb 6 / --html / --json-out）
-yabs-ng run --offline --isolate       # 尝试给遥测线程保留独立 CPU
-yabs-ng run --audit --ascii --md-out report.md
-yabs-ng run --full --simple           # 完整测量与导出，终端显示简版
-yabs-ng inspect-env [--probe-secs 5]  # 输出硬件 ABI、cgroup v1/v2 配额与隔离策略 JSON
-yabs-ng diff base.json target.json
-yabs-ng diff base.json target.json --mode regression --fail-on-regression 10 --json
+# 1. 横向对比两台不同商家的 VPS（默认 --mode compare）
+yabs-ng diff provider-a.json provider-b.json
+
+# 2. 导出 Markdown 对比表（可直接贴博客 / GitHub Issue）
+yabs-ng diff provider-a.json provider-b.json --markdown
+
+# 3. 同一台机器升内核/迁移后做自动化回归门禁（显著退化 >= 10% 返回退出码 2）
+yabs-ng diff before.json after.json --mode regression --fail-on-regression 10 --json
+
+# 4. 仅采集硬件 ABI、虚拟化、cgroup 与网络栈 JSON（不压测）
+yabs-ng inspect-env [--probe-secs 5]
+
+# 5. 校验文件哈希或清单签名
 yabs-ng verify --file <path> --sha256 <hex>
 ```
+
+### 自动化退出码约定
 
 | 退出码 | 含义 |
 | :---: | :--- |
 | `0` | 执行成功，未触发任何门禁失败 |
-| `1` | 参数、文件或解析错误，或 `diff --fail-on-drift` 命中 BREAKING 环境差异 |
-| `2` | `run --fail-on-downgrade` 触发稳定性降级，或 `diff --fail-on-regression PCT` 发现超过噪声带且达到阈值的退化 |
+| `1` | 参数、文件或解析错误，或 `diff --fail-on-drift` 命中 `BREAKING` 环境差异 |
+| `2` | `run --fail-on-downgrade` 触发稳定性降级，或 `diff --fail-on-regression PCT` 命中超过噪声带的显著退化 |
 | `4` | 供应链校验失败（SHA256 / Ed25519 不匹配，产物已自动销毁）或触发隐私硬门禁 |
-
-默认在 7 个及以下可用逻辑 CPU 上共享测量资源，在 8 个及以上尝试隔离。已知 SMT 拓扑时，隔离模式也会从负载掩码中移除采样 CPU 的同核线程。CPU 和内存共用负载线程计划。对于严格离线运行，`--offline` 会拒绝 `--net`、`--fetch-tools`、`--upload` 和 `--gb`。
-
-横向选型用默认的 `diff --mode compare`。同机回归用 `--mode regression`，可附加 `--fail-on-regression PCT` 作为自动化门禁。输出支持 `--markdown`、`--json` 和适合窄屏的 `--ascii`。
-
-离线执行已有二进制可用 `sh run.sh --offline-bin /path/to/yabs-ng --sha256 DIGEST --quick`。省略 `--sha256` 时校验同目录下 `SHA256SUMS` 中与文件名匹配的条目。
-
-## 终端视图与报告
-
-默认快速体检使用 Simple 视图。`--audit` 可以为同一测量配置显示详细报告，`--full` 默认采用 Audit 视图。`--full --simple` 适合只在终端看摘要，同时保存完整报告。使用 `--ascii` 可获得纯 ASCII 终端文本，使用 `--md-out report.md` 可指定 Markdown 路径，使用 `--no-md` 可关闭完整模式的自动 Markdown 导出。
-
-### macOS 本地运行
-
-`cargo run --release -p yabs-cli -- inspect-env` 可查看 Darwin CPU 拓扑、内存、存储与虚拟化基础信息。`cargo run --release -p yabs-cli -- run --offline --skip-disk` 可运行离线 CPU 和内存测试。Apple Silicon 会记录实际执行的 NEON 内核。macOS 的内存预算基于 Mach 空闲页和非活跃页，Linux 专有遥测会标明不可采集。
-
-## 测量结果与 JSON 格式
-
-- `P95 floor` 是吞吐样本的 P05。它与 P50 的差距描述短时掉速。持续衰减比较长窗口前段均值和稳态均值，至少需要 18 个吞吐样本。短窗口仍可显示 P50，至少 8 个有效样本才报告 P05。
-- 磁盘健康只使用独立的 4 KiB 低队列深度探针。每个探针至少采到 100 次 I/O 才报告 P99。任一探针的 P99 超过 5 ms 会提示关注，超过 20 ms 会触发降级。吞吐表中的 P50/P99 用于描述对应负载。
-- 内存延迟的主存目标为 `max(64 MiB, 4 × LLC)`。已知可用内存时，两组带宽缓冲与各个独立延迟工作集均受 25% 预算约束，预算上限为 2 GiB。可用内存未知时采用 16 MiB 的保守预算。未确认越过相关 LLC 时，报告仍保留实测读数并说明评分资格。Audit 报告分别显示 `MADV_HUGEPAGE` 的结果和采样前后的 PMD THP 字节数。虚拟机里的延迟参与内存评分需要两次观测均确认完整覆盖。
-- 带宽评分按每组共享同一 LLC 的线程核算工作集。绑定成功后，每组的单个数组合计须达到对应 LLC 的两倍。线程未绑定且可能跨 LLC 时，按任一线程可能独占一个 LLC 的情况核算。
-- 虚拟化数据来自本地内核和硬件接口。气球驱动、KSM 扫描状态、当前气球页和 KSM 共享页分别报告。cgroup 节流周期比例使用当前 cgroup 的累计计数。
-- [ReportV1 契约与兼容规则](schema/README.md) 定义了版本、单位、缺测语义和旧报告读取规则。当前输出为 Schema `1.4.0`，套件修订号为 `7`。
 
 ---
 
-## 发布验证（Sigstore Cosign）
+## 与经典 YABS 的对比
 
-当前开发版本为 `0.8.2-dev`。`0.8.x` 是多环境实测校准期，报告 Schema 处于候选稳定阶段。报告格式与测量套件分别记录版本。
+| 维度 | 经典 YABS | `yabs-ng` |
+| :--- | :--- | :--- |
+| **形态与依赖** | Bash 脚本 + 外部工具 | 单静态 Rust `musl` 二进制（零运行时依赖，提供 `.deb`/`.rpm`/`.apk`/`.pkg.tar.zst`） |
+| **CPU 与超售审计** | Geekbench 单次短跑 | 确定性多切片基准 / 可选 Geekbench 6/7 + 4Hz 遥测（`%Steal`、三阶段 PSI、cgroup、降频、`±CV%`） |
+| **内存与缓存** | 无 | `4 × LLC` 动态工作集带宽 + `L1/L2/L3/DRAM` 指针追踪延迟 + Linux THP 大页实测 |
+| **磁盘防作弊与保护** | 强依赖 `fio`（老盘易耗时过久） | ChaCha8 不可压缩直写 + `4K QD1/QD4` 独立尾延迟 + `fio` → `io_uring` → `O_DIRECT` 自动降级与慢盘自适应缩容 |
+| **网络测速与寿命** | 依赖 `iperf3` 固定公共节点 | 内置零依赖 HTTP(S)/TCP 引擎 + 可选 `iperf3` + `--net-manifest` 外挂清单 + 超时熔断 |
+| **隐私与文件清理** | 默认上传 Geekbench，易留残留 | 默认离线、默认脱敏、默认 `--quick` 零落盘；支持离线 HTML/SVG 与 `diff` 统计回归门禁 |
+| **受限环境兼容** | `/tmp noexec` 或低配容器易失败 | 自动避让 `noexec`/SELinux；全兼容 `cgroup v1/v2`、1C/256M 受限容器与 19+ 发行版 |
+
+---
+
+## 安全校验、计量口径与架构
+
+### 发布产物校验（Sigstore Cosign）
+
+当前发布版本为 `v0.8.2`（`0.8.x` 为多环境真实世界实测校准期，当前报告格式为 Schema `1.4.0`、测量套件修订号 `Suite revision 9`）。
 
 ```bash
 cosign verify-blob \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity-regexp "^https://github.com/Helloyryr/yabs-ng/.github/workflows/release.yml@" \
-  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --certificate-identity-regexp "^[https://github.com/Helloyryr/yabs-ng/.github/workflows/release.yml](https://github.com/Helloyryr/yabs-ng/.github/workflows/release.yml)@" \
+  --certificate-oidc-issuer "[https://token.actions.githubusercontent.com](https://token.actions.githubusercontent.com)" \
   SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
----
+<details>
+<summary>展开查看：核心计量口径与受限环境保护细则</summary>
 
-## 受限环境与网络端点
+- **隔离与并发**：可用逻辑 CPU `<= 7` 时默认共享轻量采样，保留全部算力；`>= 8` 或显式传入 `--isolate` 时为遥测线程隔离独立核心（已知 SMT 时同步避开同核兄弟线程）。CPU 与内存复用同一负载线程计划。
+- **CPU 波动与持续性**：以 250ms 切片记录单/多核中位数、CV 与 IQR；`P95 floor` 为吞吐样本的 P05（至少 8 片起报），长窗口衰减需至少 18 个样本。全核满载时结合 `Idle PSI` / `SC PSI` / `%Steal` / 吞吐稳定性交叉判定，避免将健康的自致队列饱和误判为邻居超售。
+- **内存预算与大页**：主存延迟目标 `max(64 MiB, 4 × LLC)`，所有 `>= 2 MiB` 探测点按 2 MiB 对齐以匹配 PMD 大页；带宽与延迟缓冲严格受限于可用内存的 `25%`（上限 `2 GiB`），有效可用内存低于 `128 MiB` 时自动跳过带宽测试防 OOM。
+- **磁盘响应与自适应**：磁盘健康仅由独立的 `4 KiB QD1 / QD4` 随机读写 P99（每项 `>= 100` 次 I/O）判定（`> 5 ms` 关注，`> 20 ms` 降级）；大块高队列仅评估吞吐。正式压测前执行 500ms 预探测并按盘速与可用空间自动缩放测试文件，空间不足 `96 MiB` 时优雅跳过。
+- **硬时间预算与目录探测**：`--quick` / `--audit` 总预算上限分别为 `60s` / `240s`（`--max-duration` 可覆盖），磁盘阶段上限 `25s`，网络阶段上限 `60s`。工作目录按 `--work-dir` → `TMPDIR` → `/tmp` → `/var/tmp` → 当前目录依次探测。
+- **严格离线与隐私**：默认离线运行；传入 `--offline` 时硬拒绝 `--net`、`--fetch-tools`、`--upload` 与 `--gb`。默认自动脱敏主机名、IP（保留网段前缀）、UUID、序列号与容器 ID。
 
-- `run` 默认离线。`--audit` 也可离线采集本地 TCP 栈和路由信息。只有 `--net` 或 `--full` 开启外联，`--full --offline` 可保留完整本地报告。
-- Quick 与 Audit 的总预算分别为 60 秒和 240 秒，`--max-duration` 可覆盖。磁盘阶段最多 25 秒，网络阶段最多 60 秒，均受总预算约束。磁盘预探测决定工作集大小，`--disk-size` 与 `--disk-mb` 是等效的显式 MiB 覆盖，仍受空间安全余量约束。
-- `--work-dir` 与 `--disk-dir` 等效。写入受限时按 `TMPDIR`、`/tmp`、`/var/tmp`、当前目录选择本地工作目录。有效可用内存低于 128 MiB 时跳过内存工作集。
-- `--net-manifest` 接受本地 JSON 或 HTTPS URL。 [节点清单 Schema](schema/net-manifest-v1.schema.json) 定义了下载 URL、可选上传 URL 和 TCP/iperf3 节点。公网端点全部不可用时标记 `UNVERIFIED`。HTTP(S) 传输由内置客户端完成，系统无需另装 iperf3。
+</details>
 
-## Workspace 架构
+<details>
+<summary>展开查看：9-Crate Workspace 模块化架构与规范文档</summary>
 
-- `yabs-core`：序列化契约 `ReportV1`，包含测量信封、三态观测和评分数据结构。
-- `yabs-pal`：Linux 与 macOS 平台接口，负责系统探测、CPU 亲和性与隔离、内存页、遥测计数器、资源预检和测量信封。
-- `yabs-scoring`：纯函数 `evaluate(&ReportV1)`，供实时运行和保存的报告共用。
-- `yabs-telemetry`：使用平台计数器完成 4Hz 采样与稳态统计。
-- `yabs-bench`：确定性 CPU、内存带宽/延迟、`io_uring`/多线程/`fio` 磁盘、双栈熔断网络（含独立镜像表 `net_mirrors`）与 Geekbench 调度
-- `yabs-privacy`：主机名、IP 前缀保留、UUID/序列号与容器 ID 脱敏
-- `yabs-supplychain`：SHA256 校验即销毁与 Ed25519 清单验签
-- `yabs-report`：模块化自适应终端渲染（`terminal/`，配 50/88 列 Golden Snapshot）与离线自包含 HTML/SVG 报告
-- `yabs-cli`：模块化双模式 CLI 入口（`cli` / `runner` / `output` / `commands`）与 CI 回归门禁
+- `yabs-core`：版本化数据契约 `ReportV1`、三态观测 `Metric<T>`、评级枚举与统计级 `diff` 引擎。
+- `yabs-pal`：Linux / macOS 跨平台抽象层（硬件与三层虚拟化探测、cpuset 拓扑、cgroup v1/v2、内存页、本地网络栈、资源预检与测量信封）。
+- `yabs-scoring`：零系统依赖纯函数评分引擎 `evaluate(&ReportV1)`（拆分 `cpu/mem/disk/net/verdict` 规则与真实硬件锚点库）。
+- `yabs-telemetry`：4Hz 低开销后台遥测与稳态/分位数统计。
+- `yabs-bench`：确定性 CPU（跨架构 SIMD/SHA 分发）、内存带宽/延迟、`io_uring`/多线程/`fio` 自适应磁盘、内置 HTTP(S)/`iperf3` 网络引擎与 Geekbench 调度。
+- `yabs-privacy`：默认隐私脱敏与安全边界保护。
+- `yabs-supplychain`：SHA256 校验即销毁与 Ed25519 清单验签。
+- `yabs-report`：Simple / Audit 双视图自适应终端渲染（50/88 列快照锁死）、`diff` 表格、Markdown 与自包含离线 HTML/SVG。
+- `yabs-cli`：双模式 CLI 编排、分阶段墙钟预算守卫（`stage`）与回归门禁。
 
-参见 [计量规范](docs/SPEC-METROLOGY.md)、[Schema 兼容规则](docs/SCHEMA-COMPATIBILITY.md)、[依赖架构](docs/ARCHITECTURE.md) 和 [贡献指南](CONTRIBUTING.md)。
+详细规范见：[计量规范](docs/SPEC-METROLOGY.md) · [Schema 兼容规则](docs/SCHEMA-COMPATIBILITY.md) · [ReportV1 契约](schema/README.md) · [节点清单 Schema](schema/net-manifest-v1.schema.json) · [依赖架构](docs/ARCHITECTURE.md) · [贡献指南](CONTRIBUTING.md)
+
+</details>
