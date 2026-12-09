@@ -1,5 +1,15 @@
 [
   {
+    "run_slug": "v0.8.2",
+    "version": "0.8.2",
+    "ref_name": "v0.8.2",
+    "sha": "1f6ba25",
+    "timestamp_utc": "2026-12-09 16:59 UTC",
+    "passed": 19,
+    "total": 19,
+    "run_url": "https://github.com/Helloyryr/yabs-ng/actions/runs/48353627769"
+  },
+  {
     "run_slug": "v0.7.3",
     "version": "0.7.3",
     "ref_name": "v0.7.3",
