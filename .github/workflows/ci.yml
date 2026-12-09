@@ -438,7 +438,8 @@ jobs:
       - name: Run Quick and Audit under 1 CPU, 256 MiB and default seccomp
         shell: bash
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          trap 'echo "::error::hostile-constraints ${mode:-setup} failed at line ${LINENO}: ${BASH_COMMAND}"' ERR
           sudo apt-get update
           sudo apt-get install -y python3-jsonschema
           chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
@@ -455,18 +456,31 @@ jobs:
               -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
               -v "$base/restricted:/restricted:ro" -v "$base/work:/work" -v "$base/results:/results" \
               ubuntu:24.04 sh -eu -c 'grep -Eq "^Seccomp:[[:space:]]+2$" /proc/self/status
-                exec yabs-ng run "--$1" --work-dir /restricted --color never --json-out "/results/$1.json"' yabs "$mode" > "$base/results/$mode.txt"
-            test "$((SECONDS - started))" -lt 45
-            test "$(docker inspect --format '{{.State.OOMKilled}}' "$name")" = false
+                status=0
+                yabs-ng run "--$1" --work-dir /restricted --color never --json-out "/results/$1.json" || status=$?
+                cat /sys/fs/cgroup/memory.events > "/results/$1.memory-events"
+                exit "$status"' yabs "$mode" > "$base/results/$mode.txt"
+            elapsed=$((SECONDS - started))
+            oom_killed=$(docker inspect --format '{{.State.OOMKilled}}' "$name")
+            printf '%s: %s s, Docker OOMKilled=%s\n' "$mode" "$elapsed" "$oom_killed"
+            cat "$base/results/$mode.memory-events"
+            test "$elapsed" -lt 45
+            test "$oom_killed" = false
             /usr/bin/python3 ops/verify_report_contract.py "$base/results/$mode.json" \
               --terminal "$base/results/$mode.txt" --width 88 --disk-dir "$base/work" --platform linux
-            python3 - "$base/results/$mode.json" <<'PY'
+            python3 - "$base/results/$mode.json" "$base/results/$mode.memory-events" <<'PY'
           import json, sys
-          report = json.load(open(sys.argv[1]))
-          assert report["network"]["offline_skipped"]
-          assert report["timings"]["total_ms"] < 45000
-          assert report["system"]["memory"]["cgroup_limit_bytes"] == 256 * 1024 * 1024
-          assert any(note.startswith("/restricted unavailable") for note in report["preflight"]["notes"])
+          from pathlib import Path
+
+          report = json.loads(Path(sys.argv[1]).read_text())
+          events = dict(line.split() for line in Path(sys.argv[2]).read_text().splitlines())
+          assert events["oom"] == events["oom_kill"] == "0", events
+          assert report["network"]["offline_skipped"], "unexpected network probe"
+          assert report["timings"]["total_ms"] < 45000, report["timings"]
+          memory = report["system"]["memory"]
+          assert memory["cgroup_limit_bytes"] == 256 * 1024 * 1024, memory
+          notes = report["preflight"]["notes"]
+          assert any(note.startswith("/restricted unavailable") for note in notes), notes
           PY
           done
       - uses: actions/upload-artifact@v4

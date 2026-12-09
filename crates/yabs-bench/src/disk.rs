@@ -23,7 +23,7 @@ use crate::cmd::{command_exists, run_with_timeout};
 use crate::uring;
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::OpenOptionsExt;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::unix::io::AsRawFd;
 
 const ALIGNMENT: usize = 4096;
@@ -435,18 +435,12 @@ fn run_native_disk_benchmark(
     let mut rng = ChaCha8Rng::new(cfg.seed, 0xD15C_0001);
     rng.fill_bytes(&mut pool);
 
-    if let Err(err) = create_incompressible_file(test_path, file_bytes, &pool) {
-        return disk_unavailable(
-            file_size_mb,
-            format!("failed to create disk test file: {err}"),
-        );
-    }
-    let (file, direct_effective) = match open_direct_rw(test_path) {
+    let (file, direct_effective) = match create_incompressible_file(test_path, file_bytes, &pool) {
         Ok(pair) => pair,
         Err(err) => {
             return disk_unavailable(
                 file_size_mb,
-                format!("failed to open disk test file: {err}"),
+                format!("failed to prepare disk test file: {err}"),
             )
         }
     };
@@ -556,6 +550,8 @@ fn native_report(file_size_mb: u64, direct_effective: bool, blocks: Vec<DiskBloc
         "native mixed engines (see per-block results)"
     } else if engine_tier == DiskEngineTier::NativeUring {
         "native-io_uring (incompressible-chacha8)"
+    } else if !direct_effective {
+        "native-buffered-mt (incompressible-chacha8)"
     } else {
         "native-direct-mt (incompressible-chacha8)"
     };
@@ -619,26 +615,76 @@ fn measure_low_queue_latency(file: &File, bytes: u64, seed: u64) -> Vec<DiskLate
         .collect()
 }
 
-fn create_incompressible_file(path: &Path, total_bytes: u64, pool: &[u8]) -> std::io::Result<()> {
-    let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
+fn create_incompressible_file(
+    path: &Path,
+    total_bytes: u64,
+    pool: &AlignedBuf,
+) -> std::io::Result<(File, bool)> {
+    let buffered = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    // A benchmark file can exceed the container's entire memory limit.
+    let (mut file, direct) = open_direct_rw(path)?;
+    match fill_disk_file(&mut file, total_bytes, pool, direct) {
+        // Some filesystems accept O_DIRECT during open but reject it during I/O.
+        #[cfg(target_os = "linux")]
+        Err(err)
+            if direct && matches!(err.raw_os_error(), Some(libc::EINVAL | libc::EOPNOTSUPP)) =>
+        {
+            drop(file);
+            let mut buffered = buffered;
+            fill_disk_file(&mut buffered, total_bytes, pool, false)?;
+            Ok((buffered, false))
+        }
+        result => {
+            drop(buffered);
+            result.map(|()| (file, direct))
+        }
+    }
+}
+
+fn fill_disk_file(
+    file: &mut File,
+    total_bytes: u64,
+    pool: &AlignedBuf,
+    direct: bool,
+) -> std::io::Result<()> {
     let mut written = 0u64;
-    let mut chunk_idx = 0usize;
+    let mut shift = 0;
     while written < total_bytes {
         if crate::cmd::is_aborted() {
             return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
         }
-        let remaining = (total_bytes - written) as usize;
-        let to_write = remaining.min(pool.len());
-        let shift = (chunk_idx * 4096) % pool.len();
+        let to_write = (total_bytes - written).min(pool.len() as u64) as usize;
         let first = (pool.len() - shift).min(to_write);
-        f.write_all(&pool[shift..shift + first])?;
+        file.write_all(&pool[shift..shift + first])?;
         if first < to_write {
-            f.write_all(&pool[..to_write - first])?;
+            file.write_all(&pool[..to_write - first])?;
+        }
+        if !direct {
+            // Keep dirty page-cache growth bounded on filesystems without direct I/O.
+            file.sync_data()?;
+            #[cfg(target_os = "linux")]
+            if let Ok(offset) = libc::off_t::try_from(written) {
+                // SAFETY: live descriptor and the range just flushed by this process.
+                unsafe {
+                    libc::posix_fadvise(
+                        file.as_raw_fd(),
+                        offset,
+                        to_write as libc::off_t,
+                        libc::POSIX_FADV_DONTNEED,
+                    );
+                }
+            }
         }
         written += to_write as u64;
-        chunk_idx += 1;
+        shift = (shift + ALIGNMENT) % pool.len();
     }
-    f.sync_data()?;
+    if direct {
+        file.sync_data()?;
+    }
     Ok(())
 }
 
@@ -867,6 +913,35 @@ mod tests {
         assert!(res.skipped_reason.is_none());
         assert_eq!(res.blocks.len(), 4);
         assert!(res.blocks[0].read_iops + res.blocks[0].write_iops > 0.0);
+    }
+
+    #[test]
+    fn disk_prefill_writes_shifted_aligned_chunks() {
+        let workdir = DiskWorkdir::new(&std::env::temp_dir()).unwrap();
+        let mut pool = AlignedBuf::new(2 * ALIGNMENT);
+        pool[..ALIGNMENT].fill(0x18);
+        pool[ALIGNMENT..].fill(0xa3);
+        let size = (2 * pool.len() + ALIGNMENT) as u64;
+
+        let path = workdir.path().join("direct.bin");
+        let (direct, _) = create_incompressible_file(&path, size, &pool).unwrap();
+        let buffered_path = workdir.path().join("buffered.bin");
+        let mut buffered = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(buffered_path)
+            .unwrap();
+        fill_disk_file(&mut buffered, size, &pool, false).unwrap();
+
+        let mut chunk = AlignedBuf::new(ALIGNMENT);
+        for file in [direct, buffered] {
+            assert_eq!(file.metadata().unwrap().len(), size);
+            for (block, value) in [0x18, 0xa3, 0xa3, 0x18, 0x18].into_iter().enumerate() {
+                read_exact_at(&file, &mut chunk, (block * ALIGNMENT) as u64).unwrap();
+                assert!(chunk.iter().all(|byte| *byte == value));
+            }
+        }
     }
 
     #[test]
