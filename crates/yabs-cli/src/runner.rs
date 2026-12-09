@@ -326,6 +326,10 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
             reason: "CPU affinity could not be verified for every benchmark thread".into(),
         };
     }
+    if fp.virt.cpu_quota_unlimited() {
+        // A capped run may have reached preflight but never started the sampler.
+        tel_report.summary.cgroup_throttled_pct = Metric::Unavailable(UnavailReason::NoCpuQuota);
+    }
     if !cfg!(target_os = "linux") {
         let unsupported = Metric::Unavailable(UnavailReason::UnsupportedPlatform);
         let stability = &mut tel_report.summary;

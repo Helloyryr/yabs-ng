@@ -115,7 +115,7 @@ fn mid_range_c_grade_is_balanced_never_entry_budget() {
 
     ctx.single_score = 5200.0;
     let v_sp = evaluate_context(&ctx);
-    assert_eq!(v_sp.tier, Tier::Flagship);
+    assert_eq!(v_sp.tier, Tier::Apex);
     assert_eq!(v_sp.scorecard.cpu.grade, Grade::SPlus);
 }
 

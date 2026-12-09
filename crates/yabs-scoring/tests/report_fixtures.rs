@@ -156,7 +156,10 @@ fn apex_and_flagship_profiles_do_not_share_a_name() {
     report.cpu.single_core_score = 3500.0;
     assert_eq!(evaluate(&report).short_label, "Flagship");
     report.cpu.single_core_score = 4800.0;
-    assert_eq!(evaluate(&report).short_label, "Apex");
+    let verdict = serde_json::to_value(evaluate(&report)).unwrap();
+    for field in ["tier", "tier_name", "short_label"] {
+        assert_eq!(verdict[field], "Apex", "{field}");
+    }
 }
 
 #[test]

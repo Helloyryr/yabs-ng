@@ -351,7 +351,7 @@
       "type": "object",
       "required": ["downgraded", "final_title", "scorecard"],
       "properties": {
-        "tier": { "enum": ["LowEnd", "MidRange", "HighEnd", "Flagship"] },
+        "tier": { "enum": ["LowEnd", "MidRange", "HighEnd", "Flagship", "Apex"] },
         "tier_name": { "type": "string" },
         "short_label": { "type": "string" },
         "archetype": { "type": "string" },
@@ -536,7 +536,7 @@
     "unavailability": {
       "enum": [
         "kernel_unexposed", "unsupported_platform", "read_failed", "invalid_data",
-        "counter_reset", "insufficient_samples", "not_applicable", "insufficient_memory",
+        "counter_reset", "insufficient_samples", "no_cpu_quota", "not_applicable", "insufficient_memory",
         "insufficient_disk_space", "budget_exceeded"
       ]
     },

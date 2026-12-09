@@ -390,3 +390,23 @@ fn azure_chassis_tag_distinguishes_cloud_from_local_hyperv() {
     let azure = collect_virt_info_from_root(root.path()).layers.unwrap();
     assert_eq!(azure.cloud, Some(CloudProvider::Azure));
 }
+
+#[test]
+fn known_unlimited_cpu_quota_supersedes_throttled_period_counters() {
+    let root = TempRoot::new("unlimited-cpu");
+    root.write("proc/self/cgroup", "0::/test\n");
+    root.write("sys/fs/cgroup/cgroup.controllers", "cpu\n");
+    root.write("sys/fs/cgroup/test/cpu.max", "max 100000\n");
+    root.write("sys/fs/cgroup/test/cpu.stat", "nr_periods 20\nnr_throttled 3\n");
+    let controls = collect_virt_info_from_root(root.path()).layers.unwrap().resource_controls;
+    assert_eq!(controls.cgroup_cpu_unlimited, Some(true));
+    assert_eq!(
+        format!("{:?}", controls.cgroup_throttled_period_pct),
+        "Unavailable(NoCpuQuota)"
+    );
+
+    root.write("sys/fs/cgroup/test/cpu.max", "100000 100000\n");
+    let controls = collect_virt_info_from_root(root.path()).layers.unwrap().resource_controls;
+    assert_eq!(controls.cgroup_cpu_unlimited, Some(false));
+    assert_eq!(controls.cgroup_throttled_period_pct, Metric::Measured(15.0));
+}

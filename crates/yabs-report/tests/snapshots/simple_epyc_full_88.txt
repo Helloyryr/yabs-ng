@@ -6,7 +6,7 @@
 ▸ PERFORMANCE SUMMARY
   System      : Ubuntu 24.04.5 LTS │ aarch64 │ Docker │ KVM
   CPU         : AMD EPYC 7763 64-Core Processor (4 vCPU)
-                Single 1850 (±8.2%) │ Multi 4921 (3T · 2.66x) [Native Index · AVX2]
+                Single 1850 (±8.2%) │ Multi 4921 (3T · 2.66x) [Native · AVX2]
   Contention  : Active — 18.4% CPU queue wait (PSI), 1.2% host steal
   Memory      : Copy 36.80 GB/s │ DRAM working set 142.50 ns
   Disk        : 1 MiB read 2.07 GB/s │ write 2.07 GB/s │ 4 KiB QD1 P99 0.71 ms

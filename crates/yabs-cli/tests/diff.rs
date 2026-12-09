@@ -272,3 +272,101 @@ fn network_regression_requires_comparable_targets_and_latency_direction() {
     assert_eq!(row(&diff, "network.rtt")["delta_pct"], 100.0);
     assert_eq!(row(&diff, "network.rtt")["status"], "regression");
 }
+
+#[test]
+fn native_cpu_scores_are_comparable_across_the_audited_suite_revisions() {
+    for (base_revision, target_revision) in [(7, 9), (8, 9), (9, 8)] {
+        let (mut base, mut target) = cpu_pair(3800.0, 3200.0, Some(0.5));
+        base["suite_revision"] = base_revision.into();
+        target["suite_revision"] = target_revision.into();
+        let output = Pair::new(&base, &target).run("88", &["--json", "--fail-on-drift"]);
+        assert_eq!(output.status.code(), Some(0));
+        let diff = json(&output);
+        assert!(row(&diff, "cpu.single_core")["delta_pct"].is_number());
+        assert!(diff["envelope_checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| { c["field"] == "suite_revision" && c["severity"] == "WARN" }));
+    }
+}
+
+#[test]
+fn diff_folds_only_metrics_that_are_unavailable_on_both_sides_in_human_views() {
+    let mut report: Value =
+        serde_json::from_str(include_str!("../../../schema/fixtures/macos-arm64.json")).unwrap();
+    report["memory"] = Value::Null;
+    report["stability"]["sustained_p95_floor_drop_pct"] =
+        serde_json::json!({"state": "measured", "value": 0.0});
+    let pair = Pair::new(&report, &report);
+    let diff = json(&pair.run("88", &["--json"]));
+    let rows = diff["metrics"].as_array().unwrap();
+    assert_eq!(rows.len(), 19);
+    assert_eq!(row(&diff, "memory.read")["status"], "unavailable");
+    assert_eq!(row(&diff, "stability.sustained_floor_drop")["base"], 0.0);
+
+    for (width, args) in [
+        ("88", &[][..]),
+        ("50", &["--ascii"][..]),
+        ("88", &["--markdown"][..]),
+    ] {
+        let output = pair.run(width, args);
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("Omitted (both N/A): 16 metrics"), "{text}");
+        assert!(text.contains("Sustained P95 Drop") && text.contains("0.00"));
+        for absent in ["Mem Read", "Disk 4K Read", "Net Median RTT", "CPU PSI"] {
+            assert!(!text.contains(absent), "{text}");
+        }
+    }
+
+    let measured: Value = serde_json::from_str(REPORT).unwrap();
+    let mut target = report.clone();
+    target["memory"] = measured["memory"].clone();
+    let pair = Pair::new(&report, &target);
+    for args in [&[][..], &["--markdown"][..]] {
+        let text = String::from_utf8(pair.run("88", args).stdout).unwrap();
+        assert!(text.contains("Mem Read") && text.contains("42.50"));
+    }
+}
+
+#[test]
+fn diff_compares_displayed_verdict_and_measurement_quality() {
+    let (mut base, mut target) = cpu_pair(4698.0, 4504.0, Some(8.4));
+    for report in [&mut base, &mut target] {
+        report["cpu"]["confidence"] = "Noisy".into();
+        report["verdict"]["scorecard"]["cpu"]["health"] = "Watch".into();
+    }
+    base["verdict"]["scorecard"]["cpu"]["detail"] = "SC 4698".into();
+    target["verdict"]["scorecard"]["cpu"]["detail"] = "SC 4504".into();
+    base["verdict"]["final_title"] = "Flagship · [WATCH] Usable with Caveats".into();
+    target["verdict"]["final_title"] = " Flagship ·\t[WATCH] Usable with  Caveats ".into();
+    let pair = Pair::new(&base, &target);
+    let diff = json(&pair.run("88", &["--json"]));
+    assert_eq!(diff["verdict"]["changed"], false);
+    assert_ne!(
+        diff["verdict"]["base"]["scorecard"],
+        diff["verdict"]["target"]["scorecard"]
+    );
+    assert!(!diff["envelope_checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["field"] == "measurement_quality"));
+    for args in [&[][..], &["--markdown"][..]] {
+        let text = String::from_utf8(pair.run("88", args).stdout).unwrap();
+        assert!(text.contains("Verdict · unchanged"), "{text}");
+    }
+
+    target["verdict"]["scorecard"]["cpu"]["health"] = "Warn".into();
+    let output = Pair::new(&base, &target).run("88", &["--json"]);
+    let diff = json(&output);
+    assert_eq!(diff["verdict"]["changed"], true);
+    let quality = diff["envelope_checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["field"] == "measurement_quality")
+        .unwrap();
+    assert_ne!(quality["base"], quality["target"]);
+}

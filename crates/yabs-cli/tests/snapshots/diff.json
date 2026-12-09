@@ -8,12 +8,6 @@
       "target": "different disk engine"
     },
     {
-      "field": "measurement_quality",
-      "severity": "WARN",
-      "base": "CPU WARN, NET WARN, 2 warnings, 1 watches",
-      "target": "CPU WARN, NET WARN, 2 warnings, 1 watches"
-    },
-    {
       "field": "cpu_model",
       "severity": "INFO",
       "base": "ARM Neoverse N2 (Hetzner CAX / Cobalt)",

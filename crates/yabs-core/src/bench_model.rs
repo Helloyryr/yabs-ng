@@ -5,6 +5,8 @@ use crate::rating::{ScoreScale, StabilityTelemetry, Verdict};
 use serde::{Deserialize, Serialize};
 
 pub const REPORT_SCHEMA_VERSION: &str = "1.4.0";
+// Revisions 8 and 9 changed memory, telemetry, disk and network methods.
+// The Native Index workload and scale remain compatible across revisions 7–9.
 pub const SUITE_REVISION: u32 = 9;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -13,6 +13,7 @@ pub const SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
 pub struct SamplerConfig {
     pub harness_cpu: Option<usize>,
     pub cgroup_v2_dir: Option<PathBuf>,
+    pub cpu_quota_unlimited: bool,
     pub monitor_cpus: Vec<usize>,
     pub expected_secs: usize,
     pub balloon_or_ksm_detected: bool,
@@ -59,7 +60,14 @@ pub fn start_isolated_sampler(
             let cpu_ns_start = yabs_pal::affinity::thread_cputime_ns();
 
             let mut prev_steal = readers.sample_steal_ticks();
-            let mut prev_thr = readers.sample_cgroup_throttled_us();
+            let sample_throttled = |readers: &mut HotReaders| {
+                if cfg.cpu_quota_unlimited {
+                    Metric::Unavailable(UnavailReason::NoCpuQuota)
+                } else {
+                    readers.sample_cgroup_throttled_us()
+                }
+            };
+            let mut prev_thr = sample_throttled(&mut readers);
             let first_psi_cpu = readers.sample_cpu_pressure();
             let psi_start = Instant::now();
             let mut prev_psi_cpu = first_psi_cpu;
@@ -86,7 +94,7 @@ pub fn start_isolated_sampler(
                 next_tick = (next_tick + cadence).max(now + cadence / 2);
 
                 let cur_steal = readers.sample_steal_ticks();
-                let cur_thr = readers.sample_cgroup_throttled_us();
+                let cur_thr = sample_throttled(&mut readers);
                 let cur_psi_cpu = readers.sample_cpu_pressure();
                 let cur_psi_mem = readers.sample_psi_mem_some_us();
                 let cur_psi_io = readers.sample_psi_io_some_us();
@@ -286,6 +294,7 @@ mod window_tests {
             SamplerConfig {
                 harness_cpu: None,
                 cgroup_v2_dir: None,
+                cpu_quota_unlimited: false,
                 monitor_cpus: vec![],
                 expected_secs: 4,
                 balloon_or_ksm_detected: false,

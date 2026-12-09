@@ -19,7 +19,7 @@ pub fn render_html(report: &ReportV1) -> String {
         Tier::LowEnd => "#22c55e",
         Tier::MidRange => "#3b82f6",
         Tier::HighEnd => "#a855f7",
-        Tier::Flagship => "#f97316",
+        Tier::Flagship | Tier::Apex => "#f97316",
     };
 
     let uploaded = cpu.engine.contains("--upload") || cpu.result_url.is_some();

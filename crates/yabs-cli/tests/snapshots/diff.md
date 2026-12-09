@@ -5,7 +5,6 @@
 | Level | Field | Base | Target |
 | --- | --- | --- | --- |
 | WARN | disk\_engine | fio (YABS-compat, incompressible) | different disk engine |
-| WARN | measurement\_quality | CPU WARN, NET WARN, 2 warnings, 1 watches | CPU WARN, NET WARN, 2 warnings, 1 watches |
 | INFO | cpu\_model | ARM Neoverse N2 (Hetzner CAX / Cobalt) | Other processor \| sample |
 
 ## Metrics

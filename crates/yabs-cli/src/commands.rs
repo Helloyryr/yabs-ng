@@ -54,6 +54,7 @@ pub fn run_inspect_env(seed: u64, probe_secs: u64, no_redact: bool) -> ExitCode 
             SamplerConfig {
                 harness_cpu,
                 cgroup_v2_dir: fp.cgroup_v2_path.as_ref().map(PathBuf::from),
+                cpu_quota_unlimited: fp.virt.cpu_quota_unlimited(),
                 monitor_cpus: fp.cpu.available_cpus.clone(),
                 expected_secs: probe_secs as usize,
                 balloon_or_ksm_detected: !fp.virt.oversell_signals.is_empty(),

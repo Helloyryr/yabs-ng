@@ -232,11 +232,7 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
         Some(yabs_core::rating::CpuPsiBasis::Avg10) => format!("{cpu_psi} (avg10 fallback)"),
         None => cpu_psi,
     };
-    let cgroup = if sys.virt.cpu_quota_unlimited() {
-        "N/A (no CPU quota)".into()
-    } else {
-        metric(tel.cgroup_throttled_pct, 2.0, 10.0)
-    };
+    let cgroup = metric(tel.cgroup_throttled_pct, 2.0, 10.0);
     let mut throttling = vec![format!("cgroup {cgroup}")];
     if let Some(multi) = tel.multi_core_cpu_psi_pct {
         for (label, value) in [("Idle PSI", tel.idle_cpu_psi_pct), ("SC PSI", tel.single_core_cpu_psi_pct), ("MC PSI", Some(multi))] {

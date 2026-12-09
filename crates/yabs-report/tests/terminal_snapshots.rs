@@ -965,7 +965,10 @@ fn audit_explains_phased_psi_quota_and_engine_selection() {
     let mut report = full_warn_fixture();
     report.network.offline_skipped = true;
     report.network.nodes.clear();
-    report.system.virt.layers.as_mut().unwrap().resource_controls.cgroup_cpu_unlimited = Some(true);
+    let controls = &mut report.system.virt.layers.as_mut().unwrap().resource_controls;
+    controls.cgroup_cpu_unlimited = Some(true);
+    controls.cgroup_throttled_period_pct = Metric::Unavailable(yabs_core::metric::UnavailReason::NoCpuQuota);
+    report.stability.cgroup_throttled_pct = controls.cgroup_throttled_period_pct;
     report.envelope.cgroup_cpu_quota = None;
     report.stability.idle_cpu_psi_pct = Some(Metric::Measured(0.8));
     report.stability.single_core_cpu_psi_pct = Some(Metric::Measured(1.2));
@@ -1003,4 +1006,74 @@ fn audit_explains_phased_psi_quota_and_engine_selection() {
         assert_max_width(&text, 88);
         assert_snapshot(&format!("{distro}_audit_88.txt"), &text);
     }
+}
+
+#[test]
+fn audit_places_local_stack_below_the_network_heading() {
+    use yabs_core::bench_model::LocalNetworkStack;
+    let mut report = full_warn_fixture();
+    report.network.local_stack = Some(LocalNetworkStack {
+        congestion_control: Metric::Measured("cubic".into()),
+        default_qdisc: Metric::default(),
+        active_mtu: Metric::default(),
+        ipv4_route: Metric::Measured(true),
+        ipv6_route: Metric::default(),
+    });
+    let nodes = report.network.nodes.clone();
+    for (offline, nodes) in [(true, vec![]), (false, vec![]), (false, nodes)] {
+        report.network.offline_skipped = offline;
+        report.network.nodes = nodes;
+        let audit = render_terminal_with_options(&report, &[], RenderOptions {
+            view: TerminalView::Audit, ..RenderOptions::plain_default()
+        });
+        assert!(audit.find("▸ NETWORK").unwrap() < audit.find("Local stack").unwrap());
+    }
+}
+
+#[test]
+fn audit_banner_names_a_cpu_only_run() {
+    let mut report = quick_pass_fixture();
+    report.envelope.run_profile = "Full·Custom".into();
+    report.memory = None;
+    report.disk.blocks.clear();
+    report.disk.latency_4k.clear();
+    report.disk.skipped_reason = Some("skipped by --skip-disk".into());
+    report.network.offline_skipped = true;
+    let audit = render_terminal_with_options(&report, &[], RenderOptions {
+        view: TerminalView::Audit, ..RenderOptions::plain_default()
+    });
+    assert!(audit.lines().nth(1).unwrap().contains("[Audit · CPU-Only]"), "{audit}");
+}
+
+#[test]
+fn healthy_simple_output_fits_contention_and_noisy_native_label_on_one_line_each() {
+    let mut report = quick_pass_fixture();
+    report.cpu.score_label = "Native Index · AVX2".into();
+    report.cpu.single_core_score = 4894.0;
+    report.cpu.sc_cv_pct = Some(5.8);
+    report.cpu.multi_core_score = 11795.0;
+    report.cpu.mc_cv_pct = Some(6.1);
+    report.cpu.threads_used = 4;
+    report.cpu.scaling_ratio = Some(2.41);
+    report.stability.cpu_psi_capacity = Some(4.0);
+    report.stability.multi_core_cpu_psi_pct = Some(Metric::Measured(1.7));
+    report.stability.idle_cpu_psi_pct = Some(Metric::Measured(0.1));
+    report.stability.single_core_cpu_psi_pct = Some(Metric::Measured(0.1));
+    let render = |report: &ReportV1| render_terminal_with_options(report, &[], RenderOptions {
+        view: TerminalView::Simple, ..RenderOptions::plain_default()
+    });
+    let text = render(&report);
+    assert!(text.lines().any(|line| line.contains("None observed (1.7% CPU PSI · 0.0% host steal)")), "{text}");
+    assert!(text.lines().any(|line| line.contains("Multi 11795 (4T · 2.41x, ±6.1%) [Native · AVX2]")), "{text}");
+    assert!(!text.contains("idle CPU PSI"));
+    assert_max_width(&text, 88);
+
+    report.stability.idle_cpu_psi_pct = Some(Metric::Measured(6.0));
+    assert!(render(&report).contains("6.0% idle CPU PSI"));
+    report.stability.idle_cpu_psi_pct = Some(Metric::Measured(0.1));
+    report.stability.multi_core_cpu_psi_pct = Some(Metric::Measured(31.0));
+    report.stability.self_induced_cpu_psi = Some(true);
+    let text = render(&report);
+    assert!(text.split_whitespace().collect::<Vec<_>>().join(" ").contains("31.0% PSI consistent with full load"));
+    assert!(text.contains("0.1% idle CPU PSI"));
 }

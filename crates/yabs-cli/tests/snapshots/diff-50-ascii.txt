@@ -3,9 +3,6 @@ YABS-NG Diff | Compare
 Envelope
 [WARN] disk_engine fio (YABS-compat,
 incompressible) -> different disk engine
-[WARN] measurement_quality CPU WARN, NET WARN, 2
-warnings, 1 watches -> CPU WARN, NET WARN, 2
-warnings, 1 watches
 [INFO] cpu_model ARM Neoverse N2 (Hetzner CAX /
 Cobalt) -> Other processor | sample
 

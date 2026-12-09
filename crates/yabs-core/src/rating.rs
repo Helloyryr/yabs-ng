@@ -22,6 +22,7 @@ pub enum Tier {
     MidRange,
     HighEnd,
     Flagship,
+    Apex,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq, PartialOrd, Ord)]

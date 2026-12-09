@@ -139,7 +139,38 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
     let compact = ctx.compact;
     let st = ctx.st;
 
-    // 5. NETWORK
+    let throughput = report.network.has_throughput();
+    if report.network.offline_skipped {
+        let line = format!(
+            "{} {}",
+            st.bold_cyan("▸ NETWORK"),
+            st.dim("(Skipped in offline mode; pass --net or --full to enable)")
+        );
+        if compact {
+            for wrapped in wrap_ansi_text(&line, width, width.saturating_sub(2)) {
+                let _ = writeln!(out, "{wrapped}");
+            }
+        } else {
+            let _ = writeln!(out, "{line}");
+        }
+    } else if throughput {
+        write_section_header(
+            out,
+            width,
+            compact,
+            st,
+            if report.network.nodes.iter().any(|node| matches!(node.engine.as_deref(), Some("http" | "https"))) {
+                "▸ NETWORK THROUGHPUT (HTTP(S) / iperf3)"
+            } else {
+                "▸ NETWORK THROUGHPUT (Failover Probe + iperf3 -P 8 Dual-Stack)"
+            },
+        );
+    } else {
+        write_section_header(
+            out, width, compact, st,
+            "▸ NETWORK FAILOVER PROBE (Concurrent Dual-Stack TCP Health)",
+        );
+    }
     if let Some(stack) = &report.network.local_stack {
         let metrics = [
             format!("TCP {}", format_metric(stack.congestion_control.clone(), true, |v| v)),
@@ -155,30 +186,10 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
         write_kv_segments(out, width, compact, st, "Local stack", &metrics, &ctx.sep);
     }
     if report.network.offline_skipped {
-        let line = format!(
-            "{} {}",
-            st.bold_cyan("▸ NETWORK"),
-            st.dim("(Skipped in offline mode; pass --net or --full to enable)")
-        );
-        if compact {
-            for wrapped in wrap_ansi_text(&line, width, width.saturating_sub(2)) {
-                let _ = writeln!(out, "{wrapped}");
-            }
-        } else {
-            let _ = writeln!(out, "{line}");
-        }
-    } else if report.network.has_throughput() {
-        write_section_header(
-            out,
-            width,
-            compact,
-            st,
-            if report.network.nodes.iter().any(|node| matches!(node.engine.as_deref(), Some("http" | "https"))) {
-                "▸ NETWORK THROUGHPUT (HTTP(S) / iperf3)"
-            } else {
-                "▸ NETWORK THROUGHPUT (Failover Probe + iperf3 -P 8 Dual-Stack)"
-            },
-        );
+        let _ = writeln!(out);
+        return;
+    }
+    if throughput {
         if compact {
             render_net_compact_cards(out, width, st, true, &report.network.nodes);
         } else {
@@ -226,13 +237,6 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
             );
         }
     } else {
-        write_section_header(
-            out,
-            width,
-            compact,
-            st,
-            "▸ NETWORK FAILOVER PROBE (Concurrent Dual-Stack TCP Health)",
-        );
         if let Some(note) = &report.network.note {
             write_kv_plain(out, width, compact, st, "Note         ", note, |s| {
                 st.dim(s)

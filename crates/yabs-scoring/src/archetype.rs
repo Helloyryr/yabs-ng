@@ -76,7 +76,7 @@ pub fn build_advice(
             Tier::LowEnd => "Static sites, cron jobs, and light compute",
             Tier::MidRange => "Web apps, API workers, and moderate builds",
             Tier::HighEnd => "High-concurrency APIs, CI/CD builds, and compute workers",
-            Tier::Flagship => "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads",
+            Tier::Flagship | Tier::Apex => "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads",
         },
         "Storage / Archival" => "Cold backups, media/object storage, archival sync, and sequential bulk workloads (avoid random-I/O databases)",
         "Compute-Heavy" => "CPU-bound builds, encoding, batch compute, and API workers (watch storage/network bottlenecks)",
@@ -87,7 +87,7 @@ pub fn build_advice(
             Tier::LowEnd => "Static sites, uptime probes, cron jobs, cold backup, and low-concurrency scripts",
             Tier::MidRange => "Web apps (WordPress/Node/Go), small-to-medium databases, Docker microservices, staging",
             Tier::HighEnd => "High-concurrency API gateways, heavy databases, game servers, light transcoding, CI/CD",
-            Tier::Flagship => "Large Rust/C++ builds, low-latency quant/compute, AI inference preprocessing, heavy dev",
+            Tier::Flagship | Tier::Apex => "Large Rust/C++ builds, low-latency quant/compute, AI inference preprocessing, heavy dev",
         },
     };
 
@@ -96,7 +96,7 @@ pub fn build_advice(
             base,
             "note: heavy TCP retransmissions/loss detected; verify WAN peering before latency-sensitive network workloads",
         )
-    } else if disk_weak && matches!(tier, Tier::MidRange | Tier::HighEnd | Tier::Flagship) {
+    } else if disk_weak && matches!(tier, Tier::MidRange | Tier::HighEnd | Tier::Flagship | Tier::Apex) {
         append_advice_note(base, "note: 4K random I/O is modest; avoid write-heavy databases")
     } else if !has_avx2 && matches!(tier, Tier::MidRange | Tier::HighEnd) {
         append_advice_note(

@@ -1,7 +1,7 @@
 use super::{Findings, RatingContext};
 use crate::archetype::{build_advice, classify_archetype};
 use crate::thresholds::{cpu_profile, cpu_tier};
-use yabs_core::rating::{HealthStatus, Scorecard, Verdict};
+use yabs_core::rating::{Grade, HealthStatus, Scorecard, Tier, Verdict};
 
 pub(super) fn assemble(
     ctx: &RatingContext<'_>,
@@ -15,7 +15,11 @@ pub(super) fn assemble(
         watches,
         notes,
     } = findings;
-    let (tier, _, _) = cpu_tier(ctx.scale, ctx.single_score);
+    let tier = if scorecard.cpu.grade == Grade::SPlus {
+        Tier::Apex
+    } else {
+        cpu_tier(ctx.scale, ctx.single_score).0
+    };
     let short_label = if ctx.unoptimized_cpu {
         "CPU ungraded"
     } else {

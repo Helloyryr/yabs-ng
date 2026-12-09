@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use yabs_core::diff::{MetricDiff, Mode, ReportDiff, Severity, Status};
+use yabs_core::diff::{normalized_verdict_title, MetricDiff, Mode, ReportDiff, Severity, Status};
 use yabs_core::rating::Verdict;
 
 use crate::style::{detect_terminal_width, visible_width};
@@ -97,7 +97,7 @@ fn verdict(v: &Verdict) -> String {
     let s = &v.scorecard;
     format!(
         "{} [CPU {} {}, MEM {} {}, DISK {} {}, NET {} {}]",
-        v.final_title,
+        normalized_verdict_title(v),
         s.cpu.grade.as_str(),
         s.cpu.status_label(),
         s.memory.grade.as_str(),
@@ -107,6 +107,34 @@ fn verdict(v: &Verdict) -> String {
         s.network.grade.as_str(),
         s.network.status_label()
     )
+}
+
+fn display_metrics(metrics: &[MetricDiff]) -> (Vec<&MetricDiff>, Option<String>) {
+    let (omitted, visible): (Vec<_>, Vec<_>) = metrics.iter().partition(|metric| {
+        metric.status == Status::Unavailable && metric.base.is_none() && metric.target.is_none()
+    });
+    if omitted.is_empty() {
+        return (visible, None);
+    }
+
+    let groups: Vec<_> = [
+        ("cpu.", "CPU"),
+        ("memory.", "memory"),
+        ("disk.", "disk"),
+        ("network.", "network"),
+        ("stability.", "stability telemetry"),
+    ]
+    .into_iter()
+    .filter(|(prefix, _)| omitted.iter().any(|metric| metric.key.starts_with(prefix)))
+    .map(|(_, group)| group)
+    .collect();
+    let count = omitted.len();
+    let unit = if count == 1 { "metric" } else { "metrics" };
+    let mut summary = format!("Omitted (both N/A): {count} {unit}");
+    if !groups.is_empty() {
+        let _ = write!(summary, " ({})", groups.join(", "));
+    }
+    (visible, Some(summary))
 }
 
 fn terminal_row(out: &mut String, left: &str, state: &str, width: usize, ascii: bool) {
@@ -145,6 +173,7 @@ pub fn terminal(diff: &ReportDiff<'_>, ascii: bool) -> String {
         );
     }
     let _ = writeln!(out, "\n{divider}");
+    let (metrics, omitted) = display_metrics(&diff.metrics);
     if width >= 78 {
         let row = |label: &str, base: &str, target: &str, delta: &str| {
             format!(
@@ -156,7 +185,7 @@ pub fn terminal(diff: &ReportDiff<'_>, ascii: bool) -> String {
             )
         };
         let _ = writeln!(out, "{}Status", row("Metric", "Base", "Target", "Delta"));
-        for m in &diff.metrics {
+        for m in metrics {
             let left = row(
                 &format!("{} ({})", m.label, m.unit),
                 &number(m.base),
@@ -175,11 +204,15 @@ pub fn terminal(diff: &ReportDiff<'_>, ascii: bool) -> String {
             )
         };
         let _ = writeln!(out, "Metric\n{}Status", row("Base", "Target", "Delta"));
-        for m in &diff.metrics {
+        for m in metrics {
             let _ = writeln!(out, "{} ({})", m.label, m.unit);
             let left = row(&number(m.base), &number(m.target), &delta(m));
             terminal_row(&mut out, &left, &status(m), width, ascii);
         }
+    }
+
+    if let Some(summary) = omitted {
+        line(&mut out, &summary, width, ascii);
     }
 
     let _ = writeln!(
@@ -249,7 +282,8 @@ pub fn markdown(diff: &ReportDiff<'_>) -> String {
         }
     }
     out.push_str("\n## Metrics\n\n| Metric | Base | Target | Delta | Status |\n| --- | ---: | ---: | ---: | --- |\n");
-    for m in &diff.metrics {
+    let (metrics, omitted) = display_metrics(&diff.metrics);
+    for m in metrics {
         let _ = writeln!(
             out,
             "| {} ({}) | {} | {} | {} | {} |",
@@ -260,6 +294,9 @@ pub fn markdown(diff: &ReportDiff<'_>) -> String {
             delta(m),
             escape_markdown(&status(m))
         );
+    }
+    if let Some(summary) = omitted {
+        let _ = writeln!(out, "\n{summary}");
     }
     let _ = writeln!(
         out,

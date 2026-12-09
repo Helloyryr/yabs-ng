@@ -161,8 +161,16 @@ fn score_scale(r: &ReportV1) -> ScoreScale {
     r.cpu.effective_score_scale()
 }
 
+fn cpu_suite_compatible(base: &ReportV1, target: &ReportV1) -> bool {
+    base.suite_revision == target.suite_revision
+        || [base, target].into_iter().all(|report| {
+            (7..=9).contains(&report.suite_revision)
+                && score_scale(report) == ScoreScale::NativeIndex
+        })
+}
+
 fn cpu_block(base: &ReportV1, target: &ReportV1) -> Option<String> {
-    if base.suite_revision != target.suite_revision {
+    if !cpu_suite_compatible(base, target) {
         return Some(format!(
             "suite rev {} vs {}",
             base.suite_revision, target.suite_revision
@@ -551,7 +559,11 @@ fn envelope(base: &ReportV1, target: &ReportV1, mode: Mode) -> Vec<EnvelopeCheck
     let host_check = if mode == Mode::Regression { Warn } else { Info };
     check(
         "suite_revision",
-        Breaking,
+        if cpu_suite_compatible(base, target) {
+            Warn
+        } else {
+            Breaking
+        },
         base.suite_revision.to_string(),
         target.suite_revision.to_string(),
     );
@@ -672,7 +684,7 @@ fn envelope(base: &ReportV1, target: &ReportV1, mode: Mode) -> Vec<EnvelopeCheck
     }
     let a = quality(base);
     let b = quality(target);
-    if a != "no warning markers" || b != "no warning markers" {
+    if a != b {
         checks.push(EnvelopeCheck {
             field: "measurement_quality",
             severity: Warn,
@@ -686,6 +698,29 @@ fn envelope(base: &ReportV1, target: &ReportV1, mode: Mode) -> Vec<EnvelopeCheck
         Info => 2,
     });
     checks
+}
+
+pub fn normalized_verdict_title(verdict: &Verdict) -> String {
+    verdict
+        .final_title
+        .split(|ch: char| {
+            ch.is_whitespace()
+                || ch.is_control()
+                || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn verdict_changed(base: &Verdict, target: &Verdict) -> bool {
+    let badges = |verdict: &Verdict| {
+        let card = &verdict.scorecard;
+        [&card.cpu, &card.memory, &card.disk, &card.network]
+            .map(|score| (score.grade, score.status_label()))
+    };
+    normalized_verdict_title(base) != normalized_verdict_title(target)
+        || badges(base) != badges(target)
 }
 
 pub fn compare<'a>(
@@ -726,8 +761,7 @@ pub fn compare<'a>(
         verdict: VerdictDiff {
             base: &base.verdict,
             target: &target.verdict,
-            changed: base.verdict.final_title != target.verdict.final_title
-                || base.verdict.scorecard != target.verdict.scorecard,
+            changed: verdict_changed(&base.verdict, &target.verdict),
         },
         regression_threshold_pct: threshold_pct,
         exit_reason,

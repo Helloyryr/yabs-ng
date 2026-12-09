@@ -215,6 +215,7 @@ fn run_multicore_window(
         SamplerConfig {
             harness_cpu: *harness_cpu,
             cgroup_v2_dir: fp.cgroup_v2_path.as_ref().map(PathBuf::from),
+            cpu_quota_unlimited: fp.virt.cpu_quota_unlimited(),
             monitor_cpus: fp.cpu.available_cpus.clone(),
             expected_secs: multi_secs as usize,
             balloon_or_ksm_detected: !fp.virt.oversell_signals.is_empty(),
@@ -263,11 +264,6 @@ pub fn run_cpu_with_updates(
     } else {
         QUICK_WARMUP_MS
     };
-    let slice_width = if cfg.full {
-        SAMPLE_INTERVAL * 2
-    } else {
-        SAMPLE_INTERVAL
-    };
     let single_pin = matches!(isolation, IsolationMode::StrictPinned { .. })
         .then(|| workload_cpus.first().copied())
         .flatten();
@@ -282,7 +278,7 @@ pub fn run_cpu_with_updates(
         single_pin,
         Duration::from_secs(cfg.single_core_secs.max(1)),
         warmup_ms,
-        slice_width,
+        SAMPLE_INTERVAL,
     );
 
     let single = SliceStats::new(&single_rates);
@@ -315,7 +311,7 @@ pub fn run_cpu_with_updates(
 
     tel_report.affinity_applied &= single_affinity_applied;
     let isa_tag = dot_kernel.kind.as_str();
-    let multi_rates = multi_slice_rates(&tel_report, cfg.full);
+    let multi_rates = multi_slice_rates(&tel_report);
     let multi = SliceStats::new(&multi_rates);
     let summary = &mut tel_report.summary;
     summary.idle_cpu_psi_pct = Some(idle_psi);
@@ -491,19 +487,13 @@ fn run_single_core_window(
     handle.join().unwrap_or_default()
 }
 
-fn multi_slice_rates(report: &TelemetryReport, full: bool) -> Vec<f64> {
-    let ticks_per_slice = if full { 2 } else { 1 };
+fn multi_slice_rates(report: &TelemetryReport) -> Vec<f64> {
+    let min_slice_us = SAMPLE_INTERVAL.as_micros() as u64 * 9 / 10;
     report
         .samples
-        .chunks_exact(ticks_per_slice)
-        .filter_map(|slice| {
-            let count = slice
-                .iter()
-                .try_fold(0u64, |acc, sample| Some(acc + sample.ops_delta.value()?))?;
-            let elapsed: u64 = slice.iter().map(|sample| sample.interval_us).sum();
-            (elapsed >= SAMPLE_INTERVAL.as_micros() as u64 * ticks_per_slice as u64 * 9 / 10)
-                .then(|| count as f64 / elapsed as f64 * 1_000_000.0)
-        })
+        .iter()
+        .filter(|sample| sample.interval_us >= min_slice_us)
+        .filter_map(|sample| sample.ops_per_sec().value())
         .collect()
 }
 

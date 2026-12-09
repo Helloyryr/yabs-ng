@@ -13,7 +13,28 @@ pub(crate) fn render_banner(out: &mut String, report: &ReportV1, ctx: &RenderCtx
     let compact = ctx.compact;
     let st = ctx.st;
     let sep = ctx.sep.as_str();
-    let run_profile = if ctx.full_audit {
+    let mut audit_scope = String::new();
+    if ctx.full_audit {
+        let memory_measured = report.memory.as_ref().is_some_and(|memory| memory.skipped_reason.is_none());
+        let disk_measured = !report.disk.blocks.is_empty() || !report.disk.latency_4k.is_empty();
+        if !memory_measured || !disk_measured {
+            let mut modules = vec!["CPU"];
+            if memory_measured {
+                modules.push("Mem");
+            }
+            if disk_measured {
+                modules.push("Disk");
+            }
+            if !report.network.offline_skipped {
+                modules.push("Net");
+            }
+            let scope = if modules.len() == 1 { "CPU-Only".into() } else { modules.join(" + ") };
+            audit_scope = format!("Audit · {scope}");
+        }
+    }
+    let run_profile = if !audit_scope.is_empty() {
+        &audit_scope
+    } else if ctx.full_audit {
         ctx.run_profile.as_str()
     } else if report.memory.is_none() && report.verdict.scorecard.disk.health == yabs_core::rating::HealthStatus::Skip
         && report.network.offline_skipped {

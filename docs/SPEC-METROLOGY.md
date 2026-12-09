@@ -3,6 +3,9 @@
 The 0.8.x line is in field calibration. Reports carry the workload revision, the
 score scale, the build optimization level and the measurement environment.
 The current workload is Suite revision 9. Historical revisions remain replayable.
+Revision 8 was introduced in 813f9d7 and revision 9 in b8da4b5. The changes
+preserved the Native Index operation mix, divisor and grade cutoffs. Revision 8
+also reformatted the SHA output store while preserving the same digest.
 
 | Suite | Measurement change |
 | --- | --- |
@@ -21,7 +24,8 @@ instruction-accelerated implementation on eligible ARM systems. The same
 scaling divisor of 24 applies to operations per second on all architectures.
 
 Quick and full native warmups target 300 ms and 800 ms respectively. Warmup is
-outside the measurement window. Scores summarize measured slices. Report the
+outside the measurement window. Scores summarize 250 ms slices in both Simple and Audit. Earlier Audit reports
+can use 500 ms slices, which affect the median and reported spread. Report the
 actual CPU kernel, SHA backend, worker count, duration and spread. The
 sustained P95 floor is the low-throughput tail, separate from a time trend
 between early and late slices. Native scores from optimization level 0 are
@@ -104,8 +108,10 @@ Entry-Level. An ungraded CPU has profile Constrained.
 
 ## Comparing measurements
 
-A Suite revision or score-scale mismatch blocks CPU percentages. Other changes
-in measurement context are surfaced with the comparison. The CPU noise band is
+Native Index scores from the audited suite revisions 7–9 are comparable. Diff
+warns about a different suite within that range. Other cross-revision pairs or
+a score-scale mismatch block CPU percentages. Workload and environment
+differences still appear alongside the comparison. The CPU noise band is
 2 × hypot(CV base, CV target). When either CV is missing, use 3%. A change
 within the band is noise. Non-CPU core metrics use the 3% default tolerance.
 Stability observations are diagnostic. Regression mode compares network

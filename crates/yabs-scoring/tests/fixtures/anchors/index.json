@@ -52,7 +52,7 @@
   {
     "report": "../../../../yabs-core/tests/compat_fixtures/v081-alpine.json",
     "model": "AMD EPYC 9V45 96-Core Processor",
-    "tier": "Flagship",
+    "tier": "Apex",
     "profile": "Apex",
     "cpu_grade": "S+",
     "cpu_health": "Pass",

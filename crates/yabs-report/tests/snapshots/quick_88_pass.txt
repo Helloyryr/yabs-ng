@@ -6,8 +6,8 @@
 ▸ PERFORMANCE SUMMARY
   System      : Debian GNU/Linux 13 (trixie) │ x86_64 │ KVM
   CPU         : Intel Xeon Processor (Skylake, IBRS) (1 vCPU)
-                Single 1335 │ Multi 1307 (1T · 0.98x) [Native Index · AVX2]
-  Contention  : None observed (0.2% CPU queue wait (PSI) · 0.0% host steal)
+                Single 1335 │ Multi 1307 (1T · 0.98x) [Native · AVX2]
+  Contention  : None observed (0.2% CPU PSI · 0.0% host steal)
   Memory      : Copy 13.12 GB/s │ Cache coverage unverified │ DRAM working set 84.50 ns
   Disk        : 1 MiB read 2.07 GB/s │ write 2.07 GB/s │ 4 KiB QD1 P99 0.71 ms
   Network     : EU-West │ TCP 135 ms

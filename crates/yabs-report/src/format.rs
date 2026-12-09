@@ -224,6 +224,7 @@ pub(crate) fn format_metric<T>(
                 UnavailReason::InvalidData => "invalid data",
                 UnavailReason::CounterReset => "counter reset",
                 UnavailReason::InsufficientSamples => "too few samples",
+                UnavailReason::NoCpuQuota => "no CPU quota",
                 UnavailReason::InsufficientMemory => "insufficient memory",
                 UnavailReason::InsufficientDiskSpace => "insufficient disk space",
                 UnavailReason::BudgetExceeded => "wall-clock budget reached",
@@ -359,11 +360,7 @@ pub(crate) fn virt_controls(virt: &yabs_core::model::VirtInfo) -> Vec<(&'static 
         ("Balloon bytes", format_observed_bytes(controls.balloon_reclaimed_bytes)),
         ("KSM scanning", on_off(controls.ksm_enabled)),
         ("KSM sharing pages", format_metric(controls.ksm_sharing_pages, true, |pages| pages.to_string())),
-        ("Cgroup periods", if virt.cpu_quota_unlimited() {
-            "N/A (no CPU quota)".into()
-        } else {
-            format_metric(controls.cgroup_throttled_period_pct, true, |pct| format!("{pct:.1}%"))
-        }),
+        ("Cgroup periods", format_metric(controls.cgroup_throttled_period_pct, true, |pct| format!("{pct:.1}%"))),
     ]
 }
 

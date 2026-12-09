@@ -8,8 +8,10 @@ Suite revision are independent.
 - Minor schema updates may add optional fields. Document absent-field behavior,
   add a corresponding serde default, and keep the reader tolerant of unknown
   fields. Existing field names, types, units and meanings are permanent within
-  the major version. A new closed enum member or incompatible definition
-  requires a new major.
+  the major version. Adding a closed enum member or redefining a field requires
+  a new major after the candidate contract is frozen. During candidate
+  calibration, the new `no_cpu_quota` reason and `Apex` tier extend the writer
+  vocabulary. Use the current schema to validate these reports.
 - Name new fields with their units. Common suffixes include `_bytes`, `_ms`,
   `_ns`, `_us`, and `_pct`. Consult the [unit inventory](../schema/README.md)
   before changing or reusing an existing field. Disk decimal MB/s and network
