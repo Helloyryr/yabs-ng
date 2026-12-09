@@ -84,19 +84,31 @@ jobs:
                 simple-50) width=50; view=--simple ;;
               esac
               name="$platform-$variant"
-              args=(run "$view" --offline --force-native-disk --disk-mb 64 --cpu-secs 2 --color never)
+              # Exercise the complete workload independently of terminal layout.
+              args=(run --full "$view" --offline --no-html --no-md --force-native-disk --disk-mb 64 --cpu-secs 2 --color never)
+              export YABS_WIDTH="$width"
               if [[ "$platform" == "ubuntu" ]]; then
-                YABS_WIDTH="$width" target/release/yabs-ng "${args[@]}" --disk-dir "$work/test" --json-out "$work/out/$name.json" > "$work/out/$name.txt"
+                command=(target/release/yabs-ng "${args[@]}" --disk-dir "$work/test" --json-out "$work/out/$name.json")
               else
-                docker run --rm --network none -e "YABS_WIDTH=$width" \
+                command=(docker run --rm --network none -e "YABS_WIDTH=$width" \
                   -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
-                  -v "$work:/work" alpine:latest yabs-ng "${args[@]}" --disk-dir /work/test --json-out "/work/out/$name.json" > "$work/out/$name.txt"
+                  -v "$work:/work" alpine:latest yabs-ng "${args[@]}" --disk-dir /work/test --json-out "/work/out/$name.json")
               fi
-              /usr/bin/python3 ops/verify_report_contract.py "$work/out/$name.json" \
-                --terminal "$work/out/$name.txt" --width "$width" --disk-dir "$work/test" --full --platform linux
+              if ! "${command[@]}" > "$work/out/$name.txt" 2> "$work/out/$name.stderr"; then
+                cat "$work/out/$name.stderr"
+                printf '::error title=%s::Benchmark process failed to return a report\n' "$name"
+                exit 1
+              fi
+              if ! result=$(/usr/bin/python3 ops/verify_report_contract.py "$work/out/$name.json" \
+                --terminal "$work/out/$name.txt" --width "$width" --disk-dir "$work/test" --full --platform linux 2>&1); then
+                printf '::error title=%s::%s\n' "$name" "${result//$'\n'/%0A}"
+                exit 1
+              fi
+              printf '%s\n' "$result"
             done
           done
       - name: Upload full Linux acceptance reports
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: linux-full-reports
@@ -432,12 +444,13 @@ jobs:
           chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
           base="$RUNNER_TEMP/hostile-yabs"
           mkdir -p "$base/work" "$base/results" "$base/restricted"
+          docker pull ubuntu:24.04
           trap 'docker rm -f yabs-hostile-quick yabs-hostile-audit >/dev/null 2>&1 || true' EXIT
           for mode in quick audit; do
             name="yabs-hostile-$mode"
             started=$SECONDS
             timeout 44s docker run --name "$name" --network none --read-only --cpus=1 --memory=256m --memory-swap=256m --pids-limit=64 \
-              --cap-drop=ALL --security-opt no-new-privileges \
+              --cap-drop=ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
               -e TMPDIR=/work -e YABS_WIDTH=88 \
               -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
               -v "$base/restricted:/restricted:ro" -v "$base/work:/work" -v "$base/results:/results" \
