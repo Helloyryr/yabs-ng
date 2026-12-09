@@ -16,19 +16,19 @@
 **1. 离线快速体检（默认）** — 约 **15–30 秒**（硬上限 60s）｜测 CPU、内存、自适应磁盘｜输出精简真彩摘要，零落盘
 
 ```bash
-curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh
+curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh
 ```
 
 **2. 快速体检 + 网络测速** — 约 **45–75 秒**｜加测 3 区域双栈延迟、抖动与吞吐｜零落盘
 
 ```bash
-curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- --net
+curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --net
 ```
 
 **3. 简单版 · 展开底层细节** — 约 **15–30 秒**（纯离线）｜测试项同默认模式，终端展开专家级 Audit 视图（PSI / THP / 虚拟化栈 / 内核缓解项）｜零落盘
 
 ```bash
-curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- --audit
+curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --audit
 ```
 
 ### 二、完整版（深度审计，自动保存完整报告）
@@ -36,13 +36,13 @@ curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](htt
 **1. 完整深度审计（`--full`）** — 约 **1.5–3 分钟**（硬上限 4m + 网络 1m）｜30s CPU 稳态 + 内存大页/缓存 + 磁盘 + 5 区域双栈网络｜自动生成 **HTML/SVG、Markdown、JSON** 三件套
 
 ```bash
-curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- --full
+curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --full
 ```
 
 **2. 纯离线深度审计** — 约 **45–90 秒**｜跳过外网测速（仍采集本地 TCP 栈与路由）｜同样生成完整本地报告三件套
 
 ```bash
-curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- --full --offline
+curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --full --offline
 ```
 
 ### 三、对标全网 Geekbench 6 榜单（可选）
@@ -50,7 +50,7 @@ curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](htt
 仅在需要横向对比官方 Geekbench 6 跑分时使用 — 现代 EPYC/Ryzen 约 **2–4 分钟**，老旧无 AVX2 低配 CPU 约 **10–20 分钟**｜全程附带 4Hz 遥测护航防超售
 
 ```bash
-curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- \
+curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- \
   --gb 6 --upload --net --fetch-tools --allow-unverified-download
 ```
 
@@ -103,7 +103,7 @@ yabs-ng run --max-duration 45 --disk-size 128
 `run.sh` 严格兼容 POSIX `sh`（支持 Alpine BusyBox `ash` 与 Debian `dash`），自动校验 `SHA256SUMS` 并清理临时文件：
 
 ```bash
-curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- --install
+curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --install
 ```
 
 如需在无网环境运行已下载的二进制：
@@ -119,20 +119,20 @@ sh run.sh --offline-bin /path/to/yabs-ng --sha256 <DIGEST> --quick
 
 ```bash
 # Ubuntu 22.04–26.04 / Debian 11–13
-curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng_0.8.2_amd64.deb](https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng_0.8.2_amd64.deb)
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng_0.8.2_amd64.deb
 sudo dpkg -i yabs-ng_0.8.2_amd64.deb
 
 # Rocky / Alma / RHEL 8–10 / CentOS Stream / Fedora / openSUSE / Oracle / Amazon Linux
-curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng-0.8.2-1.x86_64.rpm](https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng-0.8.2-1.x86_64.rpm)
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng-0.8.2-1.x86_64.rpm
 sudo rpm -ivh --nosignature yabs-ng-0.8.2-1.x86_64.rpm
 
 # Alpine Linux (musl / BusyBox)
-curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng_0.8.2_x86_64.apk](https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng_0.8.2_x86_64.apk)
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng_0.8.2_x86_64.apk
 sudo apk add --allow-untrusted ./yabs-ng_0.8.2_x86_64.apk
 
 # Arch Linux
-curl -fsSLO [https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng-0.8.2-1-x86_64.pkg.tar.zst](https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng-0.8.2-1-x86_64.pkg.tar.zst)
-sudo pacman -U --noconfirm ./yabs-ng-0.8.2-1-x86_64.pkg.tar.zst
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng_0.8.2-1-x86_64.pkg.tar.zst
+sudo pacman -U --noconfirm ./yabs-ng_0.8.2-1-x86_64.pkg.tar.zst
 ```
 
 ### 3. macOS 本地构建与运行（支持 Apple Silicon）
@@ -202,8 +202,8 @@ yabs-ng verify --file <path> --sha256 <hex>
 ```bash
 cosign verify-blob \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity-regexp "^[https://github.com/Helloyryr/yabs-ng/.github/workflows/release.yml](https://github.com/Helloyryr/yabs-ng/.github/workflows/release.yml)@" \
-  --certificate-oidc-issuer "[https://token.actions.githubusercontent.com](https://token.actions.githubusercontent.com)" \
+  --certificate-identity-regexp "^https://github.com/Helloyryr/yabs-ng/.github/workflows/release.yml@" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 ```
