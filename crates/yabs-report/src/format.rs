@@ -333,6 +333,9 @@ pub(crate) fn virt_environment(virt: &yabs_core::model::VirtInfo, audit: bool) -
 pub(crate) fn cpu_topology(system: &yabs_core::model::SystemFingerprint) -> String {
     let cpu = &system.cpu;
     let logical = cpu.topology.as_ref().map_or(cpu.available_cpus.len(), |topology| topology.logical_cpus);
+    if logical == 0 {
+        return "topology unavailable".into();
+    }
     let physical = cpu.topology.as_ref().map_or(cpu.physical_cores, |topology| topology.physical_cores.value());
     if let Some(topology) = cpu.topology.as_ref().filter(|t| !t.perf_levels.is_empty()) {
         let levels = topology.perf_levels.iter().map(|level| format!("{}{}", level.physical_cores, level.name))

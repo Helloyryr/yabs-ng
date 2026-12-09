@@ -153,13 +153,44 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
             seed,
         },
     );
-    let Some((disk_workdir, disk_dir_note, fp, mut envelope, disk_nonlocal)) = host else {
-        if let Some(sig) = yabs_bench::cmd::abort_signal() {
-            return ExitCode::from((128 + sig) as u8);
-        }
-        eprintln!("[yabs-ng] {}", stage_failure(&budget, "System preflight"));
-        return ExitCode::from(4);
-    };
+    if let Some(sig) = yabs_bench::cmd::abort_signal() {
+        return ExitCode::from((128 + sig) as u8);
+    }
+    let preflight_state = budget.last_state().unwrap_or(StageState::Failed);
+    let host_unavailable = host.is_none();
+    let (disk_workdir, disk_dir_note, fp, mut envelope, disk_nonlocal) =
+        host.unwrap_or_else(|| {
+            let mut system = SystemFingerprint {
+                os: Some(std::env::consts::OS.into()),
+                arch: std::env::consts::ARCH.into(),
+                distro: "unavailable".into(),
+                kernel_release: "unavailable".into(),
+                clocksource: Metric::Unavailable(if preflight_state == StageState::BudgetCapped {
+                    UnavailReason::BudgetExceeded
+                } else {
+                    UnavailReason::ReadFailed
+                }),
+                ..Default::default()
+            };
+            system.host.hostname = "unavailable".into();
+            system.cpu.model_name = "unavailable".into();
+            system.cpu.scaling_governor = "unavailable".into();
+            system.virt.hypervisor = "unavailable".into();
+            let envelope = yabs_pal::build_envelope_with_digest(
+                env!("CARGO_PKG_VERSION"),
+                seed,
+                redact_enabled,
+                &system,
+                "unavailable".into(),
+            );
+            (
+                cwd.clone(),
+                Some(stage_failure(&budget, "System preflight")),
+                system,
+                envelope,
+                false,
+            )
+        });
     envelope.run_profile = profile_name.clone();
     if gb.is_some() {
         envelope.isolation_mode = IsolationMode::SharedLightweight {
@@ -182,7 +213,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         offline: offline_net,
         allow_unverified: allow_unverified_download,
         manifest: verified_manifest.as_ref(),
-        need_fio: !skip_disk && !preflight.skip_disk && !force_native_disk,
+        need_fio: !host_unavailable && !skip_disk && !preflight.skip_disk && !force_native_disk,
         need_iperf3: effective_net && !rtt_only,
     });
     envelope
@@ -198,7 +229,10 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
 
     // Phase 2: CPU Benchmark
     let cpu_t0 = Instant::now();
-    let (cpu_res, tel_report) = if let Some(gb_ver) = gb {
+    let (cpu_res, tel_report) = if host_unavailable {
+        budget.record("cpu", preflight_state, cpu_t0.elapsed());
+        unmeasured_cpu()
+    } else if let Some(gb_ver) = gb {
         progress(&format!(
             "[2/5] Running official Geekbench {gb_ver} with 4Hz isolated telemetry..."
         ));
@@ -280,16 +314,9 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
                     isolation: envelope.isolation_mode.clone(),
                 },
             )
-            .unwrap_or_else(|| {
-                let cpu = CpuBenchResult {
-                    engine: "unavailable".into(),
-                    score_label: "N/A".into(),
-                    ..Default::default()
-                };
-                (cpu, summarize(Vec::new(), false, Metric::default(), false))
-            })
+            .unwrap_or_else(unmeasured_cpu)
     };
-    if gb.is_some() {
+    if gb.is_some() && !host_unavailable {
         budget.record("cpu", StageState::Completed, cpu_t0.elapsed());
     }
     let cpu_ms = cpu_t0.elapsed().as_millis() as u64;
@@ -334,6 +361,12 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     let mem_res = if skip_mem {
         budget.record("memory", StageState::Skipped, mem_t0.elapsed());
         None
+    } else if host_unavailable {
+        budget.record("memory", StageState::Skipped, mem_t0.elapsed());
+        Some(MemoryBenchResult {
+            skipped_reason: Some("System preflight did not provide safe memory headroom".into()),
+            ..Default::default()
+        })
     } else if fp.memory.cgroup_limit_bytes.is_some()
         && fp.memory.effective_available_bytes.is_none()
     {
@@ -475,7 +508,8 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
 
     // Phase 5: Network
     let net_t0 = Instant::now();
-    let local_stack = (deep || effective_net).then(|| yabs_pal::network::observe(&fp.host));
+    let local_stack = (!host_unavailable && (deep || effective_net))
+        .then(|| yabs_pal::network::observe(&fp.host));
     let mut net_res = if effective_net {
         progress("[5/5] Running bounded network probes...");
         budget
@@ -585,4 +619,20 @@ fn stage_failure(budget: &Budget, subsystem: &str) -> String {
     } else {
         format!("{subsystem} worker did not complete")
     }
+}
+
+fn unmeasured_cpu() -> (CpuBenchResult, yabs_telemetry::stats::TelemetryReport) {
+    let cpu = CpuBenchResult {
+        engine: "unavailable".into(),
+        score_label: "N/A".into(),
+        ..Default::default()
+    };
+    let mut telemetry = summarize(Vec::new(), false, Metric::default(), false);
+    if cfg!(target_os = "macos") {
+        let unavailable = Metric::Unavailable(UnavailReason::UnsupportedPlatform);
+        telemetry.summary.avg_steal_pct = unavailable;
+        telemetry.summary.psi_cpu_some_pct = unavailable;
+        telemetry.summary.cgroup_throttled_pct = unavailable;
+    }
+    (cpu, telemetry)
 }

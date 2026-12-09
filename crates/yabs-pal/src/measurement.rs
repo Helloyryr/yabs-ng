@@ -9,11 +9,27 @@ pub fn build_envelope(
     redacted: bool,
     fp: &SystemFingerprint,
 ) -> MeasurementEnvelope {
+    build_envelope_with_digest(
+        tool_version,
+        prng_seed,
+        redacted,
+        fp,
+        identity::self_binary_sha256(),
+    )
+}
+
+pub fn build_envelope_with_digest(
+    tool_version: &str,
+    prng_seed: u64,
+    redacted: bool,
+    fp: &SystemFingerprint,
+    binary_sha256: String,
+) -> MeasurementEnvelope {
     let isolation_mode = affinity::plan_isolation(&fp.cpu.available_cpus, false);
     MeasurementEnvelope {
         run_profile: String::new(),
         tool_version: tool_version.to_string(),
-        binary_sha256: identity::self_binary_sha256(),
+        binary_sha256,
         prng_seed,
         timestamp_utc: identity::utc_now_rfc3339(),
         kernel_release: fp.kernel_release.clone(),

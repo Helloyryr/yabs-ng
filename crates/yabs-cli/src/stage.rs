@@ -267,9 +267,17 @@ fn run_worker() -> io::Result<()> {
                 yabs_pal::storage::select_disk_workdir(requested_dir.as_deref(), &cwd)
             };
             let system = yabs_pal::NativePlatform.fingerprint(&directory);
-            let envelope =
-                yabs_pal::build_envelope(env!("CARGO_PKG_VERSION"), seed, redact, &system);
             let nonlocal = yabs_pal::storage::detect_non_local_fs(&directory).is_some();
+            let mut envelope = yabs_pal::build_envelope_with_digest(
+                env!("CARGO_PKG_VERSION"),
+                seed,
+                redact,
+                &system,
+                "unavailable".into(),
+            );
+            // Keep the observed metadata even if hashing a cold binary exceeds the budget.
+            reply((&directory, &note, &system, &envelope, nonlocal))?;
+            envelope.binary_sha256 = yabs_pal::identity::self_binary_sha256();
             reply((directory, note, system, envelope, nonlocal))
         }
         Work::Cpu {

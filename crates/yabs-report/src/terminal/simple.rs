@@ -59,7 +59,13 @@ pub(super) fn render(
     if let Some(cv) = cpu.mc_cv_pct.filter(|cv| *cv >= 6.0) {
         multi.push_str(&format!(" (±{cv:.1}% CV)"));
     }
-    let scores = format!("{single}{}{multi} [{}]", ctx.sep, cpu.score_label);
+    let scores = if cpu.score_label == "N/A" {
+        "Benchmark unavailable".into()
+    } else if cpu.threads_used == 0 {
+        format!("{single}{}Multi N/A [{}]", ctx.sep, cpu.score_label)
+    } else {
+        format!("{single}{}{multi} [{}]", ctx.sep, cpu.score_label)
+    };
     render_kv_block(out, &[("CPU", &cpu_spec), ("", &scores)], 12, ctx.width);
     let signals = report.stability.cpu_contention();
     let severity = signals.first().map(|sample| sample.2);

@@ -13,7 +13,7 @@ pub struct HostIdentity {
     pub bios_serial: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CpuInfo {
     pub model_name: String,
     pub logical_cores: usize,
@@ -58,7 +58,7 @@ pub struct CpuPerfLevel {
     pub physical_cores: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MemoryInfo {
     pub total_bytes: u64,
     pub available_bytes: u64,
@@ -68,7 +68,7 @@ pub struct MemoryInfo {
     pub effective_available_bytes: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StorageInfo {
     pub total_local_disk_bytes: u64,
     pub workdir_avail_bytes: u64,
@@ -76,7 +76,7 @@ pub struct StorageInfo {
     pub zfs_recommended_min_gb: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VirtInfo {
     pub hypervisor: String,
     pub is_container: bool,
@@ -194,7 +194,7 @@ impl VirtInfo {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SystemFingerprint {
     #[serde(default)]
     pub host: HostIdentity,

@@ -10,7 +10,7 @@ pub mod preflight;
 pub mod storage;
 pub mod telemetry;
 pub mod uring_policy;
-pub use measurement::build_envelope;
+pub use measurement::{build_envelope, build_envelope_with_digest};
 
 // Keep Linux parsers available for deterministic fixture tests on other hosts.
 mod linux;
