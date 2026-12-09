@@ -1,4 +1,4 @@
-mod primitives;
+pub(crate) mod primitives;
 mod sections;
 mod simple;
 mod table;

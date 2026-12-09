@@ -1,0 +1,102 @@
+[
+  {
+    "report": "epyc-7763.json",
+    "model": "AMD EPYC 7763 64-Core Processor",
+    "tier": "HighEnd",
+    "profile": "High-End",
+    "cpu_grade": "A",
+    "cpu_health": "Pass",
+    "health": "Pass",
+    "source": "GitHub Actions 48267953614 artifact 16266571427"
+  },
+  {
+    "report": "epyc-9v74.json",
+    "model": "AMD EPYC 9V74 80-Core Processor",
+    "tier": "Flagship",
+    "profile": "Flagship",
+    "cpu_grade": "S",
+    "cpu_health": "Pass",
+    "health": "Pass",
+    "source": "GitHub Actions 48267953614 artifact 16266916995"
+  },
+  {
+    "report": "xeon-6975p.json",
+    "model": "Intel(R) Xeon(R) 6975P-C",
+    "tier": "Flagship",
+    "profile": "Flagship",
+    "cpu_grade": "S",
+    "cpu_health": "Watch",
+    "health": "Watch",
+    "source": "GitHub Actions 48267953614 artifact 16267151834"
+  },
+  {
+    "report": "xeon-8573c.json",
+    "model": "INTEL(R) XEON(R) PLATINUM 8573C",
+    "tier": "Flagship",
+    "profile": "Flagship",
+    "cpu_grade": "S",
+    "cpu_health": "Pass",
+    "health": "Pass",
+    "source": "GitHub Actions 48267953614 artifact 16267215368"
+  },
+  {
+    "report": "high-cpu-psi.json",
+    "model": "AMD EPYC 7763 64-Core Processor",
+    "tier": "HighEnd",
+    "profile": "High-End",
+    "cpu_grade": "A",
+    "cpu_health": "Warn",
+    "health": "Warn",
+    "source": "GitHub Actions 48225167601 artifact 16247693160"
+  },
+  {
+    "report": "../../../../yabs-core/tests/compat_fixtures/v081-alpine.json",
+    "model": "AMD EPYC 9V45 96-Core Processor",
+    "tier": "Flagship",
+    "profile": "Apex",
+    "cpu_grade": "S+",
+    "cpu_health": "Pass",
+    "health": "Pass",
+    "source": "GitHub Actions 48267953614 artifact 16267710499, AMD EPYC 9V45"
+  },
+  {
+    "report": "../../../../yabs-core/tests/compat_fixtures/v081-macos.json",
+    "model": "Apple M4 Pro",
+    "tier": "Flagship",
+    "profile": "Flagship",
+    "cpu_grade": "S",
+    "cpu_health": "Warn",
+    "health": "Warn",
+    "source": "Apple M4 Pro native audit, commit aa099cd"
+  },
+  {
+    "report": "../../../../yabs-core/tests/compat_fixtures/v081-arm64.json",
+    "model": "Apple Silicon (ARM64)",
+    "tier": "Flagship",
+    "profile": "Flagship",
+    "cpu_grade": "S",
+    "cpu_health": "Watch",
+    "health": "Watch",
+    "source": "Linux ARM64 musl on Apple M4 Pro, Ubuntu full workloads"
+  },
+  {
+    "report": "../../../../yabs-core/tests/compat_fixtures/v081-hostile.json",
+    "model": "AMD EPYC 7763 64-Core Processor",
+    "tier": "HighEnd",
+    "profile": "High-End",
+    "cpu_grade": "A",
+    "cpu_health": "Pass",
+    "health": "Watch",
+    "source": "GitHub Actions 48267953614 artifact 16267635124, 1 CPU and 256 MiB"
+  },
+  {
+    "report": "slow-disk-512m.json",
+    "model": "Apple Silicon (ARM64)",
+    "tier": "HighEnd",
+    "profile": "High-End",
+    "cpu_grade": "A",
+    "cpu_health": "Watch",
+    "health": "Warn",
+    "source": "Linux ARM64 Docker volume, 1 CPU, 512 MiB, Linux io.max wbps=20971520 riops=200, v0.8.1-dev"
+  }
+]

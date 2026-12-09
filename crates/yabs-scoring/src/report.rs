@@ -2,7 +2,7 @@ use crate::rules::{evaluate_context, RatingContext};
 use yabs_core::bench_model::{MemoryRegion, NetworkNodeProbe, ReportV1};
 use yabs_core::envelope::IsolationMode;
 use yabs_core::model::HypervisorKind;
-use yabs_core::rating::{ScoreScale, Verdict};
+use yabs_core::rating::Verdict;
 
 /// Score a saved or live report using only its recorded measurement inputs.
 pub fn evaluate(report: &ReportV1) -> Verdict {
@@ -78,15 +78,7 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
     });
 
     evaluate_context(&RatingContext {
-        scale: report
-            .cpu
-            .score_scale
-            .unwrap_or(match report.cpu.score_label.as_str() {
-                "Geekbench 5" => ScoreScale::Geekbench5,
-                "Geekbench 6" => ScoreScale::Geekbench6,
-                "Geekbench 7" => ScoreScale::Geekbench7,
-                _ => ScoreScale::NativeIndex,
-            }),
+        scale: report.cpu.effective_score_scale(),
         single_score: report.cpu.single_core_score,
         unoptimized_cpu: report.cpu.unoptimized_native_workload(),
         cpu_max_cv_pct: [report.cpu.sc_cv_pct, report.cpu.mc_cv_pct].into_iter().flatten().reduce(f64::max),

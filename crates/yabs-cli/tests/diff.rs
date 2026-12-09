@@ -1,0 +1,274 @@
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const REPORT: &str = include_str!("../../../schema/fixtures/linux-kvm.json");
+
+struct Pair(PathBuf);
+
+impl Pair {
+    fn new(base: &Value, target: &Value) -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("yabs-diff-test-{}-{id}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        for (name, report) in [("base.json", base), ("target.json", target)] {
+            fs::write(dir.join(name), serde_json::to_vec(report).unwrap()).unwrap();
+        }
+        Self(dir)
+    }
+
+    fn run(&self, width: &str, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_yabs-ng"))
+            .args(["diff", "base.json", "target.json"])
+            .args(args)
+            .env("YABS_WIDTH", width)
+            .env("NO_COLOR", "1")
+            .current_dir(&self.0)
+            .output()
+            .unwrap()
+    }
+}
+
+impl Drop for Pair {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn cpu_pair(base_score: f64, target_score: f64, cv: Option<f64>) -> (Value, Value) {
+    let mut base: Value = serde_json::from_str(REPORT).unwrap();
+    base["cpu"]["single_core_score"] = base_score.into();
+    base["cpu"]["sc_cv_pct"] = cv.into();
+    let mut target = base.clone();
+    target["cpu"]["single_core_score"] = target_score.into();
+    (base, target)
+}
+
+fn json(output: &Output) -> Value {
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|err| {
+        panic!(
+            "{err}; stdout: {}; stderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+fn row<'a>(diff: &'a Value, key: &str) -> &'a Value {
+    diff["metrics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["key"] == key)
+        .unwrap()
+}
+
+#[test]
+fn cross_suite_never_computes_cpu_deltas() {
+    let (mut base, mut target) = cpu_pair(3800.0, 3200.0, Some(0.5));
+    base["suite_revision"] = 6.into();
+    target["suite_revision"] = 7.into();
+    let pair = Pair::new(&base, &target);
+    let output = pair.run("88", &["--json", "--fail-on-regression", "1"]);
+    assert_eq!(output.status.code(), Some(0));
+    let diff = json(&output);
+    assert_eq!(row(&diff, "cpu.single_core")["status"], "incomparable");
+    assert!(row(&diff, "cpu.single_core")["delta_pct"].is_null());
+    let text = String::from_utf8(pair.run("88", &[]).stdout).unwrap();
+    assert!(text.contains("INCOMPARABLE (suite rev 6 vs 7)"), "{text}");
+}
+
+#[test]
+fn significance_and_exit_code_use_unrounded_values() {
+    for (base, target, cv, threshold, status, exit) in [
+        (3700.0, 3760.0, Some(2.0), "1.0", "noise", 0),
+        (3700.0, 3640.0, Some(2.0), "1.0", "noise", 0),
+        (3800.0, 3200.0, Some(0.5), "10.0", "regression", 2),
+        (100.0, 97.0, None, "1.0", "noise", 0),
+        (100.0, 90.0, None, "10.0", "regression", 2),
+        (100.0, 90.0, None, "10.01", "regression", 0),
+    ] {
+        let (baseline, current) = cpu_pair(base, target, cv);
+        let pair = Pair::new(&baseline, &current);
+        let result = pair.run(
+            "88",
+            &[
+                "--mode",
+                "regression",
+                "--json",
+                "--fail-on-regression",
+                threshold,
+            ],
+        );
+        assert_eq!(
+            result.status.code(),
+            Some(exit),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let diff = json(&result);
+        let metric = row(&diff, "cpu.single_core");
+        assert_eq!(metric["status"], status);
+        let expected_band = cv.map_or(3.0, |v| 2.0 * v.hypot(v));
+        assert!((metric["noise_band_pct"].as_f64().unwrap() - expected_band).abs() < 1e-6);
+        assert_eq!(
+            diff["exit_reason"],
+            if exit == 2 {
+                "regression_threshold_met"
+            } else {
+                "ok"
+            }
+        );
+    }
+}
+
+#[test]
+fn unavailable_disk_and_frequency_stay_missing_and_bad_inputs_exit_one() {
+    let (base, mut target) = cpu_pair(3800.0, 3800.0, None);
+    target["disk"]["blocks"] = serde_json::json!([]);
+    target["disk"]["latency_4k"] = serde_json::json!([]);
+    target["disk"]["skipped_reason"] = "skipped by --skip-disk".into();
+    target["stability"]["freq_drop_pct"] =
+        serde_json::json!({"state":"unavailable","value":"unsupported_platform"});
+    let pair = Pair::new(&base, &target);
+    let output = pair.run("88", &["--json"]);
+    assert!(output.status.success());
+    let diff = json(&output);
+    for key in ["disk.4k_read_iops", "stability.freq_drop"] {
+        let metric = row(&diff, key);
+        assert!(metric["target"].is_null(), "{metric}");
+        assert!(metric["delta_pct"].is_null(), "{metric}");
+        assert_eq!(metric["status"], "unavailable");
+    }
+    for args in [
+        &["--json", "--markdown"][..],
+        &["--fail-on-regression", "NaN"][..],
+        &["--fail-on-regression", "-1"][..],
+    ] {
+        assert_eq!(pair.run("88", args).status.code(), Some(1));
+    }
+    fs::write(pair.0.join("target.json"), "{").unwrap();
+    assert_eq!(pair.run("88", &["--json"]).status.code(), Some(1));
+    fs::remove_file(pair.0.join("target.json")).unwrap();
+    assert_eq!(pair.run("88", &[]).status.code(), Some(1));
+}
+
+#[test]
+fn matching_suite_displays_cross_arch_with_a_warning() {
+    let (base, mut target) = cpu_pair(3800.0, 3200.0, Some(0.5));
+    target["system"]["arch"] = "x86_64".into();
+    let result = Pair::new(&base, &target).run("88", &["--json"]);
+    let diff = json(&result);
+    assert!(diff["envelope_checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|check| { check["field"] == "arch" && check["severity"] == "WARN" }));
+    assert!(row(&diff, "cpu.single_core")["delta_pct"].is_number());
+}
+
+#[test]
+fn snapshots() {
+    let (base, mut target) = cpu_pair(3800.0, 3200.0, Some(0.5));
+    target["system"]["cpu"]["model_name"] = "Other processor | sample".into();
+    target["disk"]["engine"] = "different disk engine".into();
+    target["verdict"]["final_title"] = "[WATCH] Recheck storage | sample".into();
+    let pair = Pair::new(&base, &target);
+    for (name, width, args) in [
+        ("diff-88.txt", "88", &[][..]),
+        ("diff-50-ascii.txt", "50", &["--ascii"][..]),
+        ("diff.md", "88", &["--markdown"][..]),
+        ("diff.json", "88", &["--json"][..]),
+    ] {
+        let output = pair.run(width, args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let actual = String::from_utf8(output.stdout).unwrap();
+        if name == "diff-50-ascii.txt" {
+            assert!(actual.is_ascii());
+        }
+        if name.ends_with(".txt") {
+            let limit: usize = width.parse().unwrap();
+            assert!(actual.lines().all(|line| line.chars().count() <= limit));
+        }
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/snapshots")
+            .join(name);
+        if std::env::var_os("UPDATE_DIFF_SNAPSHOTS").is_some() {
+            fs::write(&path, &actual).unwrap();
+        }
+        assert_eq!(actual, fs::read_to_string(&path).unwrap(), "{name}");
+    }
+}
+
+#[test]
+fn current_reader_diffs_every_historical_report() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../yabs-core/tests/compat_fixtures");
+    let target = fixtures.join("v081-ubuntu.json");
+    for entry in fs::read_dir(fixtures).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let output = Command::new(env!("CARGO_BIN_EXE_yabs-ng"))
+            .arg("diff")
+            .arg(&path)
+            .arg(&target)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}: {}",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(json(&output)["metrics"].is_array());
+    }
+}
+
+#[test]
+fn network_regression_requires_comparable_targets_and_latency_direction() {
+    let (mut base, mut target) = cpu_pair(3800.0, 3800.0, Some(0.5));
+    let node = serde_json::json!({
+        "region": "Test", "provider": "example", "host": "first.example", "port": 443,
+        "reachable": true, "rtt_ms": 20.0, "send_mbps": null, "recv_mbps": 150.0,
+        "retransmits": null, "failover_used": false, "status": "ok", "engine": "https"
+    });
+    base["network"]["offline_skipped"] = false.into();
+    target["network"]["offline_skipped"] = false.into();
+    base["network"]["nodes"] = serde_json::json!([node.clone()]);
+    let mut slower = node;
+    slower["rtt_ms"] = 40.0.into();
+    slower["host"] = "other.example".into();
+    target["network"]["nodes"] = serde_json::json!([slower]);
+    for (mode, state) in [("compare", "observed"), ("regression", "unavailable")] {
+        let pair = Pair::new(&base, &target);
+        let result = pair.run(
+            "88",
+            &["--mode", mode, "--json", "--fail-on-regression", "10"],
+        );
+        assert_eq!(result.status.code(), Some(0));
+        assert_eq!(row(&json(&result), "network.rtt")["status"], state);
+    }
+    target["network"]["nodes"][0]["host"] = "first.example".into();
+    let result = Pair::new(&base, &target).run(
+        "88",
+        &[
+            "--mode",
+            "regression",
+            "--json",
+            "--fail-on-regression",
+            "10",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(2));
+    let diff = json(&result);
+    assert_eq!(row(&diff, "network.rtt")["delta_pct"], 100.0);
+    assert_eq!(row(&diff, "network.rtt")["status"], "regression");
+}

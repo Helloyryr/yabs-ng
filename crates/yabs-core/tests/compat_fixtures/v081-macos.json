@@ -1,0 +1,2717 @@
+{
+  "schema_version": "1.4.0",
+  "tool_version": "0.8.1-dev",
+  "suite_revision": 9,
+  "envelope": {
+    "tool_version": "0.8.1-dev",
+    "run_profile": "Full",
+    "binary_sha256": "0c4e001102bffea2b53ecf7b2a7ee0bc59bde70ea90f79990e06f7de49a13536",
+    "prng_seed": 1497449043,
+    "timestamp_utc": "2026-12-09T09:14:39Z",
+    "kernel_release": "24.1.0",
+    "arch": "aarch64",
+    "isolation_mode": {
+      "SharedLightweight": {
+        "reason": "Thread affinity is unavailable on this platform"
+      }
+    },
+    "observer_cpu_overhead_pct": {
+      "state": "measured",
+      "value": 0.004
+    },
+    "cgroup_cpu_quota": null,
+    "cgroup_mem_limit_bytes": null,
+    "cpuset_effective": "unavailable",
+    "scaling_governor": "unavailable",
+    "numa_nodes": [],
+    "cpu_mitigations_hash": "unavailable",
+    "external_tools": [],
+    "redacted": true
+  },
+  "system": {
+    "host": {
+      "hostname": "[REDACTED_HOST]",
+      "primary_ip": null,
+      "ipv4_nat": false,
+      "product_uuid": null,
+      "bios_serial": null
+    },
+    "distro": "macOS 15.1",
+    "os": "macos",
+    "kernel_release": "24.1.0",
+    "clocksource": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "arch": "aarch64",
+    "uptime_secs": 0,
+    "cpu": {
+      "model_name": "Apple M4 Pro",
+      "logical_cores": 12,
+      "available_cpus": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+      ],
+      "physical_cores": 12,
+      "topology": {
+        "logical_cpus": 12,
+        "physical_cores": {
+          "state": "measured",
+          "value": 12
+        },
+        "smt_active": {
+          "state": "measured",
+          "value": false
+        },
+        "perf_levels": [
+          {
+            "name": "P",
+            "physical_cores": 8
+          },
+          {
+            "name": "E",
+            "physical_cores": 4
+          }
+        ]
+      },
+      "max_freq_mhz": null,
+      "scaling_governor": "unavailable",
+      "aes_supported": true,
+      "virt_extensions": false,
+      "avx2_supported": false,
+      "avx512_supported": false,
+      "neon_supported": true,
+      "sve_supported": false,
+      "crc32_supported": true,
+      "numa_nodes": [],
+      "mitigations_summary": "unavailable",
+      "mitigations_hash": "unavailable"
+    },
+    "memory": {
+      "total_bytes": 25769803776,
+      "available_bytes": 4363239424,
+      "swap_total_bytes": 0,
+      "cgroup_limit_bytes": null,
+      "cgroup_current_bytes": null,
+      "effective_available_bytes": 4363239424
+    },
+    "storage": {
+      "total_local_disk_bytes": 494384795648,
+      "workdir_avail_bytes": 77983584256,
+      "zfs_detected": false,
+      "zfs_recommended_min_gb": null
+    },
+    "virt": {
+      "hypervisor": "Unknown",
+      "is_container": false,
+      "virtio_balloon_present": false,
+      "ksm_enabled": false,
+      "oversell_signals": [],
+      "layers": {
+        "containers": {
+          "state": "unavailable",
+          "value": "unsupported_platform"
+        },
+        "hypervisor": {
+          "state": "permission_denied"
+        },
+        "cloud": null,
+        "resource_controls": {
+          "balloon_driver_present": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "balloon_reclaimed_bytes": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "ksm_enabled": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "ksm_sharing_pages": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "cgroup_throttled_period_pct": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          }
+        }
+      }
+    },
+    "cgroup_cpu_quota": null,
+    "cgroup_v2_path": null
+  },
+  "preflight": {
+    "cpu_engine": "native_full",
+    "cpu_threads": 12,
+    "disk_test_size_mb": 2048,
+    "disk_iodepth": 32,
+    "skip_disk": false,
+    "degraded": false,
+    "notes": []
+  },
+  "cpu": {
+    "engine": "native_full (chacha8-sha256-l3-neon)",
+    "score_label": "Native Index · NEON",
+    "score_scale": "native_index",
+    "threads_used": 12,
+    "single_core_ops_per_sec": 97749.4,
+    "multi_core_ops_per_sec": 693896.7,
+    "single_core_score": 4072.9,
+    "multi_core_score": 28912.4,
+    "scaling_ratio": 7.1,
+    "sc_cv_pct": 3.000631529591123,
+    "mc_cv_pct": 9.801210577009524,
+    "sc_iqr_pct": 4.004678874955529,
+    "mc_iqr_pct": 14.04745376326964,
+    "confidence": "Noisy",
+    "burst_score": {
+      "state": "measured",
+      "value": 28725.5
+    },
+    "sustained_p50_score": {
+      "state": "measured",
+      "value": 28954.7
+    },
+    "sustained_p95_floor_score": {
+      "state": "measured",
+      "value": 19785.5
+    },
+    "burst_to_sustained_decay_pct": {
+      "state": "measured",
+      "value": 1.4
+    },
+    "duration_secs": 30,
+    "telemetry_samples": 96,
+    "result_url": null,
+    "method": {
+      "native_kernel": "neon",
+      "optimization_level": "3",
+      "sha256_kernel": "arm_sha2",
+      "single_warmup_ms": 800,
+      "multi_warmup_ms": 800,
+      "single_window_ms": 6000,
+      "multi_window_ms": 24001,
+      "multi_throughput_cv_pct": {
+        "state": "measured",
+        "value": 9.801210577009524
+      },
+      "single_slice_scores": [
+        4075.911182707108,
+        3782.246201920891,
+        4036.992538497219,
+        3922.6968757652407,
+        4069.8725828056577,
+        4174.412720443232,
+        4139.556372022723,
+        4240.959772632721,
+        4132.264456838025,
+        3959.574156803618,
+        4149.59057649618,
+        3985.4201908155464
+      ],
+      "multi_slice_scores": [
+        31599.724962063738,
+        32172.7141593414,
+        26132.55630875711,
+        27101.15318532247,
+        31490.397591202145,
+        30117.16298676256,
+        24590.510770941928,
+        27311.880854819476,
+        28845.73362839242,
+        28422.393586755625,
+        31420.40417442129,
+        32590.337068216348,
+        31714.740194446404,
+        30089.160080051453,
+        28277.243329324967,
+        30815.048359820536,
+        25820.385106397054,
+        25371.805857229207,
+        29315.166525737975,
+        29201.06493932748,
+        29046.38961264891,
+        29972.357932630493,
+        30905.01568959506,
+        29431.49241457764,
+        31714.012770878373,
+        29088.879487225324,
+        27078.75617436631,
+        24404.585907179066,
+        24696.622959550394,
+        27499.498330323317,
+        25989.47115099372,
+        31683.02179595118,
+        28027.613609469427,
+        30856.162514756947,
+        21856.11019828908,
+        31799.114200788696,
+        31824.331023615552,
+        25183.336100293294,
+        26884.225641107685,
+        21325.896159459404,
+        28119.313236806713,
+        26402.82700745956,
+        29797.566857445196,
+        28978.993675264555,
+        27984.666705447893,
+        22612.61569210167,
+        27826.565348369895,
+        30095.83672020256
+      ]
+    }
+  },
+  "memory": {
+    "engine": "native-stream-chase (64B Sattolo)",
+    "threads_used": 12,
+    "buffer_mb": 384,
+    "seq_read_gbps": 189.37,
+    "seq_write_gbps": 183.48,
+    "seq_copy_gbps": 203.62,
+    "l1_lat_ns": 1.76,
+    "l2_lat_ns": 85.82,
+    "l3_lat_ns": null,
+    "dram_lat_ns": 187.44,
+    "l3_bypassed": true,
+    "skipped_reason": null,
+    "method": {
+      "available_memory_bytes": 4363239424,
+      "allocation_budget_bytes": 1090797568,
+      "dram_target_bytes": 67108864,
+      "bytes_per_bandwidth_array": 402653184,
+      "bandwidth_llc_bytes": 37748736,
+      "bandwidth_target_array_bytes": 402653184,
+      "latency_cpu": null,
+      "cache": {
+        "l1d_bytes": 131072,
+        "l2_bytes": 16777216,
+        "llc_bytes": 16777216,
+        "llc_level": 2
+      },
+      "latency": [
+        {
+          "working_set_bytes": 16384,
+          "region": "l1",
+          "latency_ns": 1.57,
+          "min_latency_ns": 1.52,
+          "max_latency_ns": 1.59,
+          "transition_ratio": null,
+          "thp_advice": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "thp_pmd_bytes_before": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "thp_pmd_bytes": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          }
+        },
+        {
+          "working_set_bytes": 65536,
+          "region": "l1",
+          "latency_ns": 1.67,
+          "min_latency_ns": 1.58,
+          "max_latency_ns": 1.99,
+          "transition_ratio": null,
+          "thp_advice": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "thp_pmd_bytes_before": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "thp_pmd_bytes": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          }
+        },
+        {
+          "working_set_bytes": 131072,
+          "region": "l1",
+          "latency_ns": 1.76,
+          "min_latency_ns": 1.73,
+          "max_latency_ns": 1.78,
+          "transition_ratio": null,
+          "thp_advice": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "thp_pmd_bytes_before": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "thp_pmd_bytes": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          }
+        },
+        {
+          "working_set_bytes": 2097152,
+          "region": "l2",
+          "latency_ns": 11.21,
+          "min_latency_ns": 8.04,
+          "max_latency_ns": 23.3,
+          "transition_ratio": null,
+          "thp_advice": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "thp_pmd_bytes_before": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "thp_pmd_bytes": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          }
+        },
+        {
+          "working_set_bytes": 8454144,
+          "region": "l2",
+          "latency_ns": 45.06,
+          "min_latency_ns": 37.36,
+          "max_latency_ns": 50.49,
+          "transition_ratio": null,
+          "thp_advice": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "thp_pmd_bytes_before": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "thp_pmd_bytes": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          }
+        },
+        {
+          "working_set_bytes": 16777216,
+          "region": "l2",
+          "latency_ns": 85.82,
+          "min_latency_ns": 81.78,
+          "max_latency_ns": 87.11,
+          "transition_ratio": null,
+          "thp_advice": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "thp_pmd_bytes_before": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "thp_pmd_bytes": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          }
+        },
+        {
+          "working_set_bytes": 67108864,
+          "region": "dram",
+          "latency_ns": 187.44,
+          "min_latency_ns": 118.18,
+          "max_latency_ns": 198.07,
+          "transition_ratio": null,
+          "thp_advice": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "thp_pmd_bytes_before": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          },
+          "thp_pmd_bytes": {
+            "state": "unavailable",
+            "value": "unsupported_platform"
+          }
+        }
+      ]
+    }
+  },
+  "stability": {
+    "avg_steal_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "p95_steal_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "max_steal_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "steal_over_5_time_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "steal_over_5_secs": 0,
+    "cgroup_throttled_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "psi_cpu_some_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "idle_cpu_psi_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "single_core_cpu_psi_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "multi_core_cpu_psi_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "cpu_psi_capacity": 12.0,
+    "psi_mem_some_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "psi_io_some_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "freq_drop_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "burst_to_sustained_decay_pct": {
+      "state": "measured",
+      "value": 1.3886722142636645
+    },
+    "sustained_p95_floor_drop_pct": {
+      "state": "measured",
+      "value": 31.667397537148865
+    },
+    "sustained_jitter_bad_samples": 4,
+    "balloon_or_ksm_detected": false
+  },
+  "telemetry_series": [
+    {
+      "elapsed_ms": 256,
+      "interval_us": 256157,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 31764.4
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 506,
+      "interval_us": 249955,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 31431.0
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 757,
+      "interval_us": 251753,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 32365.1
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 1008,
+      "interval_us": 250163,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 31979.1
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 1256,
+      "interval_us": 248044,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 31511.9
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 1504,
+      "interval_us": 248208,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 20756.8
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 1758,
+      "interval_us": 253942,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 26214.6
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 2005,
+      "interval_us": 246787,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 28013.4
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 2257,
+      "interval_us": 252059,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 29962.6
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 2511,
+      "interval_us": 254307,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 33004.7
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 2751,
+      "interval_us": 240486,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 32877.9
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 3007,
+      "interval_us": 255632,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 27520.0
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 3254,
+      "interval_us": 247021,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 26937.0
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 3503,
+      "interval_us": 249268,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 22265.2
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 3753,
+      "interval_us": 249922,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 25672.0
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 4003,
+      "interval_us": 250129,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 28950.4
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 4256,
+      "interval_us": 252318,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 28346.5
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 4507,
+      "interval_us": 251084,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 29347.4
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 4755,
+      "interval_us": 248474,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 26865.3
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 5007,
+      "interval_us": 251824,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 29958.8
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 5253,
+      "interval_us": 245932,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 30599.2
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 5503,
+      "interval_us": 250009,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 32228.2
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 5752,
+      "interval_us": 249374,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 33479.8
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 6005,
+      "interval_us": 253096,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 31713.9
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 6253,
+      "interval_us": 247659,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 31437.0
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 6501,
+      "interval_us": 247936,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 31992.1
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 6757,
+      "interval_us": 256303,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 31214.4
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 7012,
+      "interval_us": 254202,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 28954.7
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 7257,
+      "interval_us": 245420,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 28635.3
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 7504,
+      "interval_us": 246884,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 27921.3
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 7756,
+      "interval_us": 251660,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 33012.8
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 8004,
+      "interval_us": 248204,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 28586.7
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 8258,
+      "interval_us": 254356,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 24431.6
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 8508,
+      "interval_us": 249574,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 27235.7
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 8757,
+      "interval_us": 249279,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 27782.8
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 9009,
+      "interval_us": 252551,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 22992.1
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 9255,
+      "interval_us": 245862,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 29222.4
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 9510,
+      "interval_us": 254391,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 29404.9
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 9752,
+      "interval_us": 242491,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 29887.0
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 10001,
+      "interval_us": 249055,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 28533.2
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 10253,
+      "interval_us": 252026,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 28067.2
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 10507,
+      "interval_us": 253820,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 30018.6
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 10756,
+      "interval_us": 248441,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 29611.3
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 11005,
+      "interval_us": 249351,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 30332.1
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 11258,
+      "interval_us": 252645,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 32463.2
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 11507,
+      "interval_us": 249280,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 29325.8
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 11757,
+      "interval_us": 249951,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 27340.0
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 12004,
+      "interval_us": 247011,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 31547.9
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 12253,
+      "interval_us": 249617,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 33461.9
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 12501,
+      "interval_us": 247608,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 29951.9
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 12760,
+      "interval_us": 258694,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 30244.2
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 13005,
+      "interval_us": 244763,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 27867.8
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 13277,
+      "interval_us": 272250,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 26726.7
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 13504,
+      "interval_us": 227059,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 27500.9
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 13753,
+      "interval_us": 249202,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 29063.4
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 14004,
+      "interval_us": 251346,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 19785.5
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 14254,
+      "interval_us": 249443,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 21763.2
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 14504,
+      "interval_us": 250018,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 27623.3
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 14760,
+      "interval_us": 255776,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 25716.5
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 15004,
+      "interval_us": 244221,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 29366.8
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 15255,
+      "interval_us": 250801,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 27433.4
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 15504,
+      "interval_us": 249222,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 24536.4
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 15754,
+      "interval_us": 249787,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 30941.0
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 16004,
+      "interval_us": 250260,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 32423.6
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 16253,
+      "interval_us": 249570,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 29600.2
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 16504,
+      "interval_us": 250425,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 26460.4
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 16754,
+      "interval_us": 250062,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 30329.8
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 17005,
+      "interval_us": 250832,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 31380.9
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 17267,
+      "interval_us": 261743,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 24619.6
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 17502,
+      "interval_us": 235494,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 18784.6
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 17754,
+      "interval_us": 251848,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 30525.0
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 18003,
+      "interval_us": 249319,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 33086.1
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 18254,
+      "interval_us": 250838,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 31342.9
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 18504,
+      "interval_us": 250089,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 32307.2
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 18754,
+      "interval_us": 249948,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 31131.8
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 19004,
+      "interval_us": 249999,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 19236.1
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 19254,
+      "interval_us": 250021,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 27927.0
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 19504,
+      "interval_us": 250012,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 25841.4
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 19755,
+      "interval_us": 250441,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 19725.2
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 20004,
+      "interval_us": 249749,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 22931.0
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 20254,
+      "interval_us": 250046,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 27608.3
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 20510,
+      "interval_us": 255514,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 28619.4
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 20755,
+      "interval_us": 244725,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 26433.8
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 21005,
+      "interval_us": 250121,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 26372.6
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 21253,
+      "interval_us": 248120,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 28063.0
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 21505,
+      "interval_us": 252111,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 31504.6
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 21755,
+      "interval_us": 250543,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 29889.7
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 22006,
+      "interval_us": 250084,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 28066.6
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 22256,
+      "interval_us": 250021,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 31036.1
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 22504,
+      "interval_us": 248502,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 24914.6
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 22754,
+      "interval_us": 249695,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 22155.0
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 23001,
+      "interval_us": 247638,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 23074.0
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 23256,
+      "interval_us": 254270,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 27405.3
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 23502,
+      "interval_us": 246199,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 28261.7
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 23750,
+      "interval_us": 247640,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 29417.7
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    },
+    {
+      "elapsed_ms": 24001,
+      "interval_us": 251838,
+      "steal_pct": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 30762.7
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "cgroup_throttled_ms": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      }
+    }
+  ],
+  "verdict": {
+    "tier": "Flagship",
+    "tier_name": "Flagship",
+    "short_label": "Flagship",
+    "archetype": "All-Round",
+    "scorecard": {
+      "cpu": {
+        "grade": "S",
+        "health": "Warn",
+        "detail": "SC 4073"
+      },
+      "memory": {
+        "grade": "S",
+        "health": "Pass",
+        "detail": "203.6 GB/s"
+      },
+      "disk": {
+        "grade": "A",
+        "health": "Pass",
+        "detail": "4K 46.3k IOPS"
+      },
+      "network": {
+        "grade": "-",
+        "health": "Skip",
+        "detail": "offline"
+      }
+    },
+    "downgraded": true,
+    "final_title": "Flagship · [WARN] High Jitter (Stability Downgraded)",
+    "warnings": [
+      "Sustained throughput floor was 31.7% below P50 (4 degraded samples)"
+    ],
+    "watches": [
+      "High measurement variance (±9.8% CV) — noisy host or turbo fluctuation"
+    ],
+    "notes": [],
+    "recommended_uses": "Fault-tolerant / non-critical batch or background tasks only; avoid latency-sensitive databases or low-latency services due to active host/storage contention"
+  },
+  "disk": {
+    "engine": "native-direct-mt (incompressible-chacha8)",
+    "adaptive_profile": {
+      "requested_mib": 1024,
+      "actual_mib": 1024,
+      "estimated_write_mbps": {
+        "state": "measured",
+        "value": 696.9500591882731
+      },
+      "estimated_read_iops": {
+        "state": "measured",
+        "value": 2017657.3446044528
+      },
+      "speed_class": "standard",
+      "adaptive_downscaled": false,
+      "space_limited": false
+    },
+    "queue_depth": "4K QD=8, depth varies by workload",
+    "effective_iodepth": 8,
+    "engine_tier": "NativeMt",
+    "test_file_size_mb": 1024,
+    "direct_io_requested": true,
+    "direct_io_effective": true,
+    "psi_io_some_pct": {
+      "state": "unavailable",
+      "value": "unsupported_platform"
+    },
+    "skipped_reason": null,
+    "blocks": [
+      {
+        "block_size": "4K",
+        "read_bw_mbps": 94.59,
+        "write_bw_mbps": 95.1,
+        "read_iops": 23094.5,
+        "write_iops": 23216.9,
+        "latency_p50_ms": 0.11,
+        "latency_p99_ms": 0.43,
+        "effective_iodepth": 8,
+        "engine_tier": "NativeMt",
+        "access_pattern": "random"
+      },
+      {
+        "block_size": "64K",
+        "read_bw_mbps": 913.33,
+        "write_bw_mbps": 913.83,
+        "read_iops": 13936.4,
+        "write_iops": 13943.9,
+        "latency_p50_ms": 0.29,
+        "latency_p99_ms": 0.75,
+        "effective_iodepth": 8,
+        "engine_tier": "NativeMt",
+        "access_pattern": "random"
+      },
+      {
+        "block_size": "512K",
+        "read_bw_mbps": 1424.11,
+        "write_bw_mbps": 1429.09,
+        "read_iops": 2716.3,
+        "write_iops": 2725.8,
+        "latency_p50_ms": 0.76,
+        "latency_p99_ms": 4.83,
+        "effective_iodepth": 8,
+        "engine_tier": "NativeMt",
+        "access_pattern": "random"
+      },
+      {
+        "block_size": "1M",
+        "read_bw_mbps": 852.81,
+        "write_bw_mbps": 900.53,
+        "read_iops": 813.3,
+        "write_iops": 858.8,
+        "latency_p50_ms": 1.01,
+        "latency_p99_ms": 28.54,
+        "effective_iodepth": 4,
+        "engine_tier": "NativeMt",
+        "access_pattern": "random"
+      }
+    ],
+    "latency_4k": [
+      {
+        "iodepth": 1,
+        "p50_ms": 0.08,
+        "p99_ms": 0.37,
+        "operations": 20057
+      },
+      {
+        "iodepth": 4,
+        "p50_ms": 0.09,
+        "p99_ms": 0.34,
+        "operations": 33783
+      }
+    ]
+  },
+  "network": {
+    "offline_skipped": true,
+    "iperf3_used": false,
+    "note": null,
+    "nodes": [],
+    "local_stack": {
+      "congestion_control": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "default_qdisc": {
+        "state": "unavailable",
+        "value": "unsupported_platform"
+      },
+      "active_mtu": {
+        "state": "measured",
+        "value": [
+          {
+            "interface": "anpi0",
+            "mtu": 1500
+          },
+          {
+            "interface": "anpi1",
+            "mtu": 1500
+          },
+          {
+            "interface": "anpi2",
+            "mtu": 1500
+          },
+          {
+            "interface": "ap1",
+            "mtu": 1500
+          },
+          {
+            "interface": "awdl0",
+            "mtu": 1500
+          },
+          {
+            "interface": "bridge0",
+            "mtu": 1500
+          },
+          {
+            "interface": "en0",
+            "mtu": 1500
+          },
+          {
+            "interface": "en1",
+            "mtu": 1500
+          },
+          {
+            "interface": "en2",
+            "mtu": 1500
+          },
+          {
+            "interface": "en3",
+            "mtu": 1500
+          },
+          {
+            "interface": "en4",
+            "mtu": 1500
+          },
+          {
+            "interface": "en5",
+            "mtu": 1500
+          },
+          {
+            "interface": "en6",
+            "mtu": 1500
+          },
+          {
+            "interface": "en7",
+            "mtu": 1500
+          },
+          {
+            "interface": "llw0",
+            "mtu": 1500
+          },
+          {
+            "interface": "utun0",
+            "mtu": 1500
+          },
+          {
+            "interface": "utun1",
+            "mtu": 1380
+          },
+          {
+            "interface": "utun2",
+            "mtu": 2000
+          },
+          {
+            "interface": "utun3",
+            "mtu": 1000
+          },
+          {
+            "interface": "utun4",
+            "mtu": 1380
+          },
+          {
+            "interface": "utun5",
+            "mtu": 1380
+          }
+        ]
+      },
+      "ipv4_route": {
+        "state": "unavailable",
+        "value": "not_applicable"
+      },
+      "ipv6_route": {
+        "state": "unavailable",
+        "value": "not_applicable"
+      }
+    }
+  },
+  "timings": {
+    "preflight_ms": 13,
+    "cpu_ms": 31627,
+    "memory_ms": 1544,
+    "disk_ms": 12636,
+    "network_ms": 0,
+    "total_ms": 45821,
+    "budget_capped": false,
+    "stages": [
+      {
+        "stage": "preflight",
+        "state": "completed",
+        "elapsed_ms": 12
+      },
+      {
+        "stage": "cpu",
+        "state": "completed",
+        "elapsed_ms": 31627
+      },
+      {
+        "stage": "memory",
+        "state": "completed",
+        "elapsed_ms": 1544
+      },
+      {
+        "stage": "disk_probe",
+        "state": "completed",
+        "elapsed_ms": 469
+      },
+      {
+        "stage": "disk",
+        "state": "completed",
+        "elapsed_ms": 12103
+      },
+      {
+        "stage": "network",
+        "state": "skipped",
+        "elapsed_ms": 0
+      }
+    ]
+  }
+}

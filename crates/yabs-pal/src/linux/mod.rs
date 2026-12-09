@@ -3,7 +3,7 @@ mod cloud;
 pub mod cpu;
 pub mod virt;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub(super) fn fingerprint(workdir: &std::path::Path) -> yabs_core::model::SystemFingerprint {
     use crate::{identity, storage};
     use std::fs;
@@ -42,7 +42,7 @@ pub(super) fn fingerprint(workdir: &std::path::Path) -> yabs_core::model::System
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn read_os_pretty_name() -> String {
     use std::fs;
     if let Ok(content) = fs::read_to_string("/etc/os-release") {

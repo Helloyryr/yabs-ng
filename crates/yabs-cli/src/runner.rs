@@ -326,7 +326,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
             reason: "CPU affinity could not be verified for every benchmark thread".into(),
         };
     }
-    if cfg!(target_os = "macos") {
+    if !cfg!(target_os = "linux") {
         let unsupported = Metric::Unavailable(UnavailReason::UnsupportedPlatform);
         let stability = &mut tel_report.summary;
         stability.avg_steal_pct = unsupported;

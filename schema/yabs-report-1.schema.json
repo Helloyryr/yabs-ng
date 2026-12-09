@@ -450,7 +450,22 @@
           "properties": {
             "congestion_control": { "$ref": "#/definitions/observation" },
             "default_qdisc": { "$ref": "#/definitions/observation" },
-            "active_mtu": { "$ref": "#/definitions/observation" },
+            "active_mtu": {
+              "allOf": [
+                { "$ref": "#/definitions/observation" },
+                {
+                  "if": { "properties": { "state": { "const": "measured" } } },
+                  "then": { "properties": { "value": { "type": "array", "items": {
+                    "type": "object",
+                    "required": ["interface", "mtu"],
+                    "properties": {
+                      "interface": { "type": "string" },
+                      "mtu": { "$ref": "#/definitions/count" }
+                    }
+                  } } } }
+                }
+              ]
+            },
             "ipv4_route": { "$ref": "#/definitions/observation" },
             "ipv6_route": { "$ref": "#/definitions/observation" }
           }

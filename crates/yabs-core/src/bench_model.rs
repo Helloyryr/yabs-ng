@@ -133,6 +133,15 @@ impl Confidence {
 }
 
 impl CpuBenchResult {
+    pub fn effective_score_scale(&self) -> ScoreScale {
+        self.score_scale.unwrap_or(match self.score_label.as_str() {
+            "Geekbench 5" => ScoreScale::Geekbench5,
+            "Geekbench 6" => ScoreScale::Geekbench6,
+            "Geekbench 7" => ScoreScale::Geekbench7,
+            _ => ScoreScale::NativeIndex,
+        })
+    }
+
     pub fn optimization_level(&self) -> Option<&str> {
         self.method.as_ref()?.optimization_level.as_deref()
     }

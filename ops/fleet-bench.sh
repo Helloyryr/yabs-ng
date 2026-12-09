@@ -3,8 +3,8 @@
 # Exit codes from yabs-ng:
 #   0 = pass
 #   2 = stability downgrade gate triggered
-#   3 = BREAKING MeasurementEnvelope drift detected
-#   5 = performance regression detected
+#   diff 1 = invalid input or BREAKING envelope with --fail-on-drift
+#   diff 2 = significant performance regression
 set -euo pipefail
 
 BASELINE="${1:?usage: $0 <baseline.json> <hosts.txt> [remote_bin]}"
@@ -38,7 +38,7 @@ while IFS= read -r host; do
   fi
 
   set +e
-  "${LOCAL_BIN}" diff "${BASELINE}" "${out}" --fail-on-drift --fail-on-regression
+  "${LOCAL_BIN}" diff "${BASELINE}" "${out}" --mode regression --fail-on-drift --fail-on-regression 10
   drc=$?
   set -e
   if [[ $drc -ne 0 ]]; then

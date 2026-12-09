@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, codex/v0.8.0-metrology, codex/v0.8.1-survival]
+    branches: [main, codex/v0.8.0-metrology, codex/v0.8.1-survival, codex/v0.8.2-diff]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -21,6 +21,32 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  compatibility-and-bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Schema and POSIX tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-jsonschema shellcheck busybox
+      - name: ShellCheck and POSIX bootstrap under dash and BusyBox ash
+        run: |
+          sh -n run.sh
+          shellcheck -s sh run.sh
+          dash ops/check_bootstrap.sh
+          YABS_TEST_BUSYBOX=1 busybox ash ops/check_bootstrap.sh
+      - name: PAL boundary on FreeBSD
+        run: |
+          rustup target add x86_64-unknown-freebsd
+          cargo check -p yabs-pal --all-targets --target x86_64-unknown-freebsd --locked
+      - name: Schema declarations and historical fixtures
+        run: |
+          /usr/bin/python3 ops/test_report_contract.py
+          for report in schema/fixtures/*.json crates/yabs-core/tests/compat_fixtures/*.json crates/yabs-scoring/tests/fixtures/anchors/*.json; do
+            test "${report##*/}" != index.json || continue
+            /usr/bin/python3 ops/verify_report_contract.py --strict-fields "$report"
+          done
+
   macos-basics:
     runs-on: macos-15
     steps:
@@ -39,7 +65,7 @@ jobs:
           "$RUNNER_TEMP/yabs-schema/bin/pip" install 'jsonschema>=4,<5'
           for view in simple audit; do
             YABS_WIDTH=88 target/release/yabs-ng run "--$view" --offline --skip-disk --cpu-secs 2 --color never --json-out "$RUNNER_TEMP/mac-$view.json" > "$RUNNER_TEMP/mac-$view.txt"
-            "$RUNNER_TEMP/yabs-schema/bin/python" ops/verify_report_contract.py "$RUNNER_TEMP/mac-$view.json" --terminal "$RUNNER_TEMP/mac-$view.txt" --platform macos --native-kernel neon
+            "$RUNNER_TEMP/yabs-schema/bin/python" ops/verify_report_contract.py "$RUNNER_TEMP/mac-$view.json" --terminal "$RUNNER_TEMP/mac-$view.txt" --platform macos --native-kernel neon --strict-fields
           done
           python3 - "$RUNNER_TEMP/mac-simple.json" "$RUNNER_TEMP/mac-audit.txt" <<'PY'
           import json, sys
@@ -100,7 +126,7 @@ jobs:
                 exit 1
               fi
               if ! result=$(/usr/bin/python3 ops/verify_report_contract.py "$work/out/$name.json" \
-                --terminal "$work/out/$name.txt" --width "$width" --disk-dir "$work/test" --full --platform linux 2>&1); then
+                --terminal "$work/out/$name.txt" --width "$width" --disk-dir "$work/test" --full --platform linux --strict-fields 2>&1); then
                 printf '::error title=%s::%s\n' "$name" "${result//$'\n'/%0A}"
                 exit 1
               fi
@@ -467,7 +493,7 @@ jobs:
             test "$elapsed" -lt 45
             test "$oom_killed" = false
             /usr/bin/python3 ops/verify_report_contract.py "$base/results/$mode.json" \
-              --terminal "$base/results/$mode.txt" --width 88 --disk-dir "$base/work" --platform linux
+              --terminal "$base/results/$mode.txt" --width 88 --disk-dir "$base/work" --platform linux --strict-fields
             python3 - "$base/results/$mode.json" "$base/results/$mode.memory-events" <<'PY'
           import json, sys
           from pathlib import Path
@@ -541,7 +567,13 @@ jobs:
           YABS_WIDTH=88 ./dist/yabs-ng-aarch64-unknown-linux-musl run --audit --offline --skip-disk --cpu-secs 2 --color never --json-out "$RUNNER_TEMP/arm64-report.json" > "$RUNNER_TEMP/arm64-audit.txt"
           grep -q aarch64 "$RUNNER_TEMP/arm64-audit.txt"
           grep -q NEON "$RUNNER_TEMP/arm64-audit.txt"
-          /usr/bin/python3 ops/verify_report_contract.py "$RUNNER_TEMP/arm64-report.json" --terminal "$RUNNER_TEMP/arm64-audit.txt" --platform linux --native-kernel neon
+          /usr/bin/python3 ops/verify_report_contract.py "$RUNNER_TEMP/arm64-report.json" --terminal "$RUNNER_TEMP/arm64-audit.txt" --platform linux --native-kernel neon --strict-fields
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arm64-native-report
+          path: |
+            ${{ runner.temp }}/arm64-report.json
+            ${{ runner.temp }}/arm64-audit.txt
 
   ci-summary:
     needs: [test-and-repro, distro-matrix]

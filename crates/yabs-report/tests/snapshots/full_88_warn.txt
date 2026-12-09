@@ -1,5 +1,5 @@
 ╭──────────────────────────────────────────────────────────────────────────────────────╮
-│  YABS-NG v0.8.1-dev [Full] · Performance Instrument            2026-12-07 02:00 UTC  │
+│  YABS-NG v0.8.2-dev [Full] · Performance Instrument            2026-12-07 02:00 UTC  │
 │  Mode: Net-iperf3 (No-Upload)    │ Privacy: Redacted   │ Seed: 0x59414253            │
 ╰──────────────────────────────────────────────────────────────────────────────────────╯
 
