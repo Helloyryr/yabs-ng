@@ -15,6 +15,10 @@ use yabs_core::rating::{
 use yabs_report::style::visible_width;
 use yabs_report::terminal::{render_terminal_with_options, RenderOptions, TerminalView};
 
+// A snapshot renders a fixed report, including the version used to produce it.
+// Banner text and padding depend on the width of this value.
+const FIXTURE_TOOL_VERSION: &str = "0.8.2";
+
 fn snapshot_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -64,10 +68,10 @@ fn assert_snapshot(name: &str, actual: &str) {
 fn quick_pass_fixture() -> ReportV1 {
     ReportV1 {
         schema_version: yabs_core::bench_model::REPORT_SCHEMA_VERSION.into(),
-        tool_version: env!("CARGO_PKG_VERSION").into(),
+        tool_version: FIXTURE_TOOL_VERSION.into(),
         suite_revision: yabs_core::bench_model::SUITE_REVISION,
         envelope: MeasurementEnvelope {
-            tool_version: env!("CARGO_PKG_VERSION").to_string(),
+            tool_version: FIXTURE_TOOL_VERSION.into(),
             run_profile: "Quick".to_string(),
             binary_sha256: "088570f3111122223333444455556666777788889999aaaabbbbccccdddd572b"
                 .to_string(),
