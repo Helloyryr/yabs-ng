@@ -25,6 +25,11 @@ fn short_budget_returns_partial_json_and_never_implicitly_enables_network() {
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["network"]["offline_skipped"], true);
     assert_eq!(report["timings"]["budget_capped"], true);
+    if cfg!(target_os = "macos") {
+        for field in ["avg_steal_pct", "cgroup_throttled_pct", "psi_cpu_some_pct"] {
+            assert_eq!(report["stability"][field]["value"], "unsupported_platform");
+        }
+    }
     assert!(report["timings"]["stages"]
         .as_array()
         .unwrap()

@@ -59,7 +59,7 @@ pub(super) fn render(
     if let Some(cv) = cpu.mc_cv_pct.filter(|cv| *cv >= 6.0) {
         multi.push_str(&format!(" (±{cv:.1}% CV)"));
     }
-    let scores = if cpu.score_label == "N/A" {
+    let scores = if cpu.single_core_score <= 0.0 {
         "Benchmark unavailable".into()
     } else if cpu.threads_used == 0 {
         format!("{single}{}Multi N/A [{}]", ctx.sep, cpu.score_label)

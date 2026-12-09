@@ -229,7 +229,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
 
     // Phase 2: CPU Benchmark
     let cpu_t0 = Instant::now();
-    let (cpu_res, tel_report) = if host_unavailable {
+    let (cpu_res, mut tel_report) = if host_unavailable {
         budget.record("cpu", preflight_state, cpu_t0.elapsed());
         unmeasured_cpu()
     } else if let Some(gb_ver) = gb {
@@ -325,6 +325,18 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         envelope.isolation_mode = IsolationMode::SharedCoreBestEffort {
             reason: "CPU affinity could not be verified for every benchmark thread".into(),
         };
+    }
+    if cfg!(target_os = "macos") {
+        let unsupported = Metric::Unavailable(UnavailReason::UnsupportedPlatform);
+        let stability = &mut tel_report.summary;
+        stability.avg_steal_pct = unsupported;
+        stability.p95_steal_pct = unsupported;
+        stability.max_steal_pct = unsupported;
+        stability.steal_over_5_time_pct = unsupported;
+        stability.cgroup_throttled_pct = unsupported;
+        stability.psi_cpu_some_pct = unsupported;
+        stability.psi_mem_some_pct = unsupported;
+        stability.psi_io_some_pct = unsupported;
     }
     envelope.observer_cpu_overhead_pct = tel_report
         .observer_cpu_overhead_pct
@@ -627,12 +639,5 @@ fn unmeasured_cpu() -> (CpuBenchResult, yabs_telemetry::stats::TelemetryReport) 
         score_label: "N/A".into(),
         ..Default::default()
     };
-    let mut telemetry = summarize(Vec::new(), false, Metric::default(), false);
-    if cfg!(target_os = "macos") {
-        let unavailable = Metric::Unavailable(UnavailReason::UnsupportedPlatform);
-        telemetry.summary.avg_steal_pct = unavailable;
-        telemetry.summary.psi_cpu_some_pct = unavailable;
-        telemetry.summary.cgroup_throttled_pct = unavailable;
-    }
-    (cpu, telemetry)
+    (cpu, summarize(Vec::new(), false, Metric::default(), false))
 }
