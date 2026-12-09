@@ -64,10 +64,10 @@ fn assert_snapshot(name: &str, actual: &str) {
 fn quick_pass_fixture() -> ReportV1 {
     ReportV1 {
         schema_version: yabs_core::bench_model::REPORT_SCHEMA_VERSION.into(),
-        tool_version: "1.0.1".into(),
+        tool_version: env!("CARGO_PKG_VERSION").into(),
         suite_revision: yabs_core::bench_model::SUITE_REVISION,
         envelope: MeasurementEnvelope {
-            tool_version: "1.0.1".to_string(),
+            tool_version: env!("CARGO_PKG_VERSION").to_string(),
             run_profile: "Quick".to_string(),
             binary_sha256: "088570f3111122223333444455556666777788889999aaaabbbbccccdddd572b"
                 .to_string(),
@@ -182,6 +182,7 @@ fn quick_pass_fixture() -> ReportV1 {
             method: None,
         },
         memory: Some(MemoryBenchResult {
+            unavailable_reason: None,
             engine: "native-stream-chase (64B Sattolo)".to_string(),
             threads_used: 1,
             buffer_mb: 16,
@@ -255,6 +256,9 @@ fn quick_pass_fixture() -> ReportV1 {
                     .to_string(),
         },
         disk: DiskBenchResult {
+            adaptive_profile: None,
+            unavailable_reason: None,
+            engine_fallback_reason: None,
             latency_4k: vec![yabs_core::bench_model::DiskLatencyProbe {
                 iodepth: 1,
                 p50_ms: 0.18,
@@ -322,6 +326,8 @@ fn quick_pass_fixture() -> ReportV1 {
             ],
         },
         network: NetworkBenchResult {
+            unverified: None,
+            local_stack: None,
             offline_skipped: false,
             iperf3_used: false,
             note: Some(
@@ -330,6 +336,8 @@ fn quick_pass_fixture() -> ReportV1 {
             ),
             nodes: vec![
                 NetworkNodeProbe {
+                    rtt: None,
+                    engine: None,
                     region: "EU-West".to_string(),
                     provider: "Clouvider".to_string(),
                     host: "lon.speedtest.clouvider.net".to_string(),
@@ -345,6 +353,8 @@ fn quick_pass_fixture() -> ReportV1 {
                     status: "rtt/v6".to_string(),
                 },
                 NetworkNodeProbe {
+                    rtt: None,
+                    engine: None,
                     region: "US-East".to_string(),
                     provider: "Leaseweb".to_string(),
                     host: "speedtest.nyc1.us.leaseweb.net".to_string(),
@@ -360,6 +370,8 @@ fn quick_pass_fixture() -> ReportV1 {
                     status: "rtt/v6".to_string(),
                 },
                 NetworkNodeProbe {
+                    rtt: None,
+                    engine: None,
                     region: "AP-East".to_string(),
                     provider: "Leaseweb".to_string(),
                     host: "speedtest.sin1.sg.leaseweb.net".to_string(),
@@ -383,6 +395,7 @@ fn quick_pass_fixture() -> ReportV1 {
             disk_ms: 10_300,
             network_ms: 181,
             total_ms: 22_400,
+            ..Default::default()
         },
     }
 }
@@ -452,6 +465,7 @@ fn full_warn_fixture() -> ReportV1 {
         cloud: None,
         additional_cloud: None,
         resource_controls: yabs_core::model::ResourceControls {
+            cgroup_cpu_unlimited: None,
             balloon_driver_present: Metric::Measured(true),
             balloon_reclaimed_bytes: Metric::default(),
             ksm_enabled: Metric::Measured(false),
@@ -472,6 +486,7 @@ fn full_warn_fixture() -> ReportV1 {
     r.cpu.duration_secs = 30;
 
     r.memory = Some(MemoryBenchResult {
+        unavailable_reason: None,
         engine: "native-stream-chase (64B Sattolo)".to_string(),
         threads_used: 4,
         buffer_mb: 64,
@@ -485,6 +500,7 @@ fn full_warn_fixture() -> ReportV1 {
         l3_bypassed: Some(true),
         skipped_reason: None,
         method: Some(yabs_core::bench_model::MemoryMethod {
+            pmd_alignment_bytes: None,
             available_memory_bytes: Some(4096 << 20),
             allocation_budget_bytes: 1024 << 20,
             dram_target_bytes: 128 << 20,
@@ -530,7 +546,7 @@ fn full_warn_fixture() -> ReportV1 {
         .map(|(i, &st)| TelemetryPoint {
             elapsed_ms: ((i + 1) * 1000) as u64,
             interval_us: 1_000_000,
-            steal_pct: Metric::Measured(f64::from(st)),
+            steal_pct: Metric::Measured(st),
             ops_score: Metric::Measured(4800.0),
             avg_freq_mhz: Metric::Measured(2510),
             cgroup_throttled_ms: Metric::Measured(0.0),
@@ -544,11 +560,15 @@ fn full_warn_fixture() -> ReportV1 {
     r.disk.blocks[3].latency_p99_ms = 354.42;
 
     r.network = NetworkBenchResult {
+        unverified: None,
+        local_stack: None,
         offline_skipped: false,
         iperf3_used: true,
         note: None,
         nodes: vec![
             NetworkNodeProbe {
+                rtt: None,
+                engine: None,
                 region: "EU-West".to_string(),
                 provider: "Clouvider".to_string(),
                 host: "lon.speedtest.clouvider.net".to_string(),
@@ -564,6 +584,8 @@ fn full_warn_fixture() -> ReportV1 {
                 status: "partial/v4".to_string(),
             },
             NetworkNodeProbe {
+                rtt: None,
+                engine: None,
                 region: "US-East".to_string(),
                 provider: "Leaseweb".to_string(),
                 host: "speedtest.nyc1.us.leaseweb.net".to_string(),
@@ -579,6 +601,8 @@ fn full_warn_fixture() -> ReportV1 {
                 status: "ok/v4".to_string(),
             },
             NetworkNodeProbe {
+                rtt: None,
+                engine: None,
                 region: "AP-East".to_string(),
                 provider: "Leaseweb".to_string(),
                 host: "speedtest.sin1.sg.leaseweb.net".to_string(),
@@ -650,6 +674,7 @@ fn full_warn_fixture() -> ReportV1 {
         disk_ms: 16_400,
         network_ms: 37_200,
         total_ms: 86_008,
+            ..Default::default()
     };
 
     r
@@ -714,6 +739,7 @@ fn cpu_only_fixture() -> ReportV1 {
         disk_ms: 0,
         network_ms: 0,
         total_ms: 4_702,
+            ..Default::default()
     };
     r
 }
@@ -928,8 +954,126 @@ fn darwin_full_audit_collapses_unsupported_fields_and_aligns_keys() {
     assert!(text.contains("Bare-Metal"));
     assert!(text.contains("4K Rand / QD") || text.contains("4K Rand"));
     for key in ["Available RAM", "Linux telemetry", "Memory plan", "Cache scope", "THP", "Pointer chase"] {
-        let prefix = format!("  {key:17}:");
+        let prefix = format!("  {key:18}:");
         assert!(text.lines().any(|line| line.starts_with(&prefix)), "missing aligned {key}");
     }
     assert_max_width(&text, 88);
+}
+
+#[test]
+fn audit_explains_phased_psi_quota_and_engine_selection() {
+    let mut report = full_warn_fixture();
+    report.network.offline_skipped = true;
+    report.network.nodes.clear();
+    let controls = &mut report.system.virt.layers.as_mut().unwrap().resource_controls;
+    controls.cgroup_cpu_unlimited = Some(true);
+    controls.cgroup_throttled_period_pct = Metric::Unavailable(yabs_core::metric::UnavailReason::NoCpuQuota);
+    report.stability.cgroup_throttled_pct = controls.cgroup_throttled_period_pct;
+    report.envelope.cgroup_cpu_quota = None;
+    report.stability.idle_cpu_psi_pct = Some(Metric::Measured(0.8));
+    report.stability.single_core_cpu_psi_pct = Some(Metric::Measured(1.2));
+    report.stability.multi_core_cpu_psi_pct = Some(Metric::Measured(38.1));
+    report.stability.self_induced_cpu_psi = Some(true);
+    report.stability.cpu_psi_capacity = Some(4.0);
+    report.system.cpu.mitigations = vec![
+        ("meltdown".into(), "Not affected".into()),
+        ("spectre".into(), "Mitigation: branch hardening".into()),
+        ("other".into(), "Vulnerable".into()),
+        ("unknown".into(), "Unknown".into()),
+    ];
+    let artifact = [("Report JSON", "result.json".into())];
+    for (distro, fallback) in [
+        ("ubuntu", "io_uring initialization failed: EPERM"),
+        ("alpine", "io_uring probe skipped under container seccomp"),
+    ] {
+        report.disk.engine_fallback_reason = Some(fallback.into());
+        report.system.distro = distro.into();
+        let text = render_terminal_with_options(&report, &artifact, RenderOptions {
+            view: TerminalView::Audit, ..RenderOptions::plain_default()
+        });
+        assert_eq!(text.matches("Kernel mitigation ").count(), 2);
+        assert_eq!(text.matches("Not affected ").count(), 1);
+        assert_eq!(text.matches("N/A (no CPU quota)").count(), 2);
+        assert!(text.contains("CPU unlimited") && text.contains("MC PSI 38.1% (consistent with full load)"));
+        let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(unwrapped.contains("Fallback: native-direct-mt") && unwrapped.contains(fallback));
+        assert!(text.contains("(during disk test)"));
+        for key in ["Kernel mitigation", "Not affected", "Report JSON", "Throttling", "Cgroup periods", "KSM sharing pages"] {
+            let prefix = format!("  {key:18}:");
+            assert!(text.lines().any(|line| line.starts_with(&prefix)), "missing aligned {key}");
+        }
+        assert_eq!(serde_json::to_value(&report).unwrap()["disk"]["engine_fallback_reason"], fallback);
+        assert_max_width(&text, 88);
+        assert_snapshot(&format!("{distro}_audit_88.txt"), &text);
+    }
+}
+
+#[test]
+fn audit_places_local_stack_below_the_network_heading() {
+    use yabs_core::bench_model::LocalNetworkStack;
+    let mut report = full_warn_fixture();
+    report.network.local_stack = Some(LocalNetworkStack {
+        congestion_control: Metric::Measured("cubic".into()),
+        default_qdisc: Metric::default(),
+        active_mtu: Metric::default(),
+        ipv4_route: Metric::Measured(true),
+        ipv6_route: Metric::default(),
+    });
+    let nodes = report.network.nodes.clone();
+    for (offline, nodes) in [(true, vec![]), (false, vec![]), (false, nodes)] {
+        report.network.offline_skipped = offline;
+        report.network.nodes = nodes;
+        let audit = render_terminal_with_options(&report, &[], RenderOptions {
+            view: TerminalView::Audit, ..RenderOptions::plain_default()
+        });
+        assert!(audit.find("▸ NETWORK").unwrap() < audit.find("Local stack").unwrap());
+    }
+}
+
+#[test]
+fn audit_banner_names_a_cpu_only_run() {
+    let mut report = quick_pass_fixture();
+    report.envelope.run_profile = "Full·Custom".into();
+    report.memory = None;
+    report.disk.blocks.clear();
+    report.disk.latency_4k.clear();
+    report.disk.skipped_reason = Some("skipped by --skip-disk".into());
+    report.network.offline_skipped = true;
+    let audit = render_terminal_with_options(&report, &[], RenderOptions {
+        view: TerminalView::Audit, ..RenderOptions::plain_default()
+    });
+    assert!(audit.lines().nth(1).unwrap().contains("[Audit · CPU-Only]"), "{audit}");
+}
+
+#[test]
+fn healthy_simple_output_fits_contention_and_noisy_native_label_on_one_line_each() {
+    let mut report = quick_pass_fixture();
+    report.cpu.score_label = "Native Index · AVX2".into();
+    report.cpu.single_core_score = 4894.0;
+    report.cpu.sc_cv_pct = Some(5.8);
+    report.cpu.multi_core_score = 11795.0;
+    report.cpu.mc_cv_pct = Some(6.1);
+    report.cpu.threads_used = 4;
+    report.cpu.scaling_ratio = Some(2.41);
+    report.stability.cpu_psi_capacity = Some(4.0);
+    report.stability.multi_core_cpu_psi_pct = Some(Metric::Measured(1.7));
+    report.stability.idle_cpu_psi_pct = Some(Metric::Measured(0.1));
+    report.stability.single_core_cpu_psi_pct = Some(Metric::Measured(0.1));
+    let render = |report: &ReportV1| render_terminal_with_options(report, &[], RenderOptions {
+        view: TerminalView::Simple, ..RenderOptions::plain_default()
+    });
+    let text = render(&report);
+    assert!(text.lines().any(|line| line.contains("None observed (1.7% CPU PSI · 0.0% host steal)")), "{text}");
+    assert!(text.lines().any(|line| line.contains("Multi 11795 (4T · 2.41x, ±6.1%) [Native · AVX2]")), "{text}");
+    assert!(!text.contains("idle CPU PSI"));
+    assert_max_width(&text, 88);
+
+    report.stability.idle_cpu_psi_pct = Some(Metric::Measured(6.0));
+    assert!(render(&report).contains("6.0% idle CPU PSI"));
+    report.stability.idle_cpu_psi_pct = Some(Metric::Measured(0.1));
+    report.stability.multi_core_cpu_psi_pct = Some(Metric::Measured(31.0));
+    report.stability.self_induced_cpu_psi = Some(true);
+    let text = render(&report);
+    assert!(text.split_whitespace().collect::<Vec<_>>().join(" ").contains("31.0% PSI consistent with full load"));
+    assert!(text.contains("0.1% idle CPU PSI"));
 }

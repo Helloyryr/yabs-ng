@@ -2,7 +2,10 @@
 
 The canonical wire format is the JSON object written by `yabs-ng run --json-out`.
 The [Draft 7 schema](yabs-report-1.schema.json) covers reports in schema major 1.
-The current writer emits schema `1.4.0`, tool version `1.0.1` and suite revision `7`.
+The current development build emits schema `1.4.0`, tool version `0.8.2-dev`
+and suite revision `9`. Schema versions identify report formats, while suite
+revisions identify measurement methods. The project's 1.0 stability commitment
+will follow cross-platform validation.
 
 ## Compatibility
 
@@ -10,7 +13,7 @@ The current writer emits schema `1.4.0`, tool version `1.0.1` and suite revision
 - Removing a field, changing its type or units, redefining an enum value or adding a value to a closed enum requires a new schema major. An incompatible major can still carry a readable measurement envelope. The CLI refuses to compare its performance data as ReportV1.
 - The writer uses tagged observations. `{"state":"measured","value":0}` is a measurement. `{"state":"unavailable","value":"kernel_unexposed"}` gives the reason for a missing observation. `{"state":"permission_denied"}` has no value.
 - Historical reports can still be read. Untagged legacy zeroes in migrated telemetry fields are treated as unknown because older writers used zero for missing counters. Grade aliases such as `SPlus` are accepted on read. Current reports use `S+`.
-- `suite_revision` identifies workload semantics independently of the JSON format and product version. Revision 5 uses the same floating-point reduction order on scalar, AVX2/FMA and NEON. Revision 6 reports median slice performance and adds windowed CPU pressure, topology and confidence. Revision 7 accelerates the same SHA-256 workload on capable ARM CPUs and records optimization level, SHA-256 backend and disk access pattern. Native scores from opt-level 0 are ungraded. The comparison gate checks the recorded platform, suite revision, score label, workload threads and native measurement duration.
+- `suite_revision` identifies workload semantics independently of the JSON format and product version. Revision 5 uses the same floating-point reduction order on scalar, AVX2/FMA and NEON. Revision 6 reports median slice performance and adds windowed CPU pressure, topology and confidence. Revision 7 accelerates the same SHA-256 workload on capable ARM CPUs and records optimization level, SHA-256 backend and disk access pattern. Native scores from opt-level 0 are ungraded. Diff permits Native Index comparison across suite revisions 7–9 with a suite warning. CPU percentage changes are blocked for other mixed-suite pairs or mismatched score scales.
 
 ## Units and platform observations
 
@@ -18,7 +21,17 @@ The current writer emits schema `1.4.0`, tool version `1.0.1` and suite revision
 - Memory throughput fields ending in `_gbps` are decimal GB/s. Disk bandwidth fields ending in `_bw_mbps` are decimal MB/s. Network fields ending in `_mbps` are megabits per second.
 - On Linux, effective memory headroom uses `MemAvailable` and cgroup limits. On macOS it uses Mach free and inactive pages, capped at physical RAM. Mach already accounts for speculative pages in the free count. Linux-only PSI, steal, cgroup and THP observations are unavailable on macOS.
 - Since schema `1.2.0`, `system.os` identifies the operating system and `cpu.score_scale` identifies the scoring scale. Native CPU runs record the actual implementation in `cpu.method.native_kernel`.
+- Suite revision 8 aligns Linux pointer-chase mappings to the kernel's PMD page size where available and revises CPU contention and memory latency scoring. Historical reports remain readable. Some existing Audit reports use 500 ms CPU slices. New reports use 250 ms in both terminal modes.
+- `stability.psi_cpu_some_pct` and `cpu_psi_basis` retain the historical system CPU PSI reading and its sampling basis. Native CPU runs additionally report `idle_cpu_psi_pct`, `single_core_cpu_psi_pct`, and `multi_core_cpu_psi_pct` using cumulative stall time over each phase. `cpu_psi_capacity` is schedulable CPU capacity capped by observed effective quota. `self_induced_cpu_psi: true` means the observed queueing is consistent with stable full load. An absent assessment means evidence was insufficient or the report predates this assessment.
+- `memory.method.pmd_alignment_bytes` is the PMD alignment used for eligible Linux latency workloads. The before/after page coverage counters remain the source of truth for actual backing. `disk.engine_fallback_reason` records why an attempted or policy-restricted native io_uring path used the threaded engine instead.
 
 The [fixtures](fixtures) exercise Linux grading and all three observation states, macOS with missing Linux telemetry, and previous v1.1 reports. Rust tests replay the scoring and test the JSON representation. The report crate uses the macOS fixture for its terminal snapshots.
 
 Additional cloud names use the optional `system.virt.layers.additional_cloud` field. The closed v1 `cloud` enum and existing grade spellings remain stable.
+
+Suite revision 9 adds supervised stage budgets, adaptive disk sizing, and opt-in native HTTP(S) network measurements. Headroom limits, measurement state and network endpoint eligibility are recorded in the report.
+
+The 0.8.2 development contract declares two additional enum values. A known
+unlimited CPU quota yields the reason `no_cpu_quota` in both cgroup throttling
+observations. S+ emits `Apex` as its tier. Historical unavailable reasons and
+historical `Flagship` tiers are still accepted on read.

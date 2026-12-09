@@ -1,0 +1,136 @@
+use super::{open_direct_rw, read_exact_at, AlignedBuf};
+use crate::cmd::is_aborted;
+use crate::prng::ChaCha8Rng;
+use serde::{Deserialize, Serialize};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::Path;
+use std::time::{Duration, Instant};
+use yabs_core::bench_model::DiskAdaptiveProfile;
+use yabs_core::metric::{Metric, UnavailReason};
+
+const SAFE_RESERVE_MIB: u64 = 128;
+const MIN_FILE_MIB: u64 = 4;
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct DiskEstimate {
+    pub write_mbps: Option<f64>,
+    pub read_iops: Option<f64>,
+}
+
+pub fn can_fit_disk_workload(free_mib: u64) -> bool {
+    max_file_size(free_mib) >= MIN_FILE_MIB
+}
+
+fn max_file_size(free_mib: u64) -> u64 {
+    (free_mib / 2).min(free_mib.saturating_sub(SAFE_RESERVE_MIB))
+}
+
+pub(super) fn select_profile(
+    estimate: DiskEstimate,
+    requested_mib: u64,
+    explicit: bool,
+    audit: bool,
+    free_mib: u64,
+) -> DiskAdaptiveProfile {
+    let (speed_class, adaptive_size) = match (estimate.write_mbps, estimate.read_iops) {
+        (Some(bw), Some(iops)) if bw >= 150.0 && iops >= 500.0 => {
+            ("standard", if audit { 1024 } else { 256 })
+        }
+        (Some(bw), Some(iops)) if bw >= 30.0 && iops >= 500.0 => {
+            ("medium", if audit { 512 } else { 128 })
+        }
+        (Some(_), Some(_)) => ("slow", if audit { 128 } else { 32 }),
+        _ => ("unverified", if audit { 128 } else { 32 }),
+    };
+    let selected = if explicit {
+        requested_mib
+    } else {
+        requested_mib.min(adaptive_size)
+    };
+    let limit = max_file_size(free_mib);
+    let actual_mib = if limit >= MIN_FILE_MIB {
+        selected.min(limit)
+    } else {
+        0
+    };
+    DiskAdaptiveProfile {
+        requested_mib,
+        actual_mib,
+        estimated_write_mbps: estimate
+            .write_mbps
+            .map(Metric::Measured)
+            .unwrap_or(Metric::Unavailable(UnavailReason::InsufficientSamples)),
+        estimated_read_iops: estimate
+            .read_iops
+            .map(Metric::Measured)
+            .unwrap_or(Metric::Unavailable(UnavailReason::InsufficientSamples)),
+        speed_class: speed_class.into(),
+        adaptive_downscaled: selected < requested_mib,
+        space_limited: actual_mib < selected,
+    }
+}
+
+pub fn probe_storage(workdir: &Path, seed: u64) -> DiskEstimate {
+    let probe = workdir.join("probe.bin");
+    let result = do_probe(&probe, seed).unwrap_or_default();
+    let _ = std::fs::remove_file(probe);
+    result
+}
+
+fn do_probe(path: &Path, seed: u64) -> std::io::Result<DiskEstimate> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    let mut rng = ChaCha8Rng::new(seed, 0x0D15_C500);
+    let mut buf = AlignedBuf::new(64 * 1024);
+    rng.fill_bytes(&mut buf);
+    let started = Instant::now();
+    let write_cutoff = started + Duration::from_millis(300);
+    let end = started + Duration::from_millis(455);
+    let mut bytes = 0_u64;
+    for _ in 0..64 {
+        if is_aborted() || Instant::now() >= write_cutoff {
+            break;
+        }
+        file.write_all(&buf)?;
+        bytes += buf.len() as u64;
+    }
+    file.sync_data()?;
+    let write_mbps =
+        (bytes > 0).then(|| bytes as f64 / started.elapsed().as_secs_f64().max(1e-6) / 1e6);
+    drop(file);
+    let (reader, _) = open_direct_rw(path)?;
+    let read_started = Instant::now();
+    let mut reads = 0_u64;
+    while bytes >= 4096 && !is_aborted() && Instant::now() < end {
+        let offset = (rng.next_u64() % (bytes / 4096)) * 4096;
+        read_exact_at(&reader, &mut buf[..4096], offset)?;
+        reads += 1;
+    }
+    let read_iops =
+        (reads > 0).then(|| reads as f64 / read_started.elapsed().as_secs_f64().max(1e-6));
+    Ok(DiskEstimate {
+        write_mbps,
+        read_iops,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_disk_and_storage_limits_have_separate_causes() {
+        let slow = DiskEstimate {
+            write_mbps: Some(10.0),
+            read_iops: Some(200.0),
+        };
+        let profile = select_profile(slow, 256, false, false, 4096);
+        assert_eq!(profile.actual_mib, 32);
+        assert!(profile.adaptive_downscaled && !profile.space_limited);
+        let profile = select_profile(slow, 256, true, false, 180);
+        assert_eq!(profile.actual_mib, 52);
+        assert!(!profile.adaptive_downscaled && profile.space_limited);
+        assert!(!can_fit_disk_workload(80));
+        assert_eq!(select_profile(slow, 256, false, false, 80).actual_mib, 0);
+    }
+}

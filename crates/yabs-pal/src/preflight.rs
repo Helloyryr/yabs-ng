@@ -1,7 +1,7 @@
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 
 const LITE_MEM_THRESHOLD_MIB: u64 = 1536;
-const MIN_DISK_AVAIL_MIB: u64 = 384;
+const MIN_DISK_AVAIL_MIB: u64 = 96;
 
 /// 严格按可用内存 / cgroup 限额与磁盘剩余空间生成执行计划（不按 CPU 架构一刀切降级 ARM64）
 pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
@@ -47,7 +47,7 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
         ("native_lite".to_string(), disk_mb, 16usize)
     } else {
         // 内存充裕（>= 1.5 GiB 或非 Linux 开发环境返回 0）：统一按 2048 MiB / QD=32 规划，不受 aarch64 歧视
-        let target_mb = if darwin || eff_mem_mib.map_or(true, |mib| mib >= 2048) {
+        let target_mb = if darwin || eff_mem_mib.is_none_or(|mib| mib >= 2048) {
             2048u64
         } else {
             1024u64
@@ -56,9 +56,9 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
     };
 
     // 根据工作目录实际可用空间自动收缩或跳过磁盘压测，防止打满根分区
-    let mut skip_disk = false;
+    let mut skip_disk = avail_disk_mib == 0;
     if avail_disk_mib > 0 {
-        let required_with_headroom = disk_test_size_mb + 256;
+        let required_with_headroom = disk_test_size_mb.saturating_add(128);
         if avail_disk_mib < MIN_DISK_AVAIL_MIB {
             skip_disk = true;
             degraded = true;
@@ -66,7 +66,7 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
                 "Low disk space ({avail_disk_mib} MiB < {MIN_DISK_AVAIL_MIB} MiB) -> skipping disk test"
             ));
         } else if avail_disk_mib < required_with_headroom {
-            let shrunk = (avail_disk_mib - 256).clamp(128, disk_test_size_mb);
+            let shrunk = avail_disk_mib.saturating_sub(128).min(avail_disk_mib / 2).min(disk_test_size_mb);
             notes.push(format!(
                 "Limited disk space ({avail_disk_mib} MiB) -> shrinking test file to {shrunk} MiB"
             ));

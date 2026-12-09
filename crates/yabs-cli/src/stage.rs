@@ -1,0 +1,358 @@
+use serde::{Deserialize, Serialize};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+use yabs_bench::cpu::{run_cpu_with_updates, CpuBenchConfig};
+use yabs_bench::disk::{run_disk_with_updates, DiskBenchConfig};
+use yabs_bench::mem::{run_memory_with_updates, MemBenchConfig};
+use yabs_bench::net::{run_network_with_updates, NetBenchConfig};
+use yabs_core::bench_model::{StageExecution, StageState};
+use yabs_core::envelope::IsolationMode;
+use yabs_core::model::{PreflightPlan, SystemFingerprint};
+
+#[derive(Serialize, Deserialize)]
+pub enum Work {
+    Host {
+        cwd: PathBuf,
+        requested_dir: Option<PathBuf>,
+        skip_disk: bool,
+        redact: bool,
+        seed: u64,
+    },
+    Cpu {
+        config: CpuBenchConfig,
+        system: Box<SystemFingerprint>,
+        preflight: PreflightPlan,
+        isolation: IsolationMode,
+    },
+    Memory {
+        seed: u64,
+        threads: usize,
+        workload_cpus: Vec<usize>,
+        available_cpus: Vec<usize>,
+        available_memory: Option<u64>,
+    },
+    Disk {
+        config: DiskBenchConfig,
+        directory: PathBuf,
+    },
+    DiskProbe {
+        directory: PathBuf,
+        seed: u64,
+    },
+    Network(NetBenchConfig),
+}
+
+pub struct Budget {
+    deadline: Instant,
+    pub stages: Vec<StageExecution>,
+}
+
+impl Budget {
+    pub fn new(start: Instant, seconds: u64) -> Self {
+        let deadline = start + Duration::from_secs(seconds);
+        yabs_bench::cmd::set_run_deadline(deadline);
+        Self {
+            deadline,
+            stages: Vec::new(),
+        }
+    }
+
+    pub fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    pub fn execute<T: serde::de::DeserializeOwned>(
+        &mut self,
+        name: &str,
+        cap_secs: u64,
+        work: Work,
+    ) -> Option<T> {
+        self.execute_window(name, Duration::from_secs(cap_secs), work)
+    }
+
+    pub fn execute_window<T: serde::de::DeserializeOwned>(
+        &mut self,
+        name: &str,
+        cap: Duration,
+        work: Work,
+    ) -> Option<T> {
+        let start = Instant::now();
+        let allotted = self.remaining().min(cap);
+        let (result, state) = if allotted < Duration::from_millis(100) {
+            (None, StageState::BudgetCapped)
+        } else if yabs_bench::cmd::is_aborted() {
+            (None, StageState::Skipped)
+        } else {
+            match supervise(work, start + allotted) {
+                Ok(result) => result,
+                Err(err) => {
+                    eprintln!("[yabs-ng] {name} worker: {err}");
+                    (None, StageState::Failed)
+                }
+            }
+        };
+        self.record(name, state, start.elapsed());
+        result
+    }
+
+    pub fn record(&mut self, name: &str, state: StageState, elapsed: Duration) {
+        self.stages.push(StageExecution {
+            stage: name.into(),
+            state,
+            elapsed_ms: elapsed.as_millis() as u64,
+        });
+    }
+
+    pub fn last_state(&self) -> Option<StageState> {
+        self.stages.last().map(|stage| stage.state)
+    }
+
+    pub fn mark_last_skipped(&mut self) {
+        if let Some(stage) = self
+            .stages
+            .last_mut()
+            .filter(|s| s.state == StageState::Completed)
+        {
+            stage.state = StageState::Skipped;
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Request {
+    budget_ms: u64,
+    work: Work,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Reply<T> {
+    capped: bool,
+    result: T,
+    operation_limit_ms: Option<u64>,
+}
+
+// Each stage has a separately killable process group. A blocked kernel I/O call
+// cannot keep the report collector waiting for a worker or a pipe to close.
+fn supervise<T: serde::de::DeserializeOwned>(
+    work: Work,
+    deadline: Instant,
+) -> io::Result<(Option<T>, StageState)> {
+    let budget_ms = deadline
+        .saturating_duration_since(Instant::now())
+        .as_millis() as u64;
+    let request = serde_json::to_vec(&Request { budget_ms, work })?;
+    let mut command = Command::new(std::env::current_exe()?);
+    command.arg("__benchmark-worker");
+    supervise_child(command, request, deadline)
+}
+
+fn supervise_child<T: serde::de::DeserializeOwned>(
+    mut command: Command,
+    request: Vec<u8>,
+    deadline: Instant,
+) -> io::Result<(Option<T>, StageState)> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .process_group(0)
+        .spawn()?;
+    let mut input = child.stdin.take().expect("worker input is piped");
+    std::thread::spawn(move || {
+        let _ = input.write_all(&request);
+    });
+    let output = child.stdout.take().expect("worker output is piped");
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output.take(8 * 1024 * 1024))
+            .split(b'\n')
+            .map_while(Result::ok)
+        {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut reply = None;
+    let mut operation_deadline = None;
+    loop {
+        while let Ok(line) = receive.try_recv() {
+            if let Ok(message) = serde_json::from_slice::<Reply<T>>(&line) {
+                operation_deadline = message
+                    .operation_limit_ms
+                    .map(|ms| Instant::now() + Duration::from_millis(ms));
+                reply = Some(message);
+            }
+        }
+        if Instant::now()
+            >= operation_deadline.map_or(deadline, |operation| operation.min(deadline))
+            || yabs_bench::cmd::is_aborted()
+        {
+            // SAFETY: the child was spawned as the leader of its own process group.
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            let _ = child.try_wait();
+            return Ok((reply.map(|r| r.result), StageState::BudgetCapped));
+        }
+        if let Some(status) = child.try_wait()? {
+            if !status.success() {
+                return Ok((reply.map(|r| r.result), StageState::Failed));
+            }
+            // The final record may still be buffered in the reader thread.
+            while let Ok(line) = receive.recv_timeout(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(20)),
+            ) {
+                if let Ok(message) = serde_json::from_slice::<Reply<T>>(&line) {
+                    reply = Some(message);
+                }
+            }
+            return Ok(match reply {
+                Some(r) => (
+                    Some(r.result),
+                    if r.capped {
+                        StageState::BudgetCapped
+                    } else {
+                        StageState::Completed
+                    },
+                ),
+                None => (None, StageState::Failed),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn reply(result: impl Serialize) -> io::Result<()> {
+    reply_with_limit(result, None)
+}
+
+fn reply_with_limit(result: impl Serialize, operation_limit_ms: Option<u64>) -> io::Result<()> {
+    let message = Reply {
+        capped: yabs_bench::cmd::is_aborted(),
+        result,
+        operation_limit_ms,
+    };
+    let mut out = io::stdout().lock();
+    serde_json::to_writer(&mut out, &message)?;
+    writeln!(out)?;
+    out.flush()
+}
+
+fn run_worker() -> io::Result<()> {
+    let Request { budget_ms, work } = serde_json::from_reader(io::stdin().take(4 * 1024 * 1024))?;
+    let margin_ms = if matches!(work, Work::DiskProbe { .. }) {
+        20
+    } else {
+        200
+    };
+    yabs_bench::cmd::set_worker_budget(Duration::from_millis(budget_ms.saturating_sub(margin_ms)));
+    match work {
+        Work::Host {
+            cwd,
+            requested_dir,
+            skip_disk,
+            redact,
+            seed,
+        } => {
+            use yabs_pal::Platform;
+            let (directory, note) = if skip_disk {
+                (cwd, None)
+            } else {
+                yabs_pal::storage::select_disk_workdir(requested_dir.as_deref(), &cwd)
+            };
+            let system = yabs_pal::NativePlatform.fingerprint(&directory);
+            let nonlocal = yabs_pal::storage::detect_non_local_fs(&directory).is_some();
+            let mut envelope = yabs_pal::build_envelope_with_digest(
+                env!("CARGO_PKG_VERSION"),
+                seed,
+                redact,
+                &system,
+                "unavailable".into(),
+            );
+            // Keep the observed metadata even if hashing a cold binary exceeds the budget.
+            reply((&directory, &note, &system, &envelope, nonlocal))?;
+            envelope.binary_sha256 = yabs_pal::identity::self_binary_sha256();
+            reply((directory, note, system, envelope, nonlocal))
+        }
+        Work::Cpu {
+            config,
+            system,
+            preflight,
+            isolation,
+        } => reply(run_cpu_with_updates(
+            &config,
+            &system,
+            &preflight,
+            &isolation,
+            |cpu, telemetry| {
+                let _ = reply((cpu, telemetry));
+            },
+        )),
+        Work::Memory {
+            seed,
+            threads,
+            workload_cpus,
+            available_cpus,
+            available_memory,
+        } => reply(run_memory_with_updates(
+            &MemBenchConfig {
+                seed,
+                threads,
+                workload_cpus: &workload_cpus,
+                available_cpus: &available_cpus,
+                avail_mem_bytes: available_memory,
+            },
+            |partial| {
+                let _ = reply(partial);
+            },
+        )),
+        Work::Disk { config, directory } => reply(run_disk_with_updates(
+            &config,
+            &directory,
+            |partial, limit| {
+                let _ = reply_with_limit(partial, limit);
+            },
+        )),
+        Work::DiskProbe { directory, seed } => {
+            reply(yabs_bench::disk::probe_storage(&directory, seed))
+        }
+        Work::Network(config) => reply(run_network_with_updates(&config, |partial| {
+            let _ = reply(partial);
+        })),
+    }
+}
+
+pub fn worker_main() -> ExitCode {
+    match run_worker() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("[yabs-ng] benchmark worker: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stalled_operation_keeps_the_checkpoint_and_obeys_its_deadline() {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "printf '%s\\n' '{\"capped\":false,\"result\":4,\"operation_limit_ms\":75}'; sleep 4",
+        ]);
+        let start = Instant::now();
+        let (result, state) =
+            supervise_child::<u8>(command, Vec::new(), start + Duration::from_secs(2)).unwrap();
+        assert_eq!((result, state), (Some(4), StageState::BudgetCapped));
+        assert!(start.elapsed() < Duration::from_millis(850));
+    }
+}

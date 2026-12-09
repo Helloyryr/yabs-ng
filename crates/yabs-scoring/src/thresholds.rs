@@ -1,6 +1,8 @@
 use yabs_core::rating::{Grade, ScoreScale, Tier};
 
-pub const MEM_DRAM_HIGH_LAT_NS: f64 = 130.0;
+pub const MEM_DRAM_PRESSURED_LAT_NS: f64 = 130.0;
+pub const MEM_DRAM_WATCH_LAT_NS: f64 = 160.0;
+pub const MEM_DRAM_WARN_LAT_NS: f64 = 230.0;
 pub const MEM_DRAM_FAST_LAT_NS: f64 = 55.0;
 pub const DISK_LOW_QUEUE_P99_WATCH_MS: f64 = 5.0;
 pub const DISK_LOW_QUEUE_P99_WARN_MS: f64 = 20.0;
@@ -74,7 +76,7 @@ pub fn mem_grade(threads: usize, copy_gbps: f64, dram_ns: Option<f64>) -> Grade 
         5
     };
 
-    if dram_ns.is_some_and(|ns| ns > MEM_DRAM_HIGH_LAT_NS) {
+    if dram_ns.is_some_and(|ns| ns > MEM_DRAM_WATCH_LAT_NS) {
         pts = (pts - 1).max(1);
     } else if dram_ns.is_some_and(|ns| ns <= MEM_DRAM_FAST_LAT_NS) && copy_gbps >= boost_min_bw {
         pts = (pts + 1).min(5);

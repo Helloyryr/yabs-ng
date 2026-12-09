@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 yabs-bench = { path = "../yabs-bench" }
@@ -18,5 +19,5 @@ yabs-scoring = { path = "../yabs-scoring" }
 yabs-privacy = { path = "../yabs-privacy" }
 yabs-report = { path = "../yabs-report" }
 yabs-supplychain = { path = "../yabs-supplychain" }
-yabs-sys = { path = "../yabs-sys" }
+yabs-pal = { path = "../yabs-pal" }
 yabs-telemetry = { path = "../yabs-telemetry" }

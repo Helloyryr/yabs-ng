@@ -13,7 +13,28 @@ pub(crate) fn render_banner(out: &mut String, report: &ReportV1, ctx: &RenderCtx
     let compact = ctx.compact;
     let st = ctx.st;
     let sep = ctx.sep.as_str();
-    let run_profile = if ctx.full_audit {
+    let mut audit_scope = String::new();
+    if ctx.full_audit {
+        let memory_measured = report.memory.as_ref().is_some_and(|memory| memory.skipped_reason.is_none());
+        let disk_measured = !report.disk.blocks.is_empty() || !report.disk.latency_4k.is_empty();
+        if !memory_measured || !disk_measured {
+            let mut modules = vec!["CPU"];
+            if memory_measured {
+                modules.push("Mem");
+            }
+            if disk_measured {
+                modules.push("Disk");
+            }
+            if !report.network.offline_skipped {
+                modules.push("Net");
+            }
+            let scope = if modules.len() == 1 { "CPU-Only".into() } else { modules.join(" + ") };
+            audit_scope = format!("Audit · {scope}");
+        }
+    }
+    let run_profile = if !audit_scope.is_empty() {
+        &audit_scope
+    } else if ctx.full_audit {
         ctx.run_profile.as_str()
     } else if report.memory.is_none() && report.verdict.scorecard.disk.health == yabs_core::rating::HealthStatus::Skip
         && report.network.offline_skipped {
@@ -33,7 +54,7 @@ pub(crate) fn render_banner(out: &mut String, report: &ReportV1, ctx: &RenderCtx
     if compact {
         let rule = st.dim(&"─".repeat(width));
         let _ = writeln!(out, "{rule}");
-        let badge = style_profile_badge(st, &run_profile);
+        let badge = style_profile_badge(st, run_profile);
         let hdr = if ts_banner.is_empty() {
             format!(
                 "{} {} {badge}",
@@ -46,7 +67,7 @@ pub(crate) fn render_banner(out: &mut String, report: &ReportV1, ctx: &RenderCtx
                 st.bold_cyan("YABS-NG"),
                 st.bold(&format!("v{}", env.tool_version)),
                 st.dim("·"),
-                st.dim(&ts_banner)
+                st.dim(ts_banner)
             )
         };
         for line in wrap_ansi_text(&hdr, width, width) {
@@ -78,8 +99,8 @@ pub(crate) fn render_banner(out: &mut String, report: &ReportV1, ctx: &RenderCtx
             width - 2,
             st,
             &env.tool_version,
-            &run_profile,
-            &ts_banner,
+            run_profile,
+            ts_banner,
         );
         write_banner_line(out, width, st, &title_line);
 
@@ -142,7 +163,8 @@ pub(crate) fn render_envelope(out: &mut String, report: &ReportV1, ctx: &RenderC
     };
     let quota_str = match env.cgroup_cpu_quota {
         Some(q) => format!("{:.2} vCPU", q),
-        None => "unlimited".to_string(),
+        None if sys.virt.cpu_quota_unlimited() => "unlimited".to_string(),
+        None => "N/A (unverified quota)".to_string(),
     };
     let mem_lim = match env.cgroup_mem_limit_bytes {
         Some(b) => format_bytes(b),
@@ -251,8 +273,23 @@ pub(crate) fn render_envelope(out: &mut String, report: &ReportV1, ctx: &RenderC
     for (label, value) in unavailable.into_iter().filter(|(label, _)| !macos || *label != "Containers").chain(controls) {
         write_kv_plain(out, width, compact, st, label, &value, |s| st.dim(s));
     }
+    let mut unaffected = 0;
+    let mut unknown = 0;
     for (name, status) in &sys.cpu.mitigations {
-        write_kv_plain(out, width, compact, st, "Kernel mitigation", &format!("{name} · {status}"), |s| st.dim(s));
+        let lower = status.trim().to_ascii_lowercase();
+        if lower.starts_with("not affected") {
+            unaffected += 1;
+        } else if lower.starts_with("vulnerable") || lower.starts_with("mitigation") || lower.starts_with("mitigated") {
+            write_kv_plain(out, width, compact, st, "Kernel mitigation", &format!("{name} · {status}"), |s| st.dim(s));
+        } else {
+            unknown += 1;
+        }
+    }
+    for (label, count) in [("Not affected", unaffected), ("Other mitigations", unknown)] {
+        if count > 0 {
+            let text = format!("{count} {} (full list in JSON)", if count == 1 { "entry" } else { "entries" });
+            write_kv_plain(out, width, compact, st, label, &text, |s| st.dim(s));
+        }
     }
 
     if !env.external_tools.is_empty() {

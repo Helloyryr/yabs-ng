@@ -1,0 +1,44 @@
+use super::*;
+use yabs_core::metric::Metric;
+use yabs_core::rating::Tier;
+
+fn base_ctx<'a>(tel: &'a StabilityTelemetry) -> RatingContext<'a> {
+    RatingContext {
+        scale: ScoreScale::Geekbench6,
+        single_score: 1920.0,
+        cpu_max_cv_pct: None,
+        unoptimized_cpu: false,
+        telemetry: tel,
+        has_avx2: true,
+        is_shared_low_core: false,
+        cpu_cores: 4,
+        mem_avail_gib: 8.0,
+        mem_threads: 4,
+        mem_copy_gbps: Some(85.0),
+        mem_measurement_incomplete: false,
+        mem_dram_lat_ns: Some(68.0),
+        total_disk_gib: 80.0,
+        disk_4k_iops: Some(25_000.0),
+        disk_low_queue_p99_ms: Some(1.2),
+        disk_1m_bw_mbps: Some(900.0),
+        disk_effective_iodepth: 64,
+        disk_direct_io_effective: true,
+        disk_psi_io_pct: Some(1.0),
+
+        disk_skipped: false,
+        net_offline: true,
+        net_unverified: false,
+        net_throughput_used: false,
+        net_peak_mbps: None,
+        net_median_mbps: None,
+        net_median_rtt_ms: None,
+        net_max_retransmits: None,
+        net_failed_nodes: 0,
+        net_endpoint_failures: 0,
+        net_partial_nodes: 0,
+        net_total_nodes: 0,
+    }
+}
+
+mod compute;
+mod subsystems;

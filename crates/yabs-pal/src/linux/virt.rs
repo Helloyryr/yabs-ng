@@ -36,16 +36,20 @@ pub(crate) fn collect_with_cgroup(root: &Path, cg: &CgroupSnapshot) -> VirtInfo 
     });
     let ksm_sharing_pages =
         read_parsed(&ksm.join("pages_sharing"), |text| text.parse::<u64>().ok());
-    let cgroup_throttled_period_pct = cg
-        .v2_dir
-        .as_ref()
-        .map(|path| {
-            read_parsed(&path.join("cpu.stat"), |text| {
-                Some(throttled_period_pct(text))
+    let cgroup_throttled_period_pct = if cg.cpu_quota_unlimited == Some(true) {
+        Metric::Unavailable(UnavailReason::NoCpuQuota)
+    } else {
+        cg
+            .v2_dir
+            .as_ref()
+            .map(|path| {
+                read_parsed(&path.join("cpu.stat"), |text| {
+                    Some(throttled_period_pct(text))
+                })
+                .and_then(|metric| metric)
             })
-            .and_then(|metric| metric)
-        })
-        .unwrap_or(Metric::Unavailable(UnavailReason::KernelUnexposed));
+            .unwrap_or(Metric::Unavailable(UnavailReason::KernelUnexposed))
+    };
 
     let mut oversell_signals = Vec::new();
     if balloon_reclaimed_bytes
@@ -80,6 +84,7 @@ pub(crate) fn collect_with_cgroup(root: &Path, cg: &CgroupSnapshot) -> VirtInfo 
             cloud: cloud.provider,
             additional_cloud: cloud.additional.map(str::to_owned),
             resource_controls: ResourceControls {
+                cgroup_cpu_unlimited: cg.cpu_quota_unlimited,
                 balloon_driver_present,
                 balloon_reclaimed_bytes,
                 ksm_enabled,
@@ -310,7 +315,7 @@ fn cpuid_hypervisor() -> Option<HypervisorKind> {
     let leaf = __cpuid(0x4000_0000);
     let mut signature = [0; 12];
     for (chunk, register) in signature
-        .chunks_exact_mut(4)
+        .as_chunks_mut::<4>().0.iter_mut()
         .zip([leaf.ebx, leaf.ecx, leaf.edx])
     {
         chunk.copy_from_slice(&register.to_le_bytes());

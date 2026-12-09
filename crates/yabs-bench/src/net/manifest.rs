@@ -1,0 +1,189 @@
+use super::http::read_manifest;
+use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::time::Duration;
+use ureq::http::Uri;
+
+const MAX_MANIFEST: u64 = 256 * 1024;
+const MAX_NODES: usize = 64;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ManifestSource {
+    Inline(Manifest),
+    Https(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub version: u32,
+    pub nodes: Vec<Node>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub region: String,
+    pub provider: String,
+    pub protocol: Protocol,
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub url: Option<String>,
+    pub upload_url: Option<String>,
+    pub ipv4: Option<bool>,
+    pub ipv6: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Protocol {
+    Https,
+    Http,
+    Iperf3,
+    TcpRtt,
+}
+
+fn checked_uri(value: &str, allow_http: bool) -> Result<Uri, String> {
+    let uri: Uri = value.parse().map_err(|_| "invalid HTTP URL")?;
+    if !(uri.scheme_str() == Some("https") || (allow_http && uri.scheme_str() == Some("http")))
+        || uri.host().is_none_or(str::is_empty)
+        || uri.authority().is_some_and(|s| s.as_str().contains('@'))
+    {
+        return Err("expected an absolute HTTP(S) URL without credentials".into());
+    }
+    Ok(uri)
+}
+
+impl Node {
+    pub fn endpoint(&self) -> Result<(String, u16), String> {
+        if matches!(self.protocol, Protocol::Http | Protocol::Https) {
+            let uri = checked_uri(
+                self.url.as_deref().ok_or("missing endpoint URL")?,
+                self.protocol == Protocol::Http,
+            )?;
+            let port = uri
+                .port_u16()
+                .unwrap_or(if uri.scheme_str() == Some("https") {
+                    443
+                } else {
+                    80
+                });
+            return Ok((
+                uri.host()
+                    .ok_or("missing endpoint host")?
+                    .trim_matches(['[', ']'])
+                    .to_owned(),
+                port,
+            ));
+        }
+        let host = self.host.as_deref().ok_or("missing endpoint host")?;
+        if host.is_empty()
+            || host.len() > 253
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'))
+            || host.starts_with('-')
+        {
+            return Err("invalid TCP host".into());
+        }
+        let port = self.port.unwrap_or(if self.protocol == Protocol::Iperf3 {
+            5201
+        } else {
+            443
+        });
+        if port == 0 {
+            return Err("endpoint port must be nonzero".into());
+        }
+        Ok((host.to_owned(), port))
+    }
+}
+
+pub(super) fn decode(reader: impl Read) -> Result<Manifest, String> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_MANIFEST + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_MANIFEST {
+        return Err("manifest is larger than 256 KiB".into());
+    }
+    let m: Manifest =
+        serde_json::from_slice(&bytes).map_err(|e| format!("schema/JSON error: {e}"))?;
+    if m.version != 1 || m.nodes.is_empty() || m.nodes.len() > MAX_NODES {
+        return Err("expected version 1 and 1–64 endpoints".into());
+    }
+    for (index, node) in m.nodes.iter().enumerate() {
+        for label in [&node.region, &node.provider] {
+            if label.trim().is_empty() || label.len() > 100 || label.chars().any(char::is_control) {
+                return Err(format!(
+                    "node {} contains an invalid region/provider label",
+                    index + 1
+                ));
+            }
+        }
+        node.endpoint()
+            .map_err(|e| format!("node {}: {e}", index + 1))?;
+        if node.ipv4 == Some(false) && node.ipv6 == Some(false) {
+            return Err(format!("node {} disables both IP families", index + 1));
+        }
+        if node.protocol == Protocol::Iperf3 {
+            if let Some(url) = &node.url {
+                checked_uri(url, false)
+                    .map_err(|e| format!("node {} HTTPS fallback: {e}", index + 1))?;
+            }
+        }
+        if let Some(url) = &node.upload_url {
+            checked_uri(url, node.protocol == Protocol::Http)
+                .map_err(|e| format!("node {} upload: {e}", index + 1))?;
+            if !matches!(node.protocol, Protocol::Https | Protocol::Http)
+                && !(node.protocol == Protocol::Iperf3 && node.url.is_some())
+            {
+                return Err(format!(
+                    "node {}: upload_url requires an HTTP(S) endpoint",
+                    index + 1
+                ));
+            }
+        }
+    }
+    Ok(m)
+}
+
+pub fn validate_manifest_source(
+    value: Option<&str>,
+    online: bool,
+) -> Result<Option<ManifestSource>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.contains("://") {
+        if !online {
+            return Err("remote manifests require --net or --full".into());
+        }
+        checked_uri(value, false)?;
+        Ok(Some(ManifestSource::Https(value.into())))
+    } else {
+        let file =
+            std::fs::File::open(value).map_err(|e| format!("could not open local file: {e}"))?;
+        decode(file).map(|m| Some(ManifestSource::Inline(m)))
+    }
+}
+
+pub(super) fn load(source: &ManifestSource) -> Result<Manifest, String> {
+    match source {
+        ManifestSource::Inline(m) => Ok(m.clone()),
+        ManifestSource::Https(url) => read_manifest(url, Duration::from_secs(5)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_invalid_local_manifest_and_insecure_remote_manifest() {
+        assert!(decode(&b"{oops"[..]).unwrap_err().contains("schema/JSON"));
+        assert!(decode(&b"{\"version\":1,\"nodes\":[]}"[..]).is_err());
+        assert!(validate_manifest_source(Some("https://example.test/net.json"), false).is_err());
+        assert!(validate_manifest_source(Some("http://example.test/net.json"), true).is_err());
+    }
+}

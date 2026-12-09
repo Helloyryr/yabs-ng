@@ -11,27 +11,51 @@ pub fn page_size() -> usize {
         .unwrap_or(4096)
 }
 
+pub fn pmd_page_size() -> Option<usize> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let size = std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/hpage_pmd_size")
+        .ok()?.trim().parse::<usize>().ok()?;
+    (size.is_power_of_two() && size > page_size()).then_some(size)
+}
+
 /// Exclusively owned, page-aligned, zero-initialized anonymous memory.
 pub struct AnonymousPages {
+    reservation: NonNull<u8>,
+    reservation_bytes: usize,
     start: NonNull<u8>,
     mapped_bytes: usize,
     pub advice: Metric<bool>,
 }
 
 impl AnonymousPages {
-    pub fn allocate(bytes: usize) -> io::Result<Self> {
+    pub fn allocate(bytes: usize, pmd_size: Option<usize>) -> io::Result<Self> {
         let page = page_size();
+        let invalid_length = || io::Error::new(io::ErrorKind::InvalidInput, "invalid mapping length");
         let mapped_bytes = bytes
             .div_ceil(page)
             .checked_mul(page)
             .filter(|&len| len != 0 && len <= isize::MAX as usize)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid mapping length"))?;
+            .ok_or_else(invalid_length)?;
+        let alignment = pmd_size.filter(|&size| bytes >= size);
+        let reservation_bytes = if let Some(alignment) = alignment {
+            if !alignment.is_power_of_two() || alignment < page || !bytes.is_multiple_of(alignment) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid PMD alignment"));
+            }
+            // Keep unmapped-to-physical-memory guards so smaps can identify this VMA.
+            mapped_bytes.checked_add(alignment).and_then(|n| n.checked_add(page))
+                .filter(|&n| n <= isize::MAX as usize).ok_or_else(invalid_length)?
+        } else {
+            mapped_bytes
+        };
+        let prot = if alignment.is_some() { libc::PROT_NONE } else { libc::PROT_READ | libc::PROT_WRITE };
         // SAFETY: the private anonymous mapping is exclusively owned.
         let ptr = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
-                mapped_bytes,
-                libc::PROT_READ | libc::PROT_WRITE,
+                reservation_bytes,
+                prot,
                 libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
                 -1,
                 0,
@@ -40,16 +64,35 @@ impl AnonymousPages {
         if ptr == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        let Some(start) = NonNull::new(ptr.cast::<u8>()) else {
+        let Some(reservation) = NonNull::new(ptr.cast::<u8>()) else {
             // SAFETY: this address and length belong to the mapping just returned.
-            unsafe { libc::munmap(ptr, mapped_bytes) };
+            unsafe { libc::munmap(ptr, reservation_bytes) };
             return Err(io::Error::other("anonymous mapping at the null address"));
         };
-        Ok(Self {
-            start,
+        let mut mapping = Self {
+            reservation,
+            reservation_bytes,
+            start: reservation,
             mapped_bytes,
-            advice: advise_huge_pages(start, mapped_bytes),
-        })
+            advice: Metric::Unavailable(if cfg!(target_os = "linux") {
+                if pmd_size.is_some() { UnavailReason::NotApplicable } else { UnavailReason::KernelUnexposed }
+            } else {
+                UnavailReason::UnsupportedPlatform
+            }),
+        };
+        if let Some(alignment) = alignment {
+            // SAFETY: one base page and the alignment padding are within the reservation.
+            let after_guard = unsafe { reservation.as_ptr().add(page) };
+            let offset = after_guard.align_offset(alignment);
+            // SAFETY: offset is below alignment, leaving room for the payload and both guards.
+            mapping.start = unsafe { NonNull::new_unchecked(after_guard.add(offset)) };
+            // SAFETY: the aligned payload is page-aligned and inside the owned reservation.
+            if unsafe { libc::mprotect(mapping.start.as_ptr().cast(), mapped_bytes, libc::PROT_READ | libc::PROT_WRITE) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            mapping.advice = advise_huge_pages(mapping.start, mapped_bytes);
+        }
+        Ok(mapping)
     }
 
     pub fn as_mut_bytes(&mut self) -> &mut [u8] {
@@ -87,15 +130,12 @@ impl AnonymousPages {
 impl Drop for AnonymousPages {
     fn drop(&mut self) {
         // SAFETY: self owns the complete mapping and no borrow can outlive self.
-        unsafe { libc::munmap(self.start.as_ptr().cast(), self.mapped_bytes) };
+        unsafe { libc::munmap(self.reservation.as_ptr().cast(), self.reservation_bytes) };
     }
 }
 
 #[cfg(target_os = "linux")]
 fn advise_huge_pages(start: NonNull<u8>, len: usize) -> Metric<bool> {
-    if len < 2 * 1024 * 1024 {
-        return Metric::Unavailable(UnavailReason::NotApplicable);
-    }
     // SAFETY: start and len identify an anonymous mapping owned by the caller.
     if unsafe { libc::madvise(start.as_ptr().cast(), len, libc::MADV_HUGEPAGE) } == 0 {
         return Metric::Measured(true);
@@ -146,6 +186,22 @@ fn smaps_pmd_bytes(reader: impl io::BufRead, start: usize, end: usize) -> io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicitly_aligned_mapping_has_an_aligned_payload() {
+        let alignment = 2 * 1024 * 1024;
+        let mut pages = AnonymousPages::allocate(alignment, Some(alignment)).unwrap();
+        let bytes = pages.as_mut_bytes();
+        assert_eq!(bytes.as_ptr() as usize % alignment, 0);
+        assert_eq!(bytes.len(), alignment);
+        bytes[0] = 1;
+        bytes[alignment - 1] = 2;
+        assert_eq!((bytes[0], bytes[alignment - 1]), (1, 2));
+        #[cfg(target_os = "linux")]
+        if std::fs::File::open("/proc/self/smaps").is_ok() {
+            assert!(pages.pmd_bytes().value().is_some());
+        }
+    }
 
     #[test]
     fn uses_only_the_exact_mapping_and_preserves_measured_zero() {

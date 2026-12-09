@@ -236,6 +236,7 @@ pub(crate) fn summarize_with_freq_limit(
             sustained_p95_floor_drop_pct: floor_drop_pct,
             sustained_jitter_bad_samples: jitter_bad_samples,
             balloon_or_ksm_detected,
+            ..Default::default()
         },
         samples,
         burst_ops_avg,

@@ -168,7 +168,6 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
             &[
                 format!("Single warm-up {} / measured {}", format_duration_ms(method.single_warmup_ms), format_duration_ms(method.single_window_ms)),
                 format!("Multi warm-up {} / measured {}", format_duration_ms(method.multi_warmup_ms), format_duration_ms(method.multi_window_ms)),
-                format!("Multi throughput CV {}", format_metric(method.multi_throughput_cv_pct, true, |pct| format!("{pct:.1}%"))),
             ], sep,
         );
         let provenance: Vec<_> = [
@@ -233,15 +232,27 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
         Some(yabs_core::rating::CpuPsiBasis::Avg10) => format!("{cpu_psi} (avg10 fallback)"),
         None => cpu_psi,
     };
-    write_kv_segments(
-        out,
-        width,
-        compact,
-        st,
-        "Throttling   ",
-        &[
-            format!("cgroup {}", metric(tel.cgroup_throttled_pct, 2.0, 10.0)),
-            format!("System CPU PSI {cpu_psi_styled}"),
+    let cgroup = metric(tel.cgroup_throttled_pct, 2.0, 10.0);
+    let mut throttling = vec![format!("cgroup {cgroup}")];
+    if let Some(multi) = tel.multi_core_cpu_psi_pct {
+        for (label, value) in [("Idle PSI", tel.idle_cpu_psi_pct), ("SC PSI", tel.single_core_cpu_psi_pct), ("MC PSI", Some(multi))] {
+            if let Some(value) = value {
+                let saturated = label == "MC PSI" && tel.self_induced_cpu_psi == Some(true);
+                let displayed = if saturated {
+                    format_metric(value, ctx.full_audit, |v| format!("{v:.1}% (consistent with full load)"))
+                } else {
+                    metric(value, 5.0, 15.0)
+                };
+                throttling.push(format!("{label} {displayed}"));
+            }
+        }
+        if tel.cpu_psi_basis == Some(yabs_core::rating::CpuPsiBasis::Avg10) {
+            throttling.push(format!("System CPU PSI {cpu_psi_styled}"));
+        }
+    } else {
+        throttling.push(format!("System CPU PSI {cpu_psi_styled}"));
+    }
+    throttling.extend([
             format!("System Mem PSI {}", metric(tel.psi_mem_some_pct, 2.0, 5.0)),
             format!(
                 "Freq drop {}",
@@ -263,9 +274,8 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
                     }
                 })
             ),
-        ],
-        sep,
-    );
+    ]);
+    write_kv_segments(out, width, compact, st, "Throttling", &throttling, sep);
     }
     let _ = writeln!(out);
 }
@@ -293,7 +303,7 @@ pub(crate) fn render_memory(out: &mut String, report: &ReportV1, ctx: &RenderCtx
     if let Some(method) = &mem.method {
         write_kv_segments(out, width, compact, st, "Memory plan", &[
             format!("Budget {}", format_bytes(method.allocation_budget_bytes)),
-            format!("Array {}", format_bytes(method.bytes_per_bandwidth_array)),
+            format!("Array {} (2 total {})", format_bytes(method.bytes_per_bandwidth_array), format_bytes(method.bytes_per_bandwidth_array.saturating_mul(2))),
             format!("Array target {}", method.bandwidth_target_array_bytes.map_or_else(|| "N/A".into(), format_bytes)),
             format!("DRAM target {}", format_bytes(method.dram_target_bytes)),
         ], sep);

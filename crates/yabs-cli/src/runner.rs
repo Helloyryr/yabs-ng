@@ -1,38 +1,40 @@
 use crate::cli::{format_run_profile, RunArgs};
 use crate::commands::load_verified_manifest;
 use crate::output::{emit_run_outputs, OutputOptions};
+use crate::stage::{Budget, Work};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use yabs_bench::cpu::{
-    resolve_cpu_topology, run_cpu_benchmark, run_jitter_probe, CpuBenchConfig,
-    NATIVE_OPS_PER_INDEX_PT,
+    resolve_cpu_topology, run_jitter_probe, CpuBenchConfig, NATIVE_OPS_PER_INDEX_PT,
 };
-use yabs_bench::disk::{run_disk_benchmark, DiskBenchConfig};
+use yabs_bench::disk::{disk_unavailable, DiskBenchConfig, DiskWorkdir};
 use yabs_bench::geekbench::{run_geekbench_with_telemetry, GeekbenchConfig};
-use yabs_bench::mem::{run_memory_benchmark, MemBenchConfig};
-use yabs_bench::net::{run_network_benchmark, IpFamily, NetBenchConfig};
+use yabs_bench::net::{IpFamily, NetBenchConfig};
 use yabs_bench::tools::{resolve_external_tools, ToolResolveConfig};
 use yabs_core::bench_model::{
-    DiskBenchResult, DiskEngineTier, ReportV1, MemoryBenchResult, StageTimings, TelemetryPoint,
-    REPORT_SCHEMA_VERSION, SUITE_REVISION,
+    CpuBenchResult, DiskBenchResult, MemoryBenchResult, NetworkBenchResult, ReportV1, StageState,
+    StageTimings, TelemetryPoint, REPORT_SCHEMA_VERSION, SUITE_REVISION,
 };
-use yabs_core::envelope::IsolationMode;
+use yabs_core::envelope::{IsolationMode, MeasurementEnvelope};
 use yabs_core::metric::{Metric, UnavailReason};
-use yabs_scoring::evaluate;
+use yabs_core::model::SystemFingerprint;
 use yabs_report::terminal::TerminalView;
+use yabs_scoring::evaluate;
 use yabs_telemetry::stats::summarize;
 
 pub fn execute_run(args: RunArgs) -> ExitCode {
     let RunArgs {
-        quick: _,
+        quick,
         full,
         simple,
         audit,
         ascii,
         net,
         offline,
+        max_duration,
+        net_manifest,
         reduce_net,
         all_regions,
         rtt_only,
@@ -68,29 +70,30 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         fail_on_downgrade,
     } = args;
 
-    let profile_name = format_run_profile(full, gb, cpu_secs.is_some() || disk_mb.is_some());
-    let effective_net = if offline {
-        false
-    } else if full {
-        true
-    } else {
-        net
-    };
+    let deep = full || (audit && !quick);
+    let profile_name = format_run_profile(deep, gb, cpu_secs.is_some() || disk_mb.is_some());
+    let effective_net = !offline && (net || full);
     let offline_net = !effective_net;
-    let effective_reduce_net = if all_regions {
-        false
-    } else if reduce_net {
-        true
+    if offline_net && (fetch_tools || gb.is_some() || upload) {
+        eprintln!("[yabs-ng] --fetch-tools, --gb and --upload require network opt-in with --net or --full");
+        return ExitCode::from(2);
+    }
+    let ip_family = if ipv6 {
+        IpFamily::Ipv6Only
+    } else if ipv4 {
+        IpFamily::Ipv4Only
     } else {
-        !full
+        IpFamily::Auto
     };
-    let effective_cpu_secs = cpu_secs.unwrap_or(if full { 30 } else { 8 }).max(2);
-    let effective_single_secs = if full {
-        6
-    } else {
-        (effective_cpu_secs / 3).clamp(2, 6)
-    };
-    let effective_disk_secs = if full { 4 } else { 2 };
+    let manifest_source =
+        match yabs_bench::net::validate_manifest_source(net_manifest.as_deref(), effective_net) {
+            Ok(source) => source,
+            Err(err) => {
+                eprintln!("[yabs-ng] network manifest: {err}");
+                return ExitCode::from(2);
+            }
+        };
+    let effective_reduce_net = reduce_net || (!all_regions && !full);
     let effective_iperf_secs = if full { 5 } else { 3 };
 
     let redact_enabled = !no_redact;
@@ -119,40 +122,98 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
 
     // Phase 1: Preflight & External Tool Resolution
     let run_t0 = Instant::now();
+    let overall_secs = max_duration.unwrap_or_else(|| {
+        gb.map_or(if deep { 240 } else { 60 }, |_| {
+            gb_timeout.saturating_add(240).min(86400)
+        })
+    });
+    let mut budget = Budget::new(run_t0, overall_secs);
     let preflight_t0 = Instant::now();
     progress(&format!(
         "[1/5] [{profile_name}] Probing hardware ABI, cgroup quotas & isolation plan..."
     ));
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let (disk_workdir, disk_dir_note) = if skip_disk {
-        (cwd.clone(), None)
-    } else {
-        yabs_sys::storage::select_disk_workdir(disk_dir.as_deref(), &cwd)
-    };
-    let fp = yabs_sys::collect_system_fingerprint(&disk_workdir);
-    let mut envelope =
-        yabs_sys::build_envelope(env!("CARGO_PKG_VERSION"), seed, redact_enabled, &fp);
+    if let Some(directory) = &disk_dir {
+        yabs_bench::cmd::set_requested_tool_dir(directory.clone());
+    }
+    let host: Option<(
+        PathBuf,
+        Option<String>,
+        SystemFingerprint,
+        MeasurementEnvelope,
+        bool,
+    )> = budget.execute(
+        "preflight",
+        if deep { 10 } else { 4 },
+        Work::Host {
+            cwd: cwd.clone(),
+            requested_dir: disk_dir,
+            skip_disk,
+            redact: redact_enabled,
+            seed,
+        },
+    );
+    if let Some(sig) = yabs_bench::cmd::abort_signal() {
+        return ExitCode::from((128 + sig) as u8);
+    }
+    let preflight_state = budget.last_state().unwrap_or(StageState::Failed);
+    let host_unavailable = host.is_none();
+    let (disk_workdir, disk_dir_note, fp, mut envelope, disk_nonlocal) =
+        host.unwrap_or_else(|| {
+            let mut system = SystemFingerprint {
+                os: Some(std::env::consts::OS.into()),
+                arch: std::env::consts::ARCH.into(),
+                distro: "unavailable".into(),
+                kernel_release: "unavailable".into(),
+                clocksource: Metric::Unavailable(if preflight_state == StageState::BudgetCapped {
+                    UnavailReason::BudgetExceeded
+                } else {
+                    UnavailReason::ReadFailed
+                }),
+                ..Default::default()
+            };
+            system.host.hostname = "unavailable".into();
+            system.cpu.model_name = "unavailable".into();
+            system.cpu.scaling_governor = "unavailable".into();
+            system.virt.hypervisor = "unavailable".into();
+            let envelope = yabs_pal::build_envelope_with_digest(
+                env!("CARGO_PKG_VERSION"),
+                seed,
+                redact_enabled,
+                &system,
+                "unavailable".into(),
+            );
+            (
+                cwd.clone(),
+                Some(stage_failure(&budget, "System preflight")),
+                system,
+                envelope,
+                false,
+            )
+        });
     envelope.run_profile = profile_name.clone();
     if gb.is_some() {
         envelope.isolation_mode = IsolationMode::SharedLightweight {
             reason: "Geekbench controls its own worker affinity".into(),
         };
     } else if isolate {
-        envelope.isolation_mode = yabs_sys::affinity::plan_isolation(&fp.cpu.available_cpus, true);
+        envelope.isolation_mode = yabs_pal::affinity::plan_isolation(&fp.cpu.available_cpus, true);
     }
-    let mut preflight = yabs_sys::preflight::build_preflight_plan(&fp);
-    let (_, workload_cpus, workload_threads) =
-        resolve_cpu_topology(&fp, &preflight, &envelope.isolation_mode);
+    let mut preflight = yabs_pal::preflight::build_preflight_plan(&fp);
+    let placement = resolve_cpu_topology(&fp, &preflight, &envelope.isolation_mode);
     if let Some(note) = disk_dir_note {
         preflight.notes.push(note);
+    }
+    if !skip_disk && disk_nonlocal {
+        preflight.skip_disk = true;
     }
 
     let resolved_tools = resolve_external_tools(&ToolResolveConfig {
         fetch_missing: fetch_tools,
-        offline,
+        offline: offline_net,
         allow_unverified: allow_unverified_download,
         manifest: verified_manifest.as_ref(),
-        need_fio: !skip_disk && !preflight.skip_disk && !force_native_disk,
+        need_fio: !host_unavailable && !skip_disk && !preflight.skip_disk && !force_native_disk,
         need_iperf3: effective_net && !rtt_only,
     });
     envelope
@@ -161,9 +222,17 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     preflight.notes.extend(resolved_tools.notes.clone());
     let preflight_ms = preflight_t0.elapsed().as_millis() as u64;
 
+    let effective_cpu_secs = cpu_secs
+        .unwrap_or(if deep && !preflight.degraded { 24 } else { 6 })
+        .clamp(2, if deep { 56 } else { 6 });
+    let effective_single_secs = (effective_cpu_secs / 3).clamp(2, 6);
+
     // Phase 2: CPU Benchmark
     let cpu_t0 = Instant::now();
-    let (cpu_res, tel_report) = if let Some(gb_ver) = gb {
+    let (cpu_res, mut tel_report) = if host_unavailable {
+        budget.record("cpu", preflight_state, cpu_t0.elapsed());
+        unmeasured_cpu()
+    } else if let Some(gb_ver) = gb {
         progress(&format!(
             "[2/5] Running official Geekbench {gb_ver} with 4Hz isolated telemetry..."
         ));
@@ -174,7 +243,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
                 license_file: gb_license,
                 expected_sha256: gb_sha256,
                 allow_unverified: allow_unverified_download,
-                timeout_secs: gb_timeout,
+                timeout_secs: gb_timeout.min(budget.remaining().as_secs().max(1)),
                 show_progress,
                 manifest: verified_manifest.as_ref(),
             },
@@ -194,16 +263,18 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
 
                 let probe = jitter.telemetry;
                 let offset_ms = tel.samples.last().map_or(0, |sample| sample.elapsed_ms);
-                tel.samples.extend(probe.samples.into_iter().map(|mut sample| {
-                    sample.elapsed_ms += offset_ms;
-                    sample
-                }));
+                tel.samples
+                    .extend(probe.samples.into_iter().map(|mut sample| {
+                        sample.elapsed_ms += offset_ms;
+                        sample
+                    }));
                 res.telemetry_samples = tel.samples.len();
                 let freq_drop = tel.summary.freq_drop_pct.max(probe.summary.freq_drop_pct);
                 let mut tel = summarize(
                     tel.samples,
                     tel.summary.balloon_or_ksm_detected,
-                    tel.observer_cpu_overhead_pct.max(probe.observer_cpu_overhead_pct),
+                    tel.observer_cpu_overhead_pct
+                        .max(probe.observer_cpu_overhead_pct),
                     tel.affinity_applied && probe.affinity_applied,
                 );
                 // Compare frequencies within each workload so the change from
@@ -227,25 +298,49 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         progress(&format!(
             "[2/5] [{profile_name}] Running deterministic CPU benchmark & 4Hz telemetry (~{total_cpu_s}s)..."
         ));
-        let (res, tel) = run_cpu_benchmark(
-            &CpuBenchConfig {
-                seed,
-                full,
-                single_core_secs: effective_single_secs,
-                multi_core_secs: effective_cpu_secs,
-            },
-            &fp,
-            &preflight,
-            &envelope.isolation_mode,
-        );
-        (res, tel)
+        budget
+            .execute(
+                "cpu",
+                if deep { 70 } else { 10 },
+                Work::Cpu {
+                    config: CpuBenchConfig {
+                        seed,
+                        full: deep,
+                        single_core_secs: effective_single_secs,
+                        multi_core_secs: effective_cpu_secs,
+                    },
+                    system: Box::new(fp.clone()),
+                    preflight: preflight.clone(),
+                    isolation: envelope.isolation_mode.clone(),
+                },
+            )
+            .unwrap_or_else(unmeasured_cpu)
     };
+    if gb.is_some() && !host_unavailable {
+        budget.record("cpu", StageState::Completed, cpu_t0.elapsed());
+    }
     let cpu_ms = cpu_t0.elapsed().as_millis() as u64;
 
     if envelope.isolation_mode.harness_cpu().is_some() && !tel_report.affinity_applied {
         envelope.isolation_mode = IsolationMode::SharedCoreBestEffort {
             reason: "CPU affinity could not be verified for every benchmark thread".into(),
         };
+    }
+    if fp.virt.cpu_quota_unlimited() {
+        // A capped run may have reached preflight but never started the sampler.
+        tel_report.summary.cgroup_throttled_pct = Metric::Unavailable(UnavailReason::NoCpuQuota);
+    }
+    if !cfg!(target_os = "linux") {
+        let unsupported = Metric::Unavailable(UnavailReason::UnsupportedPlatform);
+        let stability = &mut tel_report.summary;
+        stability.avg_steal_pct = unsupported;
+        stability.p95_steal_pct = unsupported;
+        stability.max_steal_pct = unsupported;
+        stability.steal_over_5_time_pct = unsupported;
+        stability.cgroup_throttled_pct = unsupported;
+        stability.psi_cpu_some_pct = unsupported;
+        stability.psi_mem_some_pct = unsupported;
+        stability.psi_io_some_pct = unsupported;
     }
     envelope.observer_cpu_overhead_pct = tel_report
         .observer_cpu_overhead_pct
@@ -280,27 +375,50 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     // Phase 3: Memory Bandwidth & Cache Latency
     let mem_t0 = Instant::now();
     let mem_res = if skip_mem {
+        budget.record("memory", StageState::Skipped, mem_t0.elapsed());
         None
-    } else if fp.memory.cgroup_limit_bytes.is_some() && fp.memory.effective_available_bytes.is_none() {
+    } else if host_unavailable {
+        budget.record("memory", StageState::Skipped, mem_t0.elapsed());
+        Some(MemoryBenchResult {
+            skipped_reason: Some("System preflight did not provide safe memory headroom".into()),
+            ..Default::default()
+        })
+    } else if fp.memory.cgroup_limit_bytes.is_some()
+        && fp.memory.effective_available_bytes.is_none()
+    {
+        budget.record("memory", StageState::Skipped, mem_t0.elapsed());
         Some(MemoryBenchResult {
             skipped_reason: Some("Memory headroom is unavailable for this cgroup limit".into()),
             ..Default::default()
         })
     } else {
-        progress(&format!(
-            "[3/5] [{profile_name}] Measuring memory bandwidth and working-set latency..."
-        ));
-        Some(run_memory_benchmark(&MemBenchConfig {
-            seed,
-            threads: workload_threads,
-            workload_cpus: if matches!(envelope.isolation_mode, IsolationMode::StrictPinned { .. })
-            {
-                &workload_cpus
-            } else {
-                &[]
+        progress("[3/5] Measuring memory bandwidth and working-set latency...");
+        let result = budget.execute(
+            "memory",
+            if deep { 45 } else { 6 },
+            Work::Memory {
+                seed,
+                threads: placement.threads,
+                workload_cpus: if matches!(
+                    envelope.isolation_mode,
+                    IsolationMode::StrictPinned { .. }
+                ) {
+                    placement.workload_cpus
+                } else {
+                    Vec::new()
+                },
+                available_cpus: fp.cpu.available_cpus.clone(),
+                available_memory: fp.memory.effective_available_bytes,
             },
-            available_cpus: &fp.cpu.available_cpus,
-            avail_mem_bytes: fp.memory.effective_available_bytes,
+        );
+        if result.as_ref().is_some_and(|memory: &MemoryBenchResult| {
+            memory.unavailable_reason == Some(UnavailReason::InsufficientMemory)
+        }) {
+            budget.mark_last_skipped();
+        }
+        Some(result.unwrap_or_else(|| MemoryBenchResult {
+            skipped_reason: Some(stage_failure(&budget, "Memory")),
+            ..Default::default()
         }))
     };
     let memory_ms = mem_t0.elapsed().as_millis() as u64;
@@ -316,49 +434,82 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
 
     // Phase 4: Disk I/O
     let disk_t0 = Instant::now();
-    let disk_res = if skip_disk || preflight.skip_disk {
-        DiskBenchResult {
-            engine: "native-direct-rw".to_string(),
-            queue_depth: "skipped".to_string(),
-            effective_iodepth: 0,
-            engine_tier: DiskEngineTier::Unknown,
-            test_file_size_mb: 0,
-            direct_io_requested: true,
-            direct_io_effective: false,
-            psi_io_some_pct: Metric::Unavailable(UnavailReason::NotApplicable),
-            skipped_reason: Some(if skip_disk {
-                "skipped by --skip-disk".to_string()
+    let disk_res = if skip_disk
+        || preflight.skip_disk
+        || !yabs_bench::disk::can_fit_disk_workload(fp.storage.workdir_avail_bytes / (1024 * 1024))
+    {
+        budget.record("disk", StageState::Skipped, disk_t0.elapsed());
+        let mut result = disk_unavailable(
+            0,
+            if skip_disk {
+                "skipped by --skip-disk".into()
             } else {
-                "skipped by preflight storage guard".to_string()
-            }),
-            blocks: Vec::new(),
-            latency_4k: Vec::new(),
+                "disk has insufficient free space or no writable local directory".into()
+            },
+        );
+        result.queue_depth = "skipped".into();
+        if !skip_disk {
+            result.unavailable_reason = Some(UnavailReason::InsufficientDiskSpace);
         }
-    } else {
-        let requested_mb = disk_mb.unwrap_or(preflight.disk_test_size_mb).max(4);
-        let free_mib = fp.storage.workdir_avail_bytes / (1024 * 1024);
-        let size_mb = if free_mib > 256 {
-            requested_mb.min(free_mib - 256)
-        } else {
-            requested_mb.min(preflight.disk_test_size_mb)
-        };
-        if size_mb != requested_mb {
-            preflight.notes.push(format!(
-                "Disk test size reduced from {requested_mb} to {size_mb} MiB by the space guard"
-            ));
+        result
+    } else if budget.remaining().is_zero() {
+        budget.record("disk", StageState::BudgetCapped, disk_t0.elapsed());
+        let mut result = disk_unavailable(0, "Disk wall-clock budget reached".into());
+        result.unavailable_reason = Some(UnavailReason::BudgetExceeded);
+        result
+    } else if let Ok(workspace) = DiskWorkdir::new(&disk_workdir) {
+        progress("[4/5] Probing storage and running adaptive disk I/O...");
+        let estimate = budget
+            .execute_window(
+                "disk_probe",
+                Duration::from_millis(500),
+                Work::DiskProbe {
+                    directory: workspace.path().to_owned(),
+                    seed,
+                },
+            )
+            .unwrap_or_default();
+        let result: Option<DiskBenchResult> = budget.execute_window(
+            "disk",
+            Duration::from_secs(25).saturating_sub(disk_t0.elapsed()),
+            Work::Disk {
+                config: DiskBenchConfig {
+                    workdir: disk_workdir.clone(),
+                    seed,
+                    file_size_mb: disk_mb
+                        .unwrap_or(if deep && !preflight.degraded {
+                            1024
+                        } else {
+                            256
+                        })
+                        .max(4),
+                    explicit_size: disk_mb.is_some(),
+                    audit: deep,
+                    available_mib: Some(fp.storage.workdir_avail_bytes / (1024 * 1024)),
+                    estimate: Some(estimate),
+                    iodepth: preflight.disk_iodepth,
+                    secs_per_block_size: 2,
+                    force_native: force_native_disk || !deep || preflight.degraded,
+                    fio_bin: resolved_tools.fio_bin.clone(),
+                },
+                directory: workspace.path().to_owned(),
+            },
+        );
+        if result.as_ref().is_some_and(|disk| {
+            disk.unavailable_reason == Some(UnavailReason::InsufficientDiskSpace)
+        }) {
+            budget.mark_last_skipped();
         }
-        progress(&format!(
-            "[4/5] [{profile_name}] Running incompressible direct disk I/O ({size_mb} MiB, {effective_disk_secs}s/blk)..."
-        ));
-        run_disk_benchmark(&DiskBenchConfig {
-            workdir: disk_workdir.clone(),
-            seed,
-            file_size_mb: size_mb,
-            iodepth: preflight.disk_iodepth,
-            secs_per_block_size: effective_disk_secs,
-            force_native: force_native_disk,
-            fio_bin: resolved_tools.fio_bin.clone(),
+        result.unwrap_or_else(|| {
+            let mut result = disk_unavailable(0, stage_failure(&budget, "Disk"));
+            if budget.last_state() == Some(StageState::BudgetCapped) {
+                result.unavailable_reason = Some(UnavailReason::BudgetExceeded);
+            }
+            result
         })
+    } else {
+        budget.record("disk", StageState::Skipped, disk_t0.elapsed());
+        disk_unavailable(0, "No writable disk workspace".into())
     };
     let disk_ms = disk_t0.elapsed().as_millis() as u64;
 
@@ -373,37 +524,38 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
 
     // Phase 5: Network
     let net_t0 = Instant::now();
-    let ip_family = if ipv6 {
-        IpFamily::Ipv6Only
-    } else if ipv4 {
-        IpFamily::Ipv4Only
-    } else {
-        IpFamily::Auto
-    };
-    if !offline_net {
-        let regions_lbl = if effective_reduce_net {
-            "3 regions"
-        } else {
-            "5 regions"
-        };
-        let msg = if rtt_only {
-            format!("[5/5] [{profile_name}] Running dual-stack TCP RTT probes ({regions_lbl})...")
-        } else {
-            format!(
-                "[5/5] [{profile_name}] Running failover probes + iperf3 ({regions_lbl}, {effective_iperf_secs}s)..."
+    let local_stack = (!host_unavailable && (deep || effective_net))
+        .then(|| yabs_pal::network::observe(&fp.host));
+    let mut net_res = if effective_net {
+        progress("[5/5] Running bounded network probes...");
+        budget
+            .execute(
+                "network",
+                60,
+                Work::Network(NetBenchConfig {
+                    offline: false,
+                    reduced: effective_reduce_net,
+                    rtt_only,
+                    ip_family,
+                    probe_timeout_ms: 3000,
+                    iperf_secs: effective_iperf_secs,
+                    iperf3_bin: resolved_tools.iperf3_bin.clone(),
+                    manifest: manifest_source,
+                }),
             )
-        };
-        progress(&msg);
-    }
-    let net_res = run_network_benchmark(&NetBenchConfig {
-        offline: offline_net,
-        reduced: effective_reduce_net,
-        rtt_only,
-        ip_family,
-        probe_timeout_ms: 800,
-        iperf_secs: effective_iperf_secs,
-        iperf3_bin: resolved_tools.iperf3_bin.clone(),
-    });
+            .unwrap_or_else(|| NetworkBenchResult {
+                note: Some(stage_failure(&budget, "Network")),
+                unverified: Some(true),
+                ..Default::default()
+            })
+    } else {
+        budget.record("network", StageState::Skipped, net_t0.elapsed());
+        NetworkBenchResult {
+            offline_skipped: true,
+            ..Default::default()
+        }
+    };
+    net_res.local_stack = local_stack;
     let network_ms = net_t0.elapsed().as_millis() as u64;
 
     if let Some(sig) = yabs_bench::cmd::abort_signal() {
@@ -436,6 +588,13 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
             disk_ms,
             network_ms,
             total_ms: 0,
+            budget_capped: Some(
+                budget
+                    .stages
+                    .iter()
+                    .any(|s| s.state == StageState::BudgetCapped),
+            ),
+            stages: budget.stages,
         },
     };
 
@@ -468,4 +627,21 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
             show_progress,
         },
     )
+}
+
+fn stage_failure(budget: &Budget, subsystem: &str) -> String {
+    if budget.last_state() == Some(StageState::BudgetCapped) {
+        format!("{subsystem} wall-clock budget reached")
+    } else {
+        format!("{subsystem} worker did not complete")
+    }
+}
+
+fn unmeasured_cpu() -> (CpuBenchResult, yabs_telemetry::stats::TelemetryReport) {
+    let cpu = CpuBenchResult {
+        engine: "unavailable".into(),
+        score_label: "N/A".into(),
+        ..Default::default()
+    };
+    (cpu, summarize(Vec::new(), false, Metric::default(), false))
 }

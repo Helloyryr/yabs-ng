@@ -1,0 +1,621 @@
+{
+  "schema_version": "1.4.0",
+  "tool_version": "0.8.1-dev",
+  "suite_revision": 9,
+  "envelope": {
+    "tool_version": "0.8.1-dev",
+    "run_profile": "Custom",
+    "binary_sha256": "11a87b88a7a17a4c376c860dc5a8bc4c0db80511928f6b7832b8fbb39bc9f3f5",
+    "prng_seed": 1497449043,
+    "timestamp_utc": "2026-12-09T09:18:33Z",
+    "kernel_release": "7.0.0-1020-azure",
+    "arch": "x86_64",
+    "isolation_mode": {
+      "SharedLightweight": {
+        "reason": "Sampler shares CPUs with the workload"
+      }
+    },
+    "observer_cpu_overhead_pct": {
+      "state": "measured",
+      "value": 0.0432
+    },
+    "cgroup_cpu_quota": null,
+    "cgroup_mem_limit_bytes": null,
+    "cpuset_effective": "0-3",
+    "scaling_governor": "schedutil",
+    "numa_nodes": [
+      0
+    ],
+    "cpu_mitigations_hash": "sha256:18bb332c86ee",
+    "external_tools": [],
+    "redacted": true
+  },
+  "system": {
+    "host": {
+      "hostname": "[REDACTED_HOST]",
+      "primary_ip": "[REDACTED]",
+      "ipv4_nat": true,
+      "product_uuid": "[REDACTED]",
+      "bios_serial": "[REDACTED]"
+    },
+    "distro": "Alpine Linux v3.25",
+    "os": "linux",
+    "kernel_release": "7.0.0-1020-azure",
+    "clocksource": {
+      "state": "measured",
+      "value": "tsc"
+    },
+    "arch": "x86_64",
+    "uptime_secs": 957,
+    "cpu": {
+      "model_name": "INTEL(R) XEON(R) PLATINUM 8573C",
+      "logical_cores": 4,
+      "available_cpus": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "physical_cores": 2,
+      "topology": {
+        "logical_cpus": 4,
+        "physical_cores": {
+          "state": "measured",
+          "value": 2
+        },
+        "smt_active": {
+          "state": "measured",
+          "value": true
+        }
+      },
+      "max_freq_mhz": 2300,
+      "scaling_governor": "schedutil",
+      "aes_supported": true,
+      "virt_extensions": true,
+      "avx2_supported": true,
+      "avx512_supported": true,
+      "neon_supported": false,
+      "sve_supported": false,
+      "crc32_supported": false,
+      "numa_nodes": [
+        0
+      ],
+      "mitigations_summary": "3 mitigated, 3 vuln [retbleed, spec_store_bypass, tsx_async_abort]",
+      "mitigations_hash": "sha256:18bb332c86ee",
+      "mitigations": [
+        [
+          "gather_data_sampling",
+          "Not affected"
+        ],
+        [
+          "ghostwrite",
+          "Not affected"
+        ],
+        [
+          "indirect_target_selection",
+          "Mitigation: Aligned branch/return thunks"
+        ],
+        [
+          "itlb_multihit",
+          "Not affected"
+        ],
+        [
+          "l1tf",
+          "Not affected"
+        ],
+        [
+          "mds",
+          "Not affected"
+        ],
+        [
+          "meltdown",
+          "Not affected"
+        ],
+        [
+          "mmio_stale_data",
+          "Not affected"
+        ],
+        [
+          "old_microcode",
+          "Not affected"
+        ],
+        [
+          "reg_file_data_sampling",
+          "Not affected"
+        ],
+        [
+          "retbleed",
+          "Vulnerable"
+        ],
+        [
+          "spec_rstack_overflow",
+          "Not affected"
+        ],
+        [
+          "spec_store_bypass",
+          "Vulnerable"
+        ],
+        [
+          "spectre_v1",
+          "Mitigation: usercopy/swapgs barriers and __user pointer sanitization"
+        ],
+        [
+          "spectre_v2",
+          "Mitigation: Retpolines; STIBP: disabled; RSB filling; PBRSB-eIBRS: Not affected; BHI: Retpoline"
+        ],
+        [
+          "srbds",
+          "Not affected"
+        ],
+        [
+          "tsa",
+          "Not affected"
+        ],
+        [
+          "tsx_async_abort",
+          "Vulnerable: Clear CPU buffers attempted, no microcode; SMT Host state unknown"
+        ],
+        [
+          "vmscape",
+          "Not affected"
+        ]
+      ]
+    },
+    "memory": {
+      "total_bytes": 16758394880,
+      "available_bytes": 15780040704,
+      "swap_total_bytes": 3221221376,
+      "cgroup_limit_bytes": null,
+      "cgroup_current_bytes": 7479296,
+      "effective_available_bytes": 15780040704
+    },
+    "storage": {
+      "total_local_disk_bytes": 154993672192,
+      "workdir_avail_bytes": 93126127616,
+      "zfs_detected": false,
+      "zfs_recommended_min_gb": null
+    },
+    "virt": {
+      "hypervisor": "Container",
+      "is_container": true,
+      "virtio_balloon_present": true,
+      "ksm_enabled": false,
+      "oversell_signals": [],
+      "layers": {
+        "containers": {
+          "state": "measured",
+          "value": [
+            "docker",
+            "containerd"
+          ]
+        },
+        "hypervisor": {
+          "state": "measured",
+          "value": "hyper_v"
+        },
+        "cloud": "azure",
+        "resource_controls": {
+          "cgroup_cpu_unlimited": true,
+          "balloon_driver_present": {
+            "state": "measured",
+            "value": true
+          },
+          "balloon_reclaimed_bytes": {
+            "state": "measured",
+            "value": 0
+          },
+          "ksm_enabled": {
+            "state": "measured",
+            "value": false
+          },
+          "ksm_sharing_pages": {
+            "state": "measured",
+            "value": 0
+          },
+          "cgroup_throttled_period_pct": {
+            "state": "unavailable",
+            "value": "insufficient_samples"
+          }
+        }
+      }
+    },
+    "cgroup_cpu_quota": null,
+    "cgroup_v2_path": "/sys/fs/cgroup"
+  },
+  "preflight": {
+    "cpu_engine": "native_full",
+    "cpu_threads": 4,
+    "disk_test_size_mb": 2048,
+    "disk_iodepth": 32,
+    "skip_disk": false,
+    "degraded": false,
+    "notes": []
+  },
+  "cpu": {
+    "engine": "native_full (chacha8-sha256-l3-avx2)",
+    "score_label": "Native Index · AVX2",
+    "score_scale": "native_index",
+    "threads_used": 4,
+    "single_core_ops_per_sec": 86078.4,
+    "multi_core_ops_per_sec": 237781.6,
+    "single_core_score": 3586.6,
+    "multi_core_score": 9907.6,
+    "scaling_ratio": 2.76,
+    "sc_cv_pct": 0.38169049733669713,
+    "mc_cv_pct": 0.4115307282758382,
+    "sc_iqr_pct": 0.5390717141844188,
+    "mc_iqr_pct": 0.36832531286796055,
+    "confidence": "High",
+    "burst_score": {
+      "state": "unavailable",
+      "value": "insufficient_samples"
+    },
+    "sustained_p50_score": {
+      "state": "measured",
+      "value": 9903.3
+    },
+    "sustained_p95_floor_score": {
+      "state": "measured",
+      "value": 9808.1
+    },
+    "burst_to_sustained_decay_pct": {
+      "state": "unavailable",
+      "value": "insufficient_samples"
+    },
+    "duration_secs": 4,
+    "telemetry_samples": 8,
+    "result_url": null,
+    "method": {
+      "native_kernel": "avx2_fma",
+      "optimization_level": "3",
+      "sha256_kernel": "sha_ni",
+      "single_warmup_ms": 300,
+      "multi_warmup_ms": 300,
+      "single_window_ms": 2000,
+      "multi_window_ms": 2000,
+      "multi_throughput_cv_pct": {
+        "state": "measured",
+        "value": 0.4115307282758382
+      },
+      "single_slice_scores": [
+        3577.041174918331,
+        3596.88109028009,
+        3564.398434396772,
+        3585.1459592649185,
+        3588.0508921834494,
+        3609.309858382015,
+        3594.286578049611,
+        3571.279949216079
+      ],
+      "multi_slice_scores": [
+        9903.256284349342,
+        9891.88129742443,
+        9808.117697412368,
+        9937.492333210665,
+        9911.881057427312,
+        9936.079488635907,
+        9902.627056158442,
+        9945.700354609928
+      ]
+    }
+  },
+  "memory": null,
+  "stability": {
+    "avg_steal_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "p95_steal_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "max_steal_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "steal_over_5_time_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "steal_over_5_secs": 0,
+    "cgroup_throttled_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "psi_cpu_some_pct": {
+      "state": "measured",
+      "value": 1.559610802053992
+    },
+    "cpu_psi_basis": "window_total",
+    "idle_cpu_psi_pct": {
+      "state": "measured",
+      "value": 0.05198968618207583
+    },
+    "single_core_cpu_psi_pct": {
+      "state": "measured",
+      "value": 0.06764840721825205
+    },
+    "multi_core_cpu_psi_pct": {
+      "state": "measured",
+      "value": 1.559610802053992
+    },
+    "cpu_psi_capacity": 4.0,
+    "self_induced_cpu_psi": false,
+    "psi_mem_some_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "psi_io_some_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "freq_drop_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "burst_to_sustained_decay_pct": {
+      "state": "unavailable",
+      "value": "insufficient_samples"
+    },
+    "sustained_p95_floor_drop_pct": {
+      "state": "measured",
+      "value": 0.96067984312721
+    },
+    "sustained_jitter_bad_samples": 0,
+    "balloon_or_ksm_detected": false
+  },
+  "telemetry_series": [
+    {
+      "elapsed_ms": 250,
+      "interval_us": 250490,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 9903.3
+      },
+      "avg_freq_mhz": {
+        "state": "measured",
+        "value": 3099
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    },
+    {
+      "elapsed_ms": 500,
+      "interval_us": 250003,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 9891.9
+      },
+      "avg_freq_mhz": {
+        "state": "measured",
+        "value": 2999
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    },
+    {
+      "elapsed_ms": 750,
+      "interval_us": 249997,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 9808.1
+      },
+      "avg_freq_mhz": {
+        "state": "measured",
+        "value": 3099
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    },
+    {
+      "elapsed_ms": 1000,
+      "interval_us": 249996,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 9937.5
+      },
+      "avg_freq_mhz": {
+        "state": "measured",
+        "value": 3000
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    },
+    {
+      "elapsed_ms": 1250,
+      "interval_us": 250003,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 9911.9
+      },
+      "avg_freq_mhz": {
+        "state": "measured",
+        "value": 3099
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    },
+    {
+      "elapsed_ms": 1500,
+      "interval_us": 249998,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 9936.1
+      },
+      "avg_freq_mhz": {
+        "state": "measured",
+        "value": 3000
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    },
+    {
+      "elapsed_ms": 1750,
+      "interval_us": 250001,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 9902.6
+      },
+      "avg_freq_mhz": {
+        "state": "measured",
+        "value": 2964
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    },
+    {
+      "elapsed_ms": 2000,
+      "interval_us": 249664,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 9945.7
+      },
+      "avg_freq_mhz": {
+        "state": "measured",
+        "value": 3099
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    }
+  ],
+  "verdict": {
+    "tier": "Flagship",
+    "tier_name": "Flagship",
+    "short_label": "Flagship",
+    "archetype": "CPU-Only",
+    "scorecard": {
+      "cpu": {
+        "grade": "S",
+        "health": "Pass",
+        "detail": "SC 3587"
+      },
+      "memory": {
+        "grade": "-",
+        "health": "Skip",
+        "detail": "skipped"
+      },
+      "disk": {
+        "grade": "-",
+        "health": "Skip",
+        "detail": "skipped"
+      },
+      "network": {
+        "grade": "-",
+        "health": "Skip",
+        "detail": "offline"
+      }
+    },
+    "downgraded": false,
+    "final_title": "Flagship · [PASS] No instability observed",
+    "warnings": [],
+    "watches": [],
+    "notes": [],
+    "recommended_uses": "Large Rust/C++ builds, low-latency compute, and CPU-bound workloads"
+  },
+  "disk": {
+    "engine": "unavailable",
+    "queue_depth": "skipped",
+    "effective_iodepth": 0,
+    "engine_tier": "Unknown",
+    "test_file_size_mb": 0,
+    "direct_io_requested": true,
+    "direct_io_effective": false,
+    "psi_io_some_pct": {
+      "state": "unavailable",
+      "value": "not_applicable"
+    },
+    "skipped_reason": "skipped by --skip-disk",
+    "blocks": [],
+    "latency_4k": []
+  },
+  "network": {
+    "offline_skipped": true,
+    "iperf3_used": false,
+    "note": null,
+    "nodes": []
+  },
+  "timings": {
+    "preflight_ms": 10,
+    "cpu_ms": 5117,
+    "memory_ms": 0,
+    "disk_ms": 0,
+    "network_ms": 0,
+    "total_ms": 5127,
+    "budget_capped": false,
+    "stages": [
+      {
+        "stage": "preflight",
+        "state": "completed",
+        "elapsed_ms": 10
+      },
+      {
+        "stage": "cpu",
+        "state": "completed",
+        "elapsed_ms": 5117
+      },
+      {
+        "stage": "memory",
+        "state": "skipped",
+        "elapsed_ms": 0
+      },
+      {
+        "stage": "disk",
+        "state": "skipped",
+        "elapsed_ms": 0
+      },
+      {
+        "stage": "network",
+        "state": "skipped",
+        "elapsed_ms": 0
+      }
+    ]
+  }
+}

@@ -234,6 +234,7 @@ pub fn run_geekbench_with_telemetry(
         SamplerConfig {
             harness_cpu,
             cgroup_v2_dir: fp.cgroup_v2_path.as_ref().map(PathBuf::from),
+            cpu_quota_unlimited: fp.virt.cpu_quota_unlimited(),
             monitor_cpus: fp.cpu.available_cpus.clone(),
             expected_secs: timeout_secs.min(1800) as usize,
             balloon_or_ksm_detected: !fp.virt.oversell_signals.is_empty(),

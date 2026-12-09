@@ -84,65 +84,26 @@ fn dir_is_writable(dir: &Path) -> bool {
     }
 }
 
-/// 为磁盘压测选择真实的本地可写目录：
-/// - 显式传 --disk-dir 时尊重用户指定路径，若在 tmpfs/NFS 上则附带告警说明；
-/// - 否则若当前目录在 tmpfs/ramfs/NFS 或只读目录，自动尝试回退到 /var/tmp 或 $HOME。
+/// Select a writable local disk. An explicitly selected nonlocal mount is
+/// reported to the caller so it can skip the disk measurement.
 pub fn select_disk_workdir(explicit: Option<&Path>, cwd: &Path) -> (PathBuf, Option<String>) {
+    let mut candidates = Vec::new();
     if let Some(dir) = explicit {
         if let Some(kind) = detect_non_local_fs(dir) {
-            return (
-                dir.to_path_buf(),
-                Some(format!(
-                    "--disk-dir {} is on {kind}; results may not reflect local disk",
-                    dir.display()
-                )),
-            );
+            return (dir.to_owned(), Some(format!("{} is on {kind}; skipping local disk measurement", dir.display())));
         }
-        return (dir.to_path_buf(), None);
+        candidates.push(dir.to_owned());
     }
-
-    let cwd_issue = detect_non_local_fs(cwd).or_else(|| {
-        if dir_is_writable(cwd) {
-            None
-        } else {
-            Some("read-only/unwritable")
-        }
-    });
-    let Some(reason) = cwd_issue else {
-        return (cwd.to_path_buf(), None);
-    };
-
-    let mut candidates = vec![PathBuf::from("/var/tmp")];
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() {
-            candidates.push(PathBuf::from(home));
+    candidates.extend(std::env::var_os("TMPDIR").filter(|s| !s.is_empty()).map(PathBuf::from));
+    candidates.extend([PathBuf::from("/tmp"), PathBuf::from("/var/tmp"), cwd.to_owned()]);
+    let first = candidates[0].clone();
+    for dir in candidates {
+        if detect_non_local_fs(&dir).is_none() && dir_is_writable(&dir) {
+            let note = (dir != first).then(|| format!("{} unavailable; selected disk directory {}", first.display(), dir.display()));
+            return (dir, note);
         }
     }
-    candidates.push(PathBuf::from("/tmp"));
-
-    for cand in candidates {
-        if cand == cwd {
-            continue;
-        }
-        if detect_non_local_fs(&cand).is_none() && dir_is_writable(&cand) {
-            return (
-                cand.clone(),
-                Some(format!(
-                    "Working dir {} is {reason}; switched disk test to {}",
-                    cwd.display(),
-                    cand.display()
-                )),
-            );
-        }
-    }
-
-    (
-        cwd.to_path_buf(),
-        Some(format!(
-            "Working dir {} is {reason}; no local writable disk fallback found",
-            cwd.display()
-        )),
-    )
+    (cwd.to_owned(), Some("No writable local disk directory was found".into()))
 }
 
 /// 解码 /proc/mounts 中的八进制转义（例如 "\040" -> 空格）

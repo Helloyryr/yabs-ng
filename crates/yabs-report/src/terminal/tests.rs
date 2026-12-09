@@ -70,7 +70,6 @@ fn banner_and_closed_verdict_box_align_at_any_adaptive_width() {
                 width,
                 st,
                 Styler::yellow,
-                "SCORECARD : ",
                 &st.bold("SCORECARD : "),
                 &segs,
                 &st.dim(" │ "),
@@ -80,7 +79,6 @@ fn banner_and_closed_verdict_box_align_at_any_adaptive_width() {
                 width,
                 st,
                 Styler::yellow,
-                "PROFILE   : ",
                 &st.dim("PROFILE   : "),
                 "High-End (Balanced) · [WARN] Severe Oversell + Net Congestion (稳定性降级)",
                 |txt| st.bold_red(txt),
@@ -162,6 +160,8 @@ fn narrow_compact_cards_never_overflow_terminal_width() {
         access_pattern: None,
     }];
     let nodes = vec![NetworkNodeProbe {
+        rtt: None,
+        engine: None,
         region: "EU-West".to_string(),
         provider: "Clouvider".to_string(),
         host: "lon.speedtest.clouvider.net".to_string(),

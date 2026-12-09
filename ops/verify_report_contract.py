@@ -30,6 +30,42 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"), parse_constant=reject, parse_float=finite_number)
 
 
+def check_declared_fields(report, schema):
+    # The public reader schema stays extensible. Writer verification walks the
+    # same declarations, including fields inherited by refs and conditionals.
+    def facets(rules):
+        for rule in rules:
+            if not isinstance(rule, dict):
+                continue
+            if "$ref" in rule:
+                ref = schema
+                for component in rule["$ref"].removeprefix("#/").split("/"):
+                    ref = ref[component.replace("~1", "/").replace("~0", "~")]
+                yield from facets([ref])
+                continue
+            yield rule
+            for name in ("allOf", "anyOf", "oneOf"):
+                yield from facets(rule.get(name, []))
+            yield from facets([rule.get("then"), rule.get("else")])
+
+    def visit(value, rules, path):
+        declarations = list(facets(rules))
+        if isinstance(value, dict):
+            properties = {}
+            for rule in declarations:
+                for key, child in rule.get("properties", {}).items():
+                    properties.setdefault(key, []).append(child)
+            for key, child in value.items():
+                require(key in properties, f"{path}: undeclared field {key!r}")
+                visit(child, properties[key], f"{path}.{key}")
+        elif isinstance(value, list):
+            items = [d["items"] for d in declarations if isinstance(d.get("items"), dict)]
+            for index, member in enumerate(value):
+                visit(member, items, f"{path}[{index}]")
+
+    visit(report, [schema], "$")
+
+
 def columns(text):
     return sum(0 if unicodedata.category(char) in ("Mn", "Me", "Cf") else
                2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
@@ -66,10 +102,18 @@ def full_workload(report):
     require(2 * method["bytes_per_bandwidth_array"] <= budget, "bandwidth arrays exceed memory budget")
     if method.get("available_memory_bytes") is not None:
         require(budget <= method["available_memory_bytes"] // 4, "memory budget exceeds 25%")
+    alignment = method.get("pmd_alignment_bytes", 1)
+    require(all(p["working_set_bytes"] <= budget for p in method["latency"]),
+            "pointer-chase working set exceeds memory budget")
+    require(all(p["working_set_bytes"] < alignment or p["working_set_bytes"] % alignment == 0
+                for p in method["latency"]), "pointer-chase working set is not PMD-aligned")
     if llc:
         target = max(64 * 1024**2, 4 * llc)
         require(method["dram_target_bytes"] == target, "DRAM target does not follow LLC size")
-        if budget >= target:
+        feasible_target = target
+        if target >= alignment:
+            feasible_target = (target + alignment - 1) // alignment * alignment
+        if budget >= feasible_target:
             require(any(p["working_set_bytes"] >= target and p["region"] == "dram" for p in method["latency"]),
                     "DRAM target was feasible but not measured")
         else:
@@ -98,6 +142,7 @@ def main():
     parser.add_argument("report", type=Path)
     parser.add_argument("--terminal", type=Path)
     parser.add_argument("--width", type=int, default=88)
+    parser.add_argument("--strict-fields", action="store_true", help="reject fields absent from the writer contract")
     parser.add_argument("--full", action="store_true", help="require CPU, memory and disk workloads")
     parser.add_argument("--disk-dir", type=Path, help="require a clean temporary workload directory")
     parser.add_argument("--platform", choices=["linux", "macos"])
@@ -109,6 +154,8 @@ def main():
         Draft7Validator.check_schema(schema)
         report = read_json(args.report)
         Draft7Validator(schema).validate(report)
+        if args.strict_fields:
+            check_declared_fields(report, schema)
         require("SPlus" not in args.report.read_text(encoding="utf-8"), "Rust grade spelling in JSON")
         if args.full:
             full_workload(report)

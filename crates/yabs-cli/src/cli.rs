@@ -30,6 +30,40 @@ pub struct Cli {
     pub command: Commands,
 }
 
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+pub enum DiffMode {
+    #[default]
+    Compare,
+    Regression,
+}
+
+#[derive(Debug, Args)]
+pub struct DiffArgs {
+    pub base: PathBuf,
+    pub target: PathBuf,
+    /// Compare different hosts or track the same host across runs
+    #[arg(long, value_enum, default_value = "compare")]
+    pub mode: DiffMode,
+    /// Render an embeddable Markdown table
+    #[arg(long, conflicts_with = "json")]
+    pub markdown: bool,
+    /// Emit a structured JSON diff
+    #[arg(long)]
+    pub json: bool,
+    /// Use ASCII in the terminal table
+    #[arg(long)]
+    pub ascii: bool,
+    /// Exit with code 1 if a BREAKING envelope difference is found
+    #[arg(long)]
+    pub fail_on_drift: bool,
+    /// Exit with code 2 on significant degradation at or above this percentage
+    #[arg(long, num_args = 0..=1, default_missing_value = "10", value_name = "PCT")]
+    pub fail_on_regression: Option<f64>,
+    /// Threshold for legacy invocations with a bare --fail-on-regression
+    #[arg(long, requires = "fail_on_regression", hide = true)]
+    pub regression_threshold_pct: Option<f64>,
+}
+
 #[derive(Debug, Args)]
 pub struct RunArgs {
     /// Quick profile (default): ~10s CPU, 2s/block disk, 3-region net (when --net), zero file litter
@@ -53,6 +87,12 @@ pub struct RunArgs {
     /// Force strictly offline mode (zero network requests, even with --full)
     #[arg(long, visible_alias = "skip-net", default_value_t = false, conflicts_with_all = ["net", "upload", "fetch_tools", "gb"])]
     pub offline: bool,
+    /// Limit the total benchmark wall clock in seconds
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400))]
+    pub max_duration: Option<u64>,
+    /// Versioned network endpoint manifest from a local file or HTTPS URL
+    #[arg(long)]
+    pub net_manifest: Option<String>,
     /// Reduce network locations to 3 primary regions (EU-West, US-East, AP-East)
     #[arg(short = 'r', long, default_value_t = false, conflicts_with = "all_regions")]
     pub reduce_net: bool,
@@ -111,10 +151,10 @@ pub struct RunArgs {
     #[arg(long)]
     pub isolate: bool,
     /// Override disk test file size in MiB (default determined by preflight guard)
-    #[arg(long)]
+    #[arg(long, visible_alias = "disk-size")]
     pub disk_mb: Option<u64>,
     /// Directory for temporary disk benchmark file (auto-avoids tmpfs/NFS by default)
-    #[arg(long)]
+    #[arg(long, visible_alias = "work-dir")]
     pub disk_dir: Option<PathBuf>,
     /// Force built-in native io_uring / multi-thread O_DIRECT disk engine even if fio is available
     #[arg(long, default_value_t = false)]
@@ -157,7 +197,7 @@ pub struct RunArgs {
 #[derive(Subcommand)]
 pub enum Commands {
     /// Run deterministic benchmark suite (default: --quick zero-litter; pass --full for deep audit)
-    Run(RunArgs),
+    Run(Box<RunArgs>),
     /// Inspect hardware ABI, cgroup quotas, isolation plan and preflight guard
     InspectEnv {
         #[arg(long, default_value_t = 0x5941_4253, value_parser = parse_seed)]
@@ -167,20 +207,8 @@ pub enum Commands {
         #[arg(long, default_value_t = false)]
         no_redact: bool,
     },
-    /// Diff two JSON provenance reports (environment drift + performance regression)
-    Diff {
-        baseline: PathBuf,
-        current: PathBuf,
-        /// Exit with code 3 if BREAKING environment drift is detected
-        #[arg(long, default_value_t = false)]
-        fail_on_drift: bool,
-        /// Exit with code 5 if single-core or multi-core score drops beyond threshold
-        #[arg(long, default_value_t = false)]
-        fail_on_regression: bool,
-        /// Regression alert threshold percentage (default 10.0%)
-        #[arg(long, default_value_t = 10.0)]
-        regression_threshold_pct: f64,
-    },
+    /// Compare two benchmark reports or detect performance regressions
+    Diff(DiffArgs),
     /// Verify artifact SHA256 or Ed25519-signed component manifest (zero-trust gate)
     Verify {
         #[arg(long)]

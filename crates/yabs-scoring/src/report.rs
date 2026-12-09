@@ -2,7 +2,7 @@ use crate::rules::{evaluate_context, RatingContext};
 use yabs_core::bench_model::{MemoryRegion, NetworkNodeProbe, ReportV1};
 use yabs_core::envelope::IsolationMode;
 use yabs_core::model::HypervisorKind;
-use yabs_core::rating::{ScoreScale, Verdict};
+use yabs_core::rating::Verdict;
 
 /// Score a saved or live report using only its recorded measurement inputs.
 pub fn evaluate(report: &ReportV1) -> Verdict {
@@ -26,7 +26,7 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         .reduce(f64::max);
     let net_max_retransmits = net_res.nodes.iter().filter_map(|n| n.retransmits).max();
     let (net_failed_nodes, net_partial_nodes) =
-        count_net_node_issues(&net_res.nodes, net_res.iperf3_used);
+        count_net_node_issues(&net_res.nodes, net_res.has_throughput());
     let net_median_mbps = compute_median_f64(
         net_res
             .nodes
@@ -78,15 +78,7 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
     });
 
     evaluate_context(&RatingContext {
-        scale: report
-            .cpu
-            .score_scale
-            .unwrap_or_else(|| match report.cpu.score_label.as_str() {
-                "Geekbench 5" => ScoreScale::Geekbench5,
-                "Geekbench 6" => ScoreScale::Geekbench6,
-                "Geekbench 7" => ScoreScale::Geekbench7,
-                _ => ScoreScale::NativeIndex,
-            }),
+        scale: report.cpu.effective_score_scale(),
         single_score: report.cpu.single_core_score,
         unoptimized_cpu: report.cpu.unoptimized_native_workload(),
         cpu_max_cv_pct: [report.cpu.sc_cv_pct, report.cpu.mc_cv_pct].into_iter().flatten().reduce(f64::max),
@@ -106,19 +98,23 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         mem_measurement_incomplete: mem_res.is_some() && mem_comparable.is_none(),
         total_disk_gib: fp.storage.total_local_disk_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
         disk_4k_iops: disk_4k.map(|b| b.read_iops + b.write_iops),
-        disk_low_queue_p99_ms: disk_low_queue_p99_ms,
+        disk_low_queue_p99_ms,
         disk_1m_bw_mbps,
         disk_effective_iodepth: disk_res.effective_iodepth,
         disk_direct_io_effective: disk_res.direct_io_effective,
         disk_psi_io_pct: disk_res.psi_io_some_pct.value(),
         disk_skipped: report.preflight.skip_disk || disk_res.queue_depth == "skipped",
         net_offline: net_res.offline_skipped,
-        net_iperf3_used: net_res.iperf3_used,
+        net_throughput_used: net_res.has_throughput(),
+        net_unverified: net_res.unverified == Some(true),
         net_peak_mbps,
         net_median_mbps,
         net_median_rtt_ms,
         net_max_retransmits,
         net_failed_nodes,
+        net_endpoint_failures: net_res.nodes.iter().filter(|node| {
+            !node.reachable && matches!(node.status.as_str(), "NodeUnreachable" | "Busy" | "Timeout")
+        }).count(),
         net_partial_nodes,
         net_total_nodes: net_res.nodes.len(),
     })
@@ -140,12 +136,14 @@ fn compute_median_f64(mut vals: Vec<f64>) -> Option<f64> {
 fn count_net_node_issues(nodes: &[NetworkNodeProbe], iperf3_used: bool) -> (usize, usize) {
     let failed = nodes
         .iter()
-        .filter(|n| !n.reachable || (iperf3_used && n.send_mbps.is_none() && n.recv_mbps.is_none()))
+        .filter(|n| !n.reachable || (iperf3_used && n.send_mbps.is_none() && n.recv_mbps.is_none()
+            && n.engine.as_deref() != Some("tcp_rtt")))
         .count();
     let partial = if iperf3_used {
         nodes
             .iter()
-            .filter(|n| n.reachable && (n.send_mbps.is_some() ^ n.recv_mbps.is_some()))
+            .filter(|n| n.reachable && n.status != "ok (download-only)"
+                && (n.send_mbps.is_some() ^ n.recv_mbps.is_some()))
             .count()
     } else {
         0
@@ -160,6 +158,8 @@ mod tests {
     #[test]
     fn counts_net_node_issues_correctly_for_rtt_only_and_iperf3() {
         let mk = |reachable: bool, send: Option<f64>, recv: Option<f64>| NetworkNodeProbe {
+            rtt: None,
+            engine: None,
             region: "EU-West".to_string(),
             provider: "Test".to_string(),
             host: "example.com".to_string(),

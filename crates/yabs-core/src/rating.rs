@@ -22,6 +22,7 @@ pub enum Tier {
     MidRange,
     HighEnd,
     Flagship,
+    Apex,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -107,6 +108,18 @@ pub struct SubScore {
     pub detail: String,
 }
 
+pub const UNVERIFIED_NETWORK: &str = "Public test endpoints unreachable";
+
+impl SubScore {
+    pub fn status_label(&self) -> &'static str {
+        if self.health == HealthStatus::Watch && self.grade == Grade::Na && self.detail == UNVERIFIED_NETWORK {
+            "UNVERIFIED"
+        } else {
+            self.health.as_str()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Scorecard {
     pub cpu: SubScore,
@@ -133,6 +146,16 @@ pub struct StabilityTelemetry {
     pub psi_cpu_some_pct: Metric<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_psi_basis: Option<CpuPsiBasis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_cpu_psi_pct: Option<Metric<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub single_core_cpu_psi_pct: Option<Metric<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_core_cpu_psi_pct: Option<Metric<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_psi_capacity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_induced_cpu_psi: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_legacy_metric")]
     pub psi_mem_some_pct: Metric<f64>,
     #[serde(default, deserialize_with = "deserialize_legacy_metric")]
@@ -156,10 +179,43 @@ pub enum CpuPsiBasis {
 }
 
 impl StabilityTelemetry {
+    /// Whether observed queueing is consistent with a stable, saturated workload.
+    /// `None` means the measured phases cannot establish that conclusion.
+    pub fn assess_cpu_psi(&self, threads: usize, mc_cv_pct: Option<f64>) -> Option<bool> {
+        let multi = self.multi_core_cpu_psi_pct?.value()?;
+        let capacity = self.cpu_psi_capacity?;
+        let idle = self.idle_cpu_psi_pct.and_then(Metric::value);
+        let single = self.single_core_cpu_psi_pct.and_then(Metric::value);
+        if multi < 5.0
+            || (threads as f64) < capacity
+            || self.avg_steal_pct.value().is_some_and(|v| v >= 2.0)
+            || self.cgroup_throttled_pct.value().is_some_and(|v| v >= 2.0)
+            || idle.is_some_and(|v| v >= 5.0)
+            || (capacity > 1.0 && single.is_some_and(|v| v >= 5.0))
+        {
+            return Some(false);
+        }
+        Some(idle? < 5.0
+            && (capacity <= 1.0 || single? < 5.0)
+            && mc_cv_pct? < 3.0
+            && self.sustained_p95_floor_drop_pct.value()? < 3.0)
+    }
+
     /// In descending severity and threshold proximity. Missing sensors stay absent.
     pub fn cpu_contention(&self) -> Vec<(&'static str, f64, HealthStatus)> {
+        let phased = self.multi_core_cpu_psi_pct.is_some();
+        let multi = if self.self_induced_cpu_psi == Some(true) {
+            Metric::default()
+        } else {
+            self.multi_core_cpu_psi_pct.unwrap_or(self.psi_cpu_some_pct)
+        };
+        let single = self.single_core_cpu_psi_pct.filter(|_| {
+            self.cpu_psi_capacity.is_some_and(|capacity| capacity > 1.0)
+        });
         let mut observed: Vec<_> = [
-            ("CPU queue wait (PSI)", self.psi_cpu_some_pct, 5.0, 15.0),
+            (if phased { "multi-core CPU PSI" } else { "CPU queue wait (PSI)" }, multi, 5.0, 15.0),
+            ("idle CPU PSI", self.idle_cpu_psi_pct.unwrap_or_default(), 5.0, 15.0),
+            ("single-core CPU PSI", single.unwrap_or_default(), 5.0, 15.0),
             ("host steal", self.avg_steal_pct, 2.0, 5.0),
             ("cgroup throttle", self.cgroup_throttled_pct, 2.0, 10.0),
         ]

@@ -3,9 +3,11 @@ use super::RenderCtx;
 use crate::format::{
     format_bw_mbps, format_lat_ms, format_net_mbps, memory_latency, virt_environment,
 };
+use crate::style::visible_width;
 use std::fmt::Write;
 use yabs_core::bench_model::ReportV1;
-use yabs_core::rating::HealthStatus;
+use yabs_core::metric::Metric;
+use yabs_core::rating::{HealthStatus, StabilityTelemetry};
 
 pub(super) fn render(
     out: &mut String,
@@ -51,31 +53,43 @@ pub(super) fn render(
             cpu.multi_core_score,
         )
     });
-    let mut multi = format!("Multi {:.0} ({}T", cpu.multi_core_score, cpu.threads_used);
-    if let Some(ratio) = ratio {
-        multi.push_str(&format!(" · {ratio:.2}x"));
-    }
-    multi.push(')');
-    if let Some(cv) = cpu.mc_cv_pct.filter(|cv| *cv >= 6.0) {
-        multi.push_str(&format!(" (±{cv:.1}% CV)"));
-    }
-    let scores = format!("{single}{}{multi} [{}]", ctx.sep, cpu.score_label);
-    render_kv_block(out, &[("CPU", &cpu_spec), ("", &scores)], 12, ctx.width);
-    let signals = report.stability.cpu_contention();
-    let severity = signals.first().map(|sample| sample.2);
-    let values = signals
-        .into_iter()
-        .filter(|(label, v, _)| *label != "cgroup throttle" || *v > 0.0)
-        .map(|(label, value, _)| format!("{value:.1}% {label}"))
-        .collect::<Vec<_>>();
-    let contention = match severity {
-        Some(HealthStatus::Warn) => format!("Active — {}", values.join(", ")),
-        Some(HealthStatus::Watch) => format!("Elevated — {}", values.join(", ")),
-        Some(_) if !values.is_empty() => format!("None observed ({})", values.join(" · ")),
-        Some(_) => "None observed (cgroup throttle measured)".into(),
-        None => "Unobservable in this environment".into(),
+    let mut multi = if cpu.threads_used == 0 {
+        "Multi N/A".into()
+    } else {
+        let mut score = format!("Multi {:.0} ({}T", cpu.multi_core_score, cpu.threads_used);
+        if let Some(ratio) = ratio {
+            score.push_str(&format!(" · {ratio:.2}x"));
+        }
+        if let Some(cv) = cpu.mc_cv_pct.filter(|cv| *cv >= 6.0) {
+            score.push_str(&format!(", ±{cv:.1}%"));
+        }
+        score.push(')');
+        score
     };
-    write(out, "Contention", &[contention]);
+    let label = cpu.score_label.strip_prefix("Native Index").map_or_else(
+        || format!("[{}]", cpu.score_label),
+        |isa| format!("[Native{isa}]"),
+    );
+    let score_width = ctx.width.saturating_sub(16);
+    let multi_has_room = visible_width(&multi) + 1 + visible_width(&label) <= score_width;
+    if multi_has_room {
+        multi.push(' ');
+        multi.push_str(&label);
+    }
+    let scores = format!("{single}{}{multi}", ctx.sep);
+    let mut cpu_rows = vec![("CPU", cpu_spec.as_str())];
+    if cpu.single_core_score <= 0.0 {
+        cpu_rows.push(("", "Benchmark unavailable"));
+    } else if multi_has_room && visible_width(&scores) <= score_width {
+        cpu_rows.push(("", &scores));
+    } else {
+        cpu_rows.extend([("", single.as_str()), ("", multi.as_str())]);
+        if !multi_has_room {
+            cpu_rows.push(("", label.as_str()));
+        }
+    }
+    render_kv_block(out, &cpu_rows, 12, ctx.width);
+    write(out, "Contention", &[contention_summary(&report.stability)]);
     if let Some(mem) = &report.memory {
         if let Some(reason) = &mem.skipped_reason {
             write(out, "Memory", std::slice::from_ref(reason));
@@ -123,6 +137,11 @@ pub(super) fn render(
         }
     }
     if !report.network.offline_skipped {
+        if report.network.unverified == Some(true) {
+            if let Some(note) = &report.network.note {
+                write(out, "Network", std::slice::from_ref(note));
+            }
+        }
         for node in &report.network.nodes {
             let mut metrics = vec![node.region.clone()];
             if let Some(rtt) = node.rtt_ms {
@@ -134,7 +153,7 @@ pub(super) fn render(
             if node.recv_mbps.is_some() {
                 metrics.push(format!("Down {}", format_net_mbps(node.recv_mbps)));
             }
-            if metrics.len() == 1 {
+            if metrics.len() == 1 || !node.reachable {
                 metrics.push(node.status.clone());
             }
             write(out, "Network", &metrics);
@@ -191,4 +210,56 @@ pub(super) fn render(
         "Tip",
         &["Run with --audit for full telemetry & reproducibility envelope.".into()],
     );
+}
+
+fn contention_summary(tel: &StabilityTelemetry) -> String {
+    let signals = tel.cpu_contention();
+    let severity = signals.first().map(|sample| sample.2);
+    let self_induced = tel.self_induced_cpu_psi == Some(true);
+    if self_induced || matches!(severity, Some(HealthStatus::Watch | HealthStatus::Warn)) {
+        let mut values: Vec<_> = signals
+            .iter()
+            .filter(|(label, value, _)| *label != "cgroup throttle" || *value > 0.0)
+            .map(|(label, value, _)| format!("{value:.1}% {label}"))
+            .collect();
+        if self_induced {
+            if let Some(psi) = tel.multi_core_cpu_psi_pct.and_then(Metric::value) {
+                values.push(format!("{psi:.1}% PSI consistent with full load"));
+            }
+        }
+        return match severity {
+            Some(HealthStatus::Warn) => format!("Active — {}", values.join(", ")),
+            Some(HealthStatus::Watch) => format!("Elevated — {}", values.join(", ")),
+            _ => values.join(" · "),
+        };
+    }
+
+    let psi = tel
+        .multi_core_cpu_psi_pct
+        .unwrap_or(tel.psi_cpu_some_pct)
+        .value()
+        .or_else(|| {
+            signals
+                .iter()
+                .find(|(label, _, _)| label.ends_with("CPU PSI"))
+                .map(|(_, value, _)| *value)
+        });
+    let values = [
+        psi.map(|value| format!("{value:.1}% CPU PSI")),
+        tel.avg_steal_pct
+            .value()
+            .map(|value| format!("{value:.1}% host steal")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    if values.is_empty() {
+        if let Some(throttle) = tel.cgroup_throttled_pct.value() {
+            format!("None observed ({throttle:.1}% cgroup throttle)")
+        } else {
+            "Unobservable in this environment".into()
+        }
+    } else {
+        format!("None observed ({})", values.join(" · "))
+    }
 }

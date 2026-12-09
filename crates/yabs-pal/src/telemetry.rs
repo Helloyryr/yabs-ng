@@ -142,11 +142,8 @@ impl HotReaders {
                 _ => {}
             }
         }
-        if count > 0 {
-            Metric::Measured((sum_khz / count / 1000) as u32)
-        } else {
-            unavailable
-        }
+        sum_khz.checked_div(count)
+            .map_or(unavailable, |mean| Metric::Measured((mean / 1000) as u32))
     }
 }
 
@@ -261,6 +258,20 @@ mod tests {
             io_metric::<u64>(Err(io::ErrorKind::NotFound.into())),
             Metric::Unavailable(UnavailReason::KernelUnexposed)
         );
+    }
+
+    #[test]
+    fn kernel_without_psi_keeps_unavailable_and_samples_v1_counters() {
+        let root = std::env::temp_dir().join(format!("yabs-kernel419-fixture-{}", std::process::id()));
+        let controller = root.join("sys/fs/cgroup/cpu/container");
+        std::fs::create_dir_all(&controller).unwrap();
+        std::fs::write(controller.join("cpu.stat"), "nr_periods 12\nnr_throttled 2\nthrottled_time 1500000\n").unwrap();
+        let mut reader = HotReaders::open_from_root(&root, Some(&controller), &[]);
+        assert_eq!(reader.sample_cgroup_throttled_us(), Metric::Measured(1500));
+        assert!(matches!(reader.sample_cpu_pressure(), Metric::Unavailable(UnavailReason::KernelUnexposed)));
+        assert_eq!(reader.sample_psi_mem_some_us(), Metric::Unavailable(UnavailReason::KernelUnexposed));
+        drop(reader);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

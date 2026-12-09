@@ -1,63 +1,35 @@
 #!/bin/sh
-# yabs-ng zero-trust bootstrapper (POSIX sh, BusyBox/Alpine compatible)
-# Verifies SHA256 against release SHA256SUMS and probes around noexec/SELinux before executing.
+# POSIX bootstrapper with SHA256 verification and an explicit local-only path.
 set -eu
+umask 077
 
-REPO="Helloyryr/yabs-ng"
-if [ -n "${YABS_VERSION:-}" ]; then
-  BASE_URL="https://github.com/${REPO}/releases/download/${YABS_VERSION}"
-else
-  BASE_URL="https://github.com/${REPO}/releases/latest/download"
-fi
-
-if [ -n "${YABS_MIRROR:-}" ]; then
-  BASE_URL="${YABS_MIRROR%/}/${BASE_URL}"
-fi
-
-OS="$(uname -s)"
-if [ "$OS" != "Linux" ]; then
-  echo "Error: yabs-ng prebuilt binaries target Linux (detected: ${OS})." >&2
+die() {
+  printf '%s\n' "Error: $*" >&2
   exit 1
-fi
-
-ARCH="$(uname -m)"
-case "$ARCH" in
-  x86_64|amd64)   TARGET="x86_64-unknown-linux-musl" ;;
-  aarch64|arm64)  TARGET="aarch64-unknown-linux-musl" ;;
-  riscv64)        TARGET="riscv64gc-unknown-linux-musl" ;;
-  *)
-    echo "Error: unsupported Linux architecture '${ARCH}'." >&2
-    exit 1
-    ;;
-esac
-
-BIN="yabs-ng-${TARGET}"
+}
 
 status() {
   printf '\r\033[2K[yabs-ng] %s' "$1" >&2
 }
 
+run_child() {
+  "$@" <&0 &
+  child_pid=$!
+  child_status=0
+  wait "$child_pid" || child_status=$?
+  child_pid=
+  return "$child_status"
+}
+
 fetch() {
-  url="$1"
-  dest="$2"
   if command -v curl >/dev/null 2>&1; then
-    if ! curl -fsSL --connect-timeout 10 --retry 2 --retry-delay 1 "$url" -o "$dest"; then
-      echo "" >&2
-      echo "Error: failed to download ${url}" >&2
-      echo "Hint: check DNS / IPv4-IPv6 connectivity to github.com (IPv6-only hosts may need NAT64/DNS64 or YABS_MIRROR=<proxy-prefix>)." >&2
-      exit 1
-    fi
+    run_child curl -fsSL --connect-timeout 10 --max-time 90 --retry 2 --retry-delay 1 "$1" -o "$2" ||
+      die "failed to download $1. Check DNS, routing or YABS_MIRROR."
   elif command -v wget >/dev/null 2>&1; then
-    if ! wget -qO "$dest" -T 10 "$url"; then
-      echo "" >&2
-      echo "Error: failed to download ${url}" >&2
-      echo "Hint: check DNS / IPv4-IPv6 connectivity to github.com or set YABS_MIRROR=<proxy-prefix>." >&2
-      exit 1
-    fi
+    run_child wget -qO "$2" -T 10 "$1" ||
+      die "failed to download $1. Check DNS, routing or YABS_MIRROR."
   else
-    echo "" >&2
-    echo "Error: neither curl nor wget is available." >&2
-    exit 1
+    die "neither curl nor wget is available"
   fi
 }
 
@@ -65,111 +37,172 @@ pick_exec_tmpdir() {
   for base in \
     "${YABS_TMPDIR:-}" \
     "${XDG_RUNTIME_DIR:-}" \
+    "${TMPDIR:-}" \
     "/tmp" \
     "/dev/shm" \
     "${HOME:+${HOME}/.cache/yabs-ng}" \
     "${PWD}/.yabs-ng-tmp"
   do
     [ -n "$base" ] || continue
+    case "$base" in /*) ;; *) base="$PWD/$base" ;; esac
     mkdir -p "$base" 2>/dev/null || continue
-    cand=""
-    if command -v mktemp >/dev/null 2>&1; then
-      cand="$(mktemp -d "${base%/}/yabs-ng.XXXXXX" 2>/dev/null)" || cand=""
-    fi
-    if [ -z "$cand" ]; then
-      cand="${base%/}/yabs-ng.$$"
-      mkdir -p "$cand" 2>/dev/null || continue
-    fi
-    probe="${cand}/.exec-probe"
-    if printf '#!/bin/sh\nexit 0\n' > "$probe" 2>/dev/null \
-      && chmod 700 "$probe" 2>/dev/null \
-      && "$probe" >/dev/null 2>&1; then
+    cand=$(mktemp -d "${base%/}/yabs-ng.XXXXXX" 2>/dev/null) || continue
+    # Track the directory before attempting execution so every exit cleans it.
+    workdir="$cand"
+    probe="$workdir/.exec-probe"
+    if printf '#!/bin/sh\nexit 0\n' > "$probe" 2>/dev/null &&
+      chmod 700 "$probe" 2>/dev/null && "$probe" >/dev/null 2>&1; then
       rm -f "$probe"
-      printf '%s\n' "$cand"
       return 0
     fi
-    rm -rf "$cand" 2>/dev/null || true
+    rm -rf "$workdir"
+    workdir=
   done
-  echo "Error: no writable and executable temporary directory found (check noexec/SELinux or set YABS_TMPDIR)." >&2
-  return 1
+  die "no writable, executable temporary directory (check noexec or set YABS_TMPDIR)"
+}
+
+checksum_entry() {
+  [ -f "$1" ] || die "missing SHA256SUMS at $1"
+  expected=
+  while IFS=' 	' read -r hash fname || [ -n "${hash:-}" ]; do
+    fname=${fname#\*}
+    if [ "$fname" = "$2" ]; then
+      [ -z "$expected" ] || die "duplicate checksum entry for $2"
+      expected=$hash
+    fi
+  done < "$1"
+  [ -n "$expected" ] || die "checksum entry for $2 not found in $1"
 }
 
 verify_sha256() {
-  expected=""
-  while read -r hash fname; do
-    fname="${fname#\*}"
-    if [ "$fname" = "$BIN" ]; then
-      expected="$hash"
-      break
-    fi
-  done < "${TMPDIR}/SHA256SUMS"
-
-  if [ -z "$expected" ]; then
-    echo "" >&2
-    echo "Error: checksum entry for ${BIN} not found in SHA256SUMS." >&2
-    exit 1
-  fi
-
+  case "$expected" in *[!0-9A-Fa-f]*) die "invalid SHA256 digest" ;; esac
+  [ "${#expected}" -eq 64 ] || die "invalid SHA256 digest"
+  expected=$(printf '%s' "$expected" | LC_ALL=C tr 'A-F' 'a-f')
   if command -v sha256sum >/dev/null 2>&1; then
-    actual="$(sha256sum "${TMPDIR}/${BIN}")"
-    actual="${actual%% *}"
+    actual=$(sha256sum "$1")
+    actual=${actual%% *}
   elif command -v shasum >/dev/null 2>&1; then
-    actual="$(shasum -a 256 "${TMPDIR}/${BIN}")"
-    actual="${actual%% *}"
+    actual=$(LC_ALL=C shasum -a 256 "$1")
+    actual=${actual%% *}
   elif command -v busybox >/dev/null 2>&1 && busybox sha256sum /dev/null >/dev/null 2>&1; then
-    actual="$(busybox sha256sum "${TMPDIR}/${BIN}")"
-    actual="${actual%% *}"
+    actual=$(busybox sha256sum "$1")
+    actual=${actual%% *}
   elif command -v openssl >/dev/null 2>&1; then
-    actual="$(openssl dgst -sha256 "${TMPDIR}/${BIN}")"
-    actual="${actual##* }"
+    actual=$(openssl dgst -sha256 "$1")
+    actual=${actual##* }
   else
-    echo "" >&2
-    echo "Error: sha256sum/shasum/busybox/openssl not found; refusing to execute unverified binary." >&2
-    exit 1
+    die "sha256sum, shasum, busybox or openssl is required for verification"
   fi
+  [ "$actual" = "$expected" ] || die "SHA256 mismatch (expected $expected, got $actual)"
+}
 
-  if [ "$actual" != "$expected" ]; then
-    echo "" >&2
-    echo "Error: SHA256 mismatch for ${BIN} (expected ${expected}, got ${actual})." >&2
-    exit 1
+release_target() {
+  platform=$(uname -s)
+  [ "$platform" = Linux ] || die "prebuilt binaries target Linux (detected: $platform)"
+  arch=$(uname -m)
+  case "$arch" in
+    x86_64|amd64) target=x86_64-unknown-linux-musl ;;
+    aarch64|arm64) target=aarch64-unknown-linux-musl ;;
+    riscv64) target=riscv64gc-unknown-linux-musl ;;
+    *) die "unsupported Linux architecture '$arch'" ;;
+  esac
+}
+
+# Called by trap 0.
+# shellcheck disable=SC2329
+cleanup() {
+  if [ -n "$workdir" ]; then
+    rm -rf "$workdir"
   fi
 }
 
-TMPDIR="$(pick_exec_tmpdir)"
-trap 'rm -rf "$TMPDIR"' EXIT INT TERM
+# Called by the INT and TERM traps.
+# shellcheck disable=SC2329
+on_signal() {
+  trap '' INT TERM
+  if [ -n "$child_pid" ]; then
+    # POSIX shells can mask INT for an asynchronous child. TERM remains catchable.
+    kill -s TERM "$child_pid" 2>/dev/null || :
+    wait "$child_pid" || :
+  fi
+  exit "$1"
+}
 
-status "Downloading ${BIN}..."
-fetch "${BASE_URL}/${BIN}" "${TMPDIR}/${BIN}"
-status "Verifying SHA256 checksum..."
-fetch "${BASE_URL}/SHA256SUMS" "${TMPDIR}/SHA256SUMS"
+local_binary=
+offline=0
+expected=
+if [ "${1:-}" = "--offline-bin" ]; then
+  offline=1
+  [ "$#" -ge 2 ] && [ -n "$2" ] || die "--offline-bin requires a path"
+  local_binary=$2
+  case "$local_binary" in /*) ;; *) local_binary="$PWD/$local_binary" ;; esac
+  shift 2
+  if [ "${1:-}" = "--sha256" ]; then
+    [ "$#" -ge 2 ] && [ -n "$2" ] || die "--sha256 requires a digest"
+    expected=$2
+    shift 2
+  fi
+  [ -f "$local_binary" ] || die "local binary is not a regular file"
+  if [ -z "$expected" ]; then
+    checksum_entry "${local_binary%/*}/SHA256SUMS" "${local_binary##*/}"
+  fi
+else
+  release_target
+fi
 
-verify_sha256
-chmod 755 "${TMPDIR}/${BIN}"
+child_pid=
+workdir=
+trap cleanup 0
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+pick_exec_tmpdir
+binary="$workdir/yabs-ng"
+
+if [ "$offline" -eq 1 ]; then
+  # Execute the private copy that was verified even if the original changes.
+  cp "$local_binary" "$binary"
+else
+  release="https://github.com/Helloyryr/yabs-ng/releases"
+  if [ -n "${YABS_VERSION:-}" ]; then
+    base_url="$release/download/$YABS_VERSION"
+  else
+    base_url="$release/latest/download"
+  fi
+  if [ -n "${YABS_MIRROR:-}" ]; then
+    base_url="${YABS_MIRROR%/}/$base_url"
+  fi
+  name="yabs-ng-$target"
+  status "Downloading $name..."
+  fetch "$base_url/$name" "$binary"
+  fetch "$base_url/SHA256SUMS" "$workdir/SHA256SUMS"
+  checksum_entry "$workdir/SHA256SUMS" "$name"
+  status "Verifying SHA256 checksum..."
+fi
+
+verify_sha256 "$binary"
+chmod 700 "$binary"
 
 if [ "${1:-}" = "--install" ]; then
-  INSTALL_DIR="${YABS_INSTALL_DIR:-/usr/local/bin}"
-  if [ ! -w "$INSTALL_DIR" ]; then
-    INSTALL_DIR="${HOME}/.local/bin"
-    mkdir -p "$INSTALL_DIR"
+  install_dir=${YABS_INSTALL_DIR:-/usr/local/bin}
+  if [ ! -w "$install_dir" ]; then
+    install_dir="${HOME:?HOME is required to install without root}/.local/bin"
+    mkdir -p "$install_dir"
   fi
-  cp "${TMPDIR}/${BIN}" "${INSTALL_DIR}/yabs-ng"
-  chmod 755 "${INSTALL_DIR}/yabs-ng"
-  printf '\r\033[2KInstalled verified yabs-ng (%s) to %s/yabs-ng\n' "$TARGET" "$INSTALL_DIR" >&2
+  install -m 755 "$binary" "$install_dir/yabs-ng"
+  printf '\nInstalled verified yabs-ng to %s/yabs-ng\n' "$install_dir" >&2
   exit 0
 fi
 
-printf '\r\033[2K' >&2
-
-set +e
+if [ "$offline" -eq 0 ]; then
+  printf '\r\033[2K' >&2
+fi
+rc=0
 case "${1:-}" in
   run|inspect-env|diff|verify|demo-verdict|--help|-h|--version|-V)
-    "${TMPDIR}/${BIN}" "$@"
-    rc=$?
+    run_child "$binary" "$@" || rc=$?
     ;;
   *)
-    "${TMPDIR}/${BIN}" run "$@"
-    rc=$?
+    run_child "$binary" run "$@" || rc=$?
     ;;
 esac
-set -e
 exit "$rc"

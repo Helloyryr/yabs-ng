@@ -41,7 +41,6 @@ pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, art
             width,
             st,
             box_style_fn,
-            "SCORECARD : ",
             &st.bold("SCORECARD : "),
             &sc_segs,
             sep,
@@ -61,7 +60,6 @@ pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, art
             width,
             st,
             box_style_fn,
-            "PROFILE   : ",
             &st.dim("PROFILE   : "),
             &report.verdict.final_title,
             title_style,
@@ -74,7 +72,6 @@ pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, art
                 width,
                 st,
                 box_style_fn,
-                &lbl,
                 &st.bold_red(&lbl),
                 w,
                 |s| st.red(s),
@@ -87,7 +84,6 @@ pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, art
                 width,
                 st,
                 box_style_fn,
-                &lbl,
                 &st.bold_yellow(&lbl),
                 w,
                 |s| st.yellow(s),
@@ -100,7 +96,6 @@ pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, art
                 width,
                 st,
                 box_style_fn,
-                &lbl,
                 &st.dim(&lbl),
                 n,
                 |s| st.dim(s),
@@ -111,7 +106,6 @@ pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, art
             width,
             st,
             box_style_fn,
-            "Advice    : ",
             &st.dim("Advice    : "),
             &report.verdict.recommended_uses,
             |s| s.to_string(),
@@ -120,6 +114,12 @@ pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, art
     }
 
     // 7. EXECUTION TIMING (1-line dim footer in Quick mode vs full section in Full mode)
+    let capped: Vec<_> = report.timings.stages.iter()
+        .filter(|stage| stage.state == yabs_core::bench_model::StageState::BudgetCapped)
+        .map(|stage| stage.stage.as_str()).collect();
+    if !capped.is_empty() {
+        write_kv_plain(out, width, compact, st, "Wall-clock cap", &capped.join(", "), |text| st.yellow(text));
+    }
     if report.timings.total_ms > 0 {
         let t = &report.timings;
         let mem_plain = match &report.memory {
@@ -173,12 +173,7 @@ pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, art
         let _ = writeln!(out);
         write_section_header(out, width, compact, st, "▸ ARTIFACTS GENERATED");
         for (kind, path) in artifacts {
-            let lbl = if compact {
-                kind.to_string()
-            } else {
-                format!("• {:<15}", kind)
-            };
-            write_kv_plain(out, width, compact, st, &lbl, path, |s| st.dim(s));
+            write_kv_plain(out, width, compact, st, kind, path, |s| st.dim(s));
         }
     }
 }

@@ -96,20 +96,23 @@ yabs-ng run --offline --isolate       # 尝试给遥测线程保留独立 CPU
 yabs-ng run --audit --ascii --md-out report.md
 yabs-ng run --full --simple           # 完整测量与导出，终端显示简版
 yabs-ng inspect-env [--probe-secs 5]  # 输出硬件 ABI、cgroup v1/v2 配额与隔离策略 JSON
-yabs-ng diff base.json curr.json --fail-on-drift --fail-on-regression
+yabs-ng diff base.json target.json
+yabs-ng diff base.json target.json --mode regression --fail-on-regression 10 --json
 yabs-ng verify --file <path> --sha256 <hex>
 ```
 
 | 退出码 | 含义 |
 | :---: | :--- |
 | `0` | 执行成功，未触发任何门禁失败 |
-| `1` | 执行失败，或启用回归门禁时无法比较两份报告 |
-| `2` | 开启 `--fail-on-downgrade` 且触发动态稳定性降级（超售/争抢/磁盘假死/网络拥塞） |
-| `3` | `diff --fail-on-drift` 检测到 `BREAKING` 级测试环境漂移 |
+| `1` | 参数、文件或解析错误，或 `diff --fail-on-drift` 命中 BREAKING 环境差异 |
+| `2` | `run --fail-on-downgrade` 触发稳定性降级，或 `diff --fail-on-regression PCT` 发现超过噪声带且达到阈值的退化 |
 | `4` | 供应链校验失败（SHA256 / Ed25519 不匹配，产物已自动销毁）或触发隐私硬门禁 |
-| `5` | `diff --fail-on-regression` 检测到性能回退或稳定性退化 |
 
 默认在 7 个及以下可用逻辑 CPU 上共享测量资源，在 8 个及以上尝试隔离。已知 SMT 拓扑时，隔离模式也会从负载掩码中移除采样 CPU 的同核线程。CPU 和内存共用负载线程计划。对于严格离线运行，`--offline` 会拒绝 `--net`、`--fetch-tools`、`--upload` 和 `--gb`。
+
+横向选型用默认的 `diff --mode compare`。同机回归用 `--mode regression`，可附加 `--fail-on-regression PCT` 作为自动化门禁。输出支持 `--markdown`、`--json` 和适合窄屏的 `--ascii`。
+
+离线执行已有二进制可用 `sh run.sh --offline-bin /path/to/yabs-ng --sha256 DIGEST --quick`。省略 `--sha256` 时校验同目录下 `SHA256SUMS` 中与文件名匹配的条目。
 
 ## 终端视图与报告
 
@@ -132,6 +135,8 @@ yabs-ng verify --file <path> --sha256 <hex>
 
 ## 发布验证（Sigstore Cosign）
 
+当前开发版本为 `0.8.2-dev`。`0.8.x` 是多环境实测校准期，报告 Schema 处于候选稳定阶段。报告格式与测量套件分别记录版本。
+
 ```bash
 cosign verify-blob \
   --bundle SHA256SUMS.sigstore.json \
@@ -143,11 +148,17 @@ sha256sum -c SHA256SUMS --ignore-missing
 
 ---
 
+## 受限环境与网络端点
+
+- `run` 默认离线。`--audit` 也可离线采集本地 TCP 栈和路由信息。只有 `--net` 或 `--full` 开启外联，`--full --offline` 可保留完整本地报告。
+- Quick 与 Audit 的总预算分别为 60 秒和 240 秒，`--max-duration` 可覆盖。磁盘阶段最多 25 秒，网络阶段最多 60 秒，均受总预算约束。磁盘预探测决定工作集大小，`--disk-size` 与 `--disk-mb` 是等效的显式 MiB 覆盖，仍受空间安全余量约束。
+- `--work-dir` 与 `--disk-dir` 等效。写入受限时按 `TMPDIR`、`/tmp`、`/var/tmp`、当前目录选择本地工作目录。有效可用内存低于 128 MiB 时跳过内存工作集。
+- `--net-manifest` 接受本地 JSON 或 HTTPS URL。 [节点清单 Schema](schema/net-manifest-v1.schema.json) 定义了下载 URL、可选上传 URL 和 TCP/iperf3 节点。公网端点全部不可用时标记 `UNVERIFIED`。HTTP(S) 传输由内置客户端完成，系统无需另装 iperf3。
+
 ## Workspace 架构
 
 - `yabs-core`：序列化契约 `ReportV1`，包含测量信封、三态观测和评分数据结构。
-- `yabs-pal`：Linux 与 macOS 平台接口，负责读取系统数据、CPU 亲和性、内存页及遥测计数器。
-- `yabs-sys`：使用平台数据规划资源预检、CPU 隔离策略并组装测量信封。
+- `yabs-pal`：Linux 与 macOS 平台接口，负责系统探测、CPU 亲和性与隔离、内存页、遥测计数器、资源预检和测量信封。
 - `yabs-scoring`：纯函数 `evaluate(&ReportV1)`，供实时运行和保存的报告共用。
 - `yabs-telemetry`：使用平台计数器完成 4Hz 采样与稳态统计。
 - `yabs-bench`：确定性 CPU、内存带宽/延迟、`io_uring`/多线程/`fio` 磁盘、双栈熔断网络（含独立镜像表 `net_mirrors`）与 Geekbench 调度
@@ -155,3 +166,5 @@ sha256sum -c SHA256SUMS --ignore-missing
 - `yabs-supplychain`：SHA256 校验即销毁与 Ed25519 清单验签
 - `yabs-report`：模块化自适应终端渲染（`terminal/`，配 50/88 列 Golden Snapshot）与离线自包含 HTML/SVG 报告
 - `yabs-cli`：模块化双模式 CLI 入口（`cli` / `runner` / `output` / `commands`）与 CI 回归门禁
+
+参见 [计量规范](docs/SPEC-METROLOGY.md)、[Schema 兼容规则](docs/SCHEMA-COMPATIBILITY.md)、[依赖架构](docs/ARCHITECTURE.md) 和 [贡献指南](CONTRIBUTING.md)。

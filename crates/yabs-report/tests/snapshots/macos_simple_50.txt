@@ -7,8 +7,9 @@ Redacted
 > PERFORMANCE SUMMARY
   System      : macOS 15.1 | aarch64
   CPU         : Apple Silicon (12 cores)
-                Single 2400 | Multi 12400 (12T .
-                5.17x) [Native Index . NEON]
+                Single 2400
+                Multi 12400 (12T . 5.17x)
+                [Native . NEON]
   Contention  : Unobservable in this environment
   Memory      : Copy 36.80 GB/s | Cache coverage
                 unverified

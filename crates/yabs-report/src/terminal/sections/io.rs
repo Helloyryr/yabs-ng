@@ -57,9 +57,20 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
             direct_label,
         ];
         if report.system.os.as_deref() != Some("macos") {
-            profile.push(format!("System I/O PSI {psi_io_styled}"));
+            profile.push(format!("System I/O PSI {psi_io_styled} (during disk test)"));
+        }
+        if let Some(reason) = &report.disk.engine_fallback_reason {
+            profile.push(format!("Fallback: native-direct-mt ({reason})"));
         }
         write_kv_segments(out, width, compact, st, "Profile", &profile, sep);
+        if let Some(adaptive) = &report.disk.adaptive_profile {
+            let estimates = [
+                format!("{} · {} → {} MiB", adaptive.speed_class, adaptive.requested_mib, adaptive.actual_mib),
+                format!("Probe write {}", format_metric(adaptive.estimated_write_mbps, true, |v| format!("{v:.1} MB/s"))),
+                format!("Probe read {}", format_metric(adaptive.estimated_read_iops, true, |v| format!("{v:.0} IOPS"))),
+            ];
+            write_kv_segments(out, width, compact, st, "Disk sizing", &estimates, sep);
+        }
         let latency = report
             .disk
             .latency_4k
@@ -128,7 +139,7 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
     let compact = ctx.compact;
     let st = ctx.st;
 
-    // 5. NETWORK
+    let throughput = report.network.has_throughput();
     if report.network.offline_skipped {
         let line = format!(
             "{} {}",
@@ -142,14 +153,43 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
         } else {
             let _ = writeln!(out, "{line}");
         }
-    } else if report.network.iperf3_used {
+    } else if throughput {
         write_section_header(
             out,
             width,
             compact,
             st,
-            "▸ NETWORK THROUGHPUT (Failover Probe + iperf3 -P 8 Dual-Stack)",
+            if report.network.nodes.iter().any(|node| matches!(node.engine.as_deref(), Some("http" | "https"))) {
+                "▸ NETWORK THROUGHPUT (HTTP(S) / iperf3)"
+            } else {
+                "▸ NETWORK THROUGHPUT (Failover Probe + iperf3 -P 8 Dual-Stack)"
+            },
         );
+    } else {
+        write_section_header(
+            out, width, compact, st,
+            "▸ NETWORK FAILOVER PROBE (Concurrent Dual-Stack TCP Health)",
+        );
+    }
+    if let Some(stack) = &report.network.local_stack {
+        let metrics = [
+            format!("TCP {}", format_metric(stack.congestion_control.clone(), true, |v| v)),
+            format!("qdisc {}", format_metric(stack.default_qdisc.clone(), true, |v| v)),
+            format!("MTU {}", format_metric(stack.active_mtu.clone(), true, |links| {
+                if links.is_empty() { "N/A".into() } else {
+                    links.iter().map(|link| format!("{} {}", link.interface, link.mtu)).collect::<Vec<_>>().join(", ")
+                }
+            })),
+            format!("IPv4 route {}", format_metric(stack.ipv4_route, true, |v| if v { "available" } else { "absent" }.into())),
+            format!("IPv6 route {}", format_metric(stack.ipv6_route, true, |v| if v { "available" } else { "absent" }.into())),
+        ];
+        write_kv_segments(out, width, compact, st, "Local stack", &metrics, &ctx.sep);
+    }
+    if report.network.offline_skipped {
+        let _ = writeln!(out);
+        return;
+    }
+    if throughput {
         if compact {
             render_net_compact_cards(out, width, st, true, &report.network.nodes);
         } else {
@@ -197,13 +237,6 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
             );
         }
     } else {
-        write_section_header(
-            out,
-            width,
-            compact,
-            st,
-            "▸ NETWORK FAILOVER PROBE (Concurrent Dual-Stack TCP Health)",
-        );
         if let Some(note) = &report.network.note {
             write_kv_plain(out, width, compact, st, "Note         ", note, |s| {
                 st.dim(s)

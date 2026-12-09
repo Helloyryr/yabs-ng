@@ -13,8 +13,8 @@ use yabs_core::bench_model::{Confidence, CpuBenchResult, CpuMethod};
 use yabs_core::envelope::IsolationMode;
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
-use yabs_core::rating::ScoreScale;
-use yabs_telemetry::sampler::{start_isolated_sampler, SamplerConfig, SAMPLE_INTERVAL};
+use yabs_core::rating::{CpuPsiBasis, ScoreScale};
+use yabs_telemetry::sampler::{start_isolated_sampler, CpuPsiWindow, SamplerConfig, SAMPLE_INTERVAL};
 use yabs_telemetry::stats::TelemetryReport;
 
 /// Native Index scale divisor shared by every architecture (honestly reported as "Native Index", never "GB6-eq")
@@ -22,6 +22,7 @@ pub const NATIVE_OPS_PER_INDEX_PT: f64 = 24.0;
 const QUICK_WARMUP_MS: u64 = 300;
 const FULL_WARMUP_MS: u64 = 800;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct CpuBenchConfig {
     pub seed: u64,
     pub full: bool,
@@ -99,12 +100,18 @@ impl Scratchpad {
     }
 }
 
+pub struct CpuPlacement {
+    pub harness_cpu: Option<usize>,
+    pub workload_cpus: Vec<usize>,
+    pub threads: usize,
+}
+
 pub fn resolve_cpu_topology(
     fp: &SystemFingerprint,
     plan: &PreflightPlan,
     isolation: &IsolationMode,
-) -> (Option<usize>, Vec<usize>, usize) {
-    match isolation {
+) -> CpuPlacement {
+    let (harness_cpu, workload_cpus, threads) = match isolation {
         IsolationMode::StrictPinned {
             harness_cpu,
             workload_cpus,
@@ -128,7 +135,8 @@ pub fn resolve_cpu_topology(
         IsolationMode::SharedCoreBestEffort { .. } | IsolationMode::SharedLightweight { .. } => {
             (None, fp.cpu.available_cpus.clone(), plan.cpu_threads.max(1))
         }
-    }
+    };
+    CpuPlacement { harness_cpu, workload_cpus, threads }
 }
 
 fn run_multicore_window(
@@ -138,10 +146,10 @@ fn run_multicore_window(
     warmup_ms: u64,
     fp: &SystemFingerprint,
     isolation: &IsolationMode,
-    harness_cpu: Option<usize>,
-    workload_cpus: &[usize],
-    multi_threads: usize,
+    placement: &CpuPlacement,
 ) -> (TelemetryReport, u64) {
+    let CpuPlacement { harness_cpu, workload_cpus, threads: multi_threads } = placement;
+    let multi_threads = *multi_threads;
     let stop_flag = Arc::new(AtomicBool::new(false));
     let ops_counter = Arc::new(AtomicU64::new(0));
     let pin_failed = Arc::new(AtomicBool::new(false));
@@ -205,8 +213,9 @@ fn run_multicore_window(
     warmup_barrier.wait();
     let sampler = start_isolated_sampler(
         SamplerConfig {
-            harness_cpu,
+            harness_cpu: *harness_cpu,
             cgroup_v2_dir: fp.cgroup_v2_path.as_ref().map(PathBuf::from),
+            cpu_quota_unlimited: fp.virt.cpu_quota_unlimited(),
             monitor_cpus: fp.cpu.available_cpus.clone(),
             expected_secs: multi_secs as usize,
             balloon_or_ksm_detected: !fp.virt.oversell_signals.is_empty(),
@@ -235,30 +244,59 @@ pub fn run_cpu_benchmark(
     plan: &PreflightPlan,
     isolation: &IsolationMode,
 ) -> (CpuBenchResult, TelemetryReport) {
+    run_cpu_with_updates(cfg, fp, plan, isolation, |_, _| {})
+}
+
+pub fn run_cpu_with_updates(
+    cfg: &CpuBenchConfig,
+    fp: &SystemFingerprint,
+    plan: &PreflightPlan,
+    isolation: &IsolationMode,
+    mut update: impl FnMut(CpuBenchResult, TelemetryReport),
+) -> (CpuBenchResult, TelemetryReport) {
     let dot_kernel = DotKernel::detect();
-    let (harness_cpu, workload_cpus, multi_threads) = resolve_cpu_topology(fp, plan, isolation);
+    let placement = resolve_cpu_topology(fp, plan, isolation);
+    let workload_cpus = &placement.workload_cpus;
+    let multi_threads = placement.threads;
 
     let warmup_ms = if cfg.full {
         FULL_WARMUP_MS
     } else {
         QUICK_WARMUP_MS
     };
-    let slice_width = if cfg.full {
-        SAMPLE_INTERVAL * 2
-    } else {
-        SAMPLE_INTERVAL
-    };
     let single_pin = matches!(isolation, IsolationMode::StrictPinned { .. })
         .then(|| workload_cpus.first().copied())
         .flatten();
-    let (single_rates, single_affinity_applied, single_window_ms) = run_single_core_window(
+    let idle_window = CpuPsiWindow::start();
+    if idle_window.has_counter() {
+        let _ = crate::cmd::interruptible_sleep(Duration::from_millis(500));
+    }
+    let idle_psi = idle_window.finish();
+    let (single_rates, single_affinity_applied, single_window_ms, single_psi) = run_single_core_window(
         cfg.seed,
         dot_kernel,
         single_pin,
         Duration::from_secs(cfg.single_core_secs.max(1)),
         warmup_ms,
-        slice_width,
+        SAMPLE_INTERVAL,
     );
+
+    let single = SliceStats::new(&single_rates);
+    if single_window_ms > 0 && !single_rates.is_empty() {
+        let mut telemetry = yabs_telemetry::stats::summarize(Vec::new(), false, Metric::default(), single_affinity_applied);
+        telemetry.summary.idle_cpu_psi_pct = Some(idle_psi);
+        telemetry.summary.single_core_cpu_psi_pct = Some(single_psi);
+        update(CpuBenchResult {
+            engine: "native (single-core completed)".into(),
+            score_label: format!("Native Index · {}", dot_kernel.kind.as_str()),
+            score_scale: Some(ScoreScale::NativeIndex),
+            single_core_ops_per_sec: round1(single.median),
+            single_core_score: round1(single.median / NATIVE_OPS_PER_INDEX_PT),
+            sc_cv_pct: single.cv,
+            duration_secs: single_window_ms.div_ceil(1000),
+            ..Default::default()
+        }, telemetry);
+    }
 
     let multi_secs = cfg.multi_core_secs.max(2);
     let (mut tel_report, multi_window_ms) = run_multicore_window(
@@ -268,16 +306,28 @@ pub fn run_cpu_benchmark(
         warmup_ms,
         fp,
         isolation,
-        harness_cpu,
-        &workload_cpus,
-        multi_threads,
+        &placement,
     );
 
     tel_report.affinity_applied &= single_affinity_applied;
     let isa_tag = dot_kernel.kind.as_str();
-    let multi_rates = multi_slice_rates(&tel_report, cfg.full);
-    let single = SliceStats::new(&single_rates);
+    let multi_rates = multi_slice_rates(&tel_report);
     let multi = SliceStats::new(&multi_rates);
+    let summary = &mut tel_report.summary;
+    summary.idle_cpu_psi_pct = Some(idle_psi);
+    summary.single_core_cpu_psi_pct = Some(single_psi);
+    summary.multi_core_cpu_psi_pct = Some(if summary.cpu_psi_basis == Some(CpuPsiBasis::Avg10) {
+        Metric::Unavailable(UnavailReason::KernelUnexposed)
+    } else {
+        summary.psi_cpu_some_pct
+    });
+    let eligible_cpus = if tel_report.affinity_applied && matches!(isolation, IsolationMode::StrictPinned { .. }) {
+        workload_cpus.len()
+    } else {
+        fp.cpu.available_cpus.len()
+    };
+    summary.cpu_psi_capacity = effective_cpu_capacity(eligible_cpus, fp.cgroup_cpu_quota);
+    summary.self_induced_cpu_psi = summary.assess_cpu_psi(multi_threads, multi.cv);
     let single_score = round1(single.median / NATIVE_OPS_PER_INDEX_PT);
     let multi_score = round1(multi.median / NATIVE_OPS_PER_INDEX_PT);
     let max_cv = [single.cv, multi.cv].into_iter().flatten().reduce(f64::max);
@@ -348,7 +398,7 @@ pub fn run_jitter_probe(
     isolation: &IsolationMode,
 ) -> JitterProbeResult {
     let dot_kernel = DotKernel::detect();
-    let (harness_cpu, workload_cpus, multi_threads) = resolve_cpu_topology(fp, plan, isolation);
+    let placement = resolve_cpu_topology(fp, plan, isolation);
     let secs = duration_secs.max(8);
 
     let (tel_report, _window_ms) = run_multicore_window(
@@ -358,9 +408,7 @@ pub fn run_jitter_probe(
         QUICK_WARMUP_MS,
         fp,
         isolation,
-        harness_cpu,
-        &workload_cpus,
-        multi_threads,
+        &placement,
     );
 
     JitterProbeResult {
@@ -378,6 +426,13 @@ pub fn run_jitter_probe(
     }
 }
 
+fn effective_cpu_capacity(eligible_cpus: usize, quota: Option<f64>) -> Option<f64> {
+    (eligible_cpus > 0).then(|| {
+        let capacity = eligible_cpus as f64;
+        quota.filter(|v| v.is_finite() && *v > 0.0).map_or(capacity, |v| v.min(capacity))
+    })
+}
+
 fn run_single_core_window(
     seed: u64,
     dot_kernel: DotKernel,
@@ -385,7 +440,7 @@ fn run_single_core_window(
     duration: Duration,
     warmup_ms: u64,
     slice_len: Duration,
-) -> (Vec<f64>, bool, u64) {
+) -> (Vec<f64>, bool, u64, Metric<f64>) {
     let handle = thread::Builder::new()
         .name("yabs-cpu-sc".to_string())
         .spawn(move || {
@@ -400,6 +455,7 @@ fn run_single_core_window(
                 pad.run_one_op(&mut state);
             }
 
+            let pressure = CpuPsiWindow::start();
             let measurement_start = Instant::now();
             let total_deadline = measurement_start + duration;
             let mut slice_rates: Vec<f64> = Vec::new();
@@ -423,6 +479,7 @@ fn run_single_core_window(
                 slice_rates,
                 affinity_applied,
                 measurement_start.elapsed().as_millis() as u64,
+                pressure.finish(),
             )
         })
         .expect("failed to spawn single-core cpu worker");
@@ -430,19 +487,13 @@ fn run_single_core_window(
     handle.join().unwrap_or_default()
 }
 
-fn multi_slice_rates(report: &TelemetryReport, full: bool) -> Vec<f64> {
-    let ticks_per_slice = if full { 2 } else { 1 };
+fn multi_slice_rates(report: &TelemetryReport) -> Vec<f64> {
+    let min_slice_us = SAMPLE_INTERVAL.as_micros() as u64 * 9 / 10;
     report
         .samples
-        .chunks_exact(ticks_per_slice)
-        .filter_map(|slice| {
-            let count = slice
-                .iter()
-                .try_fold(0u64, |acc, sample| Some(acc + sample.ops_delta.value()?))?;
-            let elapsed: u64 = slice.iter().map(|sample| sample.interval_us).sum();
-            (elapsed >= SAMPLE_INTERVAL.as_micros() as u64 * ticks_per_slice as u64 * 9 / 10)
-                .then(|| count as f64 / elapsed as f64 * 1_000_000.0)
-        })
+        .iter()
+        .filter(|sample| sample.interval_us >= min_slice_us)
+        .filter_map(|sample| sample.ops_per_sec().value())
         .collect()
 }
 
@@ -494,6 +545,39 @@ fn round1(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yabs_telemetry::stats::{summarize, TelemetrySample};
+
+    #[test]
+    fn multi_slice_rates_keep_eight_nominal_slices_and_filter_short_intervals() {
+        assert_eq!(SAMPLE_INTERVAL, Duration::from_millis(250));
+        let mut report = summarize(
+            (1..=8)
+                .map(|slice| TelemetrySample {
+                    elapsed_ms: slice * 250,
+                    interval_us: 250_000,
+                    ops_delta: Metric::Measured(slice * 250),
+                    ..Default::default()
+                })
+                .collect(),
+            false,
+            Metric::default(),
+            false,
+        );
+        assert_eq!(
+            multi_slice_rates(&report),
+            [1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 7000.0, 8000.0]
+        );
+
+        // A delayed tick can leave a short following interval even in a 2 s window.
+        report.samples[6].elapsed_ms += 26;
+        report.samples[6].interval_us += 26_000;
+        report.samples[6].ops_delta = Metric::Measured(1932);
+        report.samples[7].interval_us -= 26_000;
+        assert_eq!(
+            multi_slice_rates(&report),
+            [1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 7000.0]
+        );
+    }
 
     #[test]
     fn slice_dispersion_confidence_uses_real_throughput_spread() {

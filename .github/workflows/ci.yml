@@ -2,9 +2,15 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, codex/v0.8.0-metrology, codex/v0.8.1-survival, codex/v0.8.2-diff]
     tags: ['v*']
   pull_request:
+  workflow_dispatch:
+    inputs:
+      real_network:
+        description: Run the public HTTPS smoke test
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,20 +21,53 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  compatibility-and-bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Schema and POSIX tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-jsonschema shellcheck busybox
+      - name: ShellCheck and POSIX bootstrap under dash and BusyBox ash
+        run: |
+          sh -n run.sh
+          shellcheck -s sh run.sh
+          dash ops/check_bootstrap.sh
+          YABS_TEST_BUSYBOX=1 busybox ash ops/check_bootstrap.sh
+          python3 ops/test_bootstrap_signals.py
+          python3 ops/test_ci_pull_image.py
+      - name: PAL boundary on FreeBSD
+        run: |
+          rustup target add x86_64-unknown-freebsd
+          cargo check -p yabs-pal --all-targets --target x86_64-unknown-freebsd --locked
+      - name: Schema declarations and historical fixtures
+        run: |
+          /usr/bin/python3 ops/test_report_contract.py
+          for report in schema/fixtures/*.json crates/yabs-core/tests/compat_fixtures/*.json crates/yabs-scoring/tests/fixtures/anchors/*.json; do
+            test "${report##*/}" != index.json || continue
+            /usr/bin/python3 ops/verify_report_contract.py --strict-fields "$report"
+          done
+
   macos-basics:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Test workspace and macOS NEON views
+      - name: Run workspace unit tests
+        run: bash ops/check_workspace_tests.sh
+
+      - name: Run strict Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Verify macOS NEON views
         run: |
-          cargo test --workspace --locked
           cargo build --release --locked -p yabs-cli
           python3 -m venv "$RUNNER_TEMP/yabs-schema"
           "$RUNNER_TEMP/yabs-schema/bin/pip" install 'jsonschema>=4,<5'
           for view in simple audit; do
             YABS_WIDTH=88 target/release/yabs-ng run "--$view" --offline --skip-disk --cpu-secs 2 --color never --json-out "$RUNNER_TEMP/mac-$view.json" > "$RUNNER_TEMP/mac-$view.txt"
-            "$RUNNER_TEMP/yabs-schema/bin/python" ops/verify_report_contract.py "$RUNNER_TEMP/mac-$view.json" --terminal "$RUNNER_TEMP/mac-$view.txt" --platform macos --native-kernel neon
+            "$RUNNER_TEMP/yabs-schema/bin/python" ops/verify_report_contract.py "$RUNNER_TEMP/mac-$view.json" --terminal "$RUNNER_TEMP/mac-$view.txt" --platform macos --native-kernel neon --strict-fields
           done
           python3 - "$RUNNER_TEMP/mac-simple.json" "$RUNNER_TEMP/mac-audit.txt" <<'PY'
           import json, sys
@@ -73,19 +112,31 @@ jobs:
                 simple-50) width=50; view=--simple ;;
               esac
               name="$platform-$variant"
-              args=(run "$view" --offline --force-native-disk --disk-mb 64 --cpu-secs 2 --color never)
+              # Exercise the complete workload independently of terminal layout.
+              args=(run --full "$view" --offline --no-html --no-md --force-native-disk --disk-mb 64 --cpu-secs 2 --color never)
+              export YABS_WIDTH="$width"
               if [[ "$platform" == "ubuntu" ]]; then
-                YABS_WIDTH="$width" target/release/yabs-ng "${args[@]}" --disk-dir "$work/test" --json-out "$work/out/$name.json" > "$work/out/$name.txt"
+                command=(target/release/yabs-ng "${args[@]}" --disk-dir "$work/test" --json-out "$work/out/$name.json")
               else
-                docker run --rm --network none -e "YABS_WIDTH=$width" \
+                command=(docker run --rm --network none -e "YABS_WIDTH=$width" \
                   -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
-                  -v "$work:/work" alpine:latest yabs-ng "${args[@]}" --disk-dir /work/test --json-out "/work/out/$name.json" > "$work/out/$name.txt"
+                  -v "$work:/work" alpine:latest yabs-ng "${args[@]}" --disk-dir /work/test --json-out "/work/out/$name.json")
               fi
-              /usr/bin/python3 ops/verify_report_contract.py "$work/out/$name.json" \
-                --terminal "$work/out/$name.txt" --width "$width" --disk-dir "$work/test" --full --platform linux
+              if ! "${command[@]}" > "$work/out/$name.txt" 2> "$work/out/$name.stderr"; then
+                cat "$work/out/$name.stderr"
+                printf '::error title=%s::Benchmark process failed to return a report\n' "$name"
+                exit 1
+              fi
+              if ! result=$(/usr/bin/python3 ops/verify_report_contract.py "$work/out/$name.json" \
+                --terminal "$work/out/$name.txt" --width "$width" --disk-dir "$work/test" --full --platform linux --strict-fields 2>&1); then
+                printf '::error title=%s::%s\n' "$name" "${result//$'\n'/%0A}"
+                exit 1
+              fi
+              printf '%s\n' "$result"
             done
           done
       - name: Upload full Linux acceptance reports
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: linux-full-reports
@@ -111,7 +162,10 @@ jobs:
           python3 -m py_compile ops/ci_summary.py
 
       - name: Run workspace unit tests
-        run: cargo test --workspace --locked
+        run: bash ops/check_workspace_tests.sh
+
+      - name: Run strict Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Verify byte-for-byte reproducible build (x86_64-unknown-linux-musl)
         shell: bash
@@ -226,6 +280,7 @@ jobs:
           - image: archlinux:latest
             pkg: arch
     steps:
+      - uses: actions/checkout@v4
       - name: Download built packages
         uses: actions/download-artifact@v4
         with:
@@ -253,30 +308,41 @@ jobs:
           mkdir -p ci-out
           chmod 777 ci-out
 
-          set +e
-          docker run --rm \
-            -v "${PWD}/dist:/dist:ro" \
-            -v "${PWD}/ci-out:/out" \
-            "$IMAGE" sh -eu -c "
-              ${INSTALL_CMD}
-              yabs-ng --version
-              env_json=\"\$(yabs-ng inspect-env)\"
-              case \"\$env_json\" in
-                *'\"distro\"'*) ;;
-                *) echo 'inspect-env missing distro field' >&2; exit 1 ;;
-              esac
-              yabs-ng run --simple --offline --skip-disk --skip-mem --cpu-secs 2 --color never --json-out /out/report.json > /out/terminal.txt
-              if [ '$IMAGE' = 'ubuntu:24.04' ]; then
-                yabs-ng run --audit --offline --skip-disk --skip-mem --cpu-secs 2 --color never > /out/audit.txt
-                chmod 644 /out/audit.txt
-              fi
-              chmod 644 /out/report.json /out/terminal.txt
-              cat /out/terminal.txt
-            "
-          rc=$?
-          set -e
+          rc=0
+          failed_stage=
+          if python3 ops/ci_pull_image.py "$IMAGE" > ci-out/image-pull.log 2>&1; then
+            docker run --rm --pull=never \
+              -v "${PWD}/dist:/dist:ro" \
+              -v "${PWD}/ci-out:/out" \
+              "$IMAGE" sh -eu -c "
+                ${INSTALL_CMD}
+                yabs-ng --version
+                env_json=\"\$(yabs-ng inspect-env)\"
+                case \"\$env_json\" in
+                  *'\"distro\"'*) ;;
+                  *) echo 'inspect-env missing distro field' >&2; exit 1 ;;
+                esac
+                yabs-ng run --simple --offline --skip-disk --skip-mem --cpu-secs 2 --color never --json-out /out/report.json > /out/terminal.txt
+                if [ '$IMAGE' = 'ubuntu:24.04' ]; then
+                  yabs-ng run --audit --offline --skip-disk --skip-mem --cpu-secs 2 --color never > /out/audit.txt
+                  chmod 644 /out/audit.txt
+                fi
+                chmod 644 /out/report.json /out/terminal.txt
+                cat /out/terminal.txt
+              " 2>&1 | tee ci-out/container.log || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              failed_stage=container
+            fi
+          else
+            rc=$?
+            failed_stage=image_pull
+            cat ci-out/image-pull.log
+          fi
+          if [ "$rc" -ne 0 ]; then
+            printf '::error title=Distro smoke test::%s %s exited with code %s\n' "$IMAGE" "$failed_stage" "$rc"
+          fi
 
-          python3 - "$IMAGE" "$PKG" "$SLUG" "$rc" <<'PY'
+          python3 - "$IMAGE" "$PKG" "$SLUG" "$rc" "$failed_stage" <<'PY'
           import json, sys
           with open("ci-out/meta.json", "w", encoding="utf-8") as f:
               json.dump(
@@ -285,6 +351,7 @@ jobs:
                       "pkg": sys.argv[2],
                       "slug": sys.argv[3],
                       "exit_code": int(sys.argv[4]),
+                      "failed_stage": sys.argv[5] or None,
                   },
                   f,
                   indent=2,
@@ -400,6 +467,100 @@ jobs:
           test "$rc" -eq 130
           test -z "$(ls -A /tmp/yabs-rob-4)"
 
+  hostile-constraints:
+    needs: test-and-repro
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: yabs-ng-ci-dist
+          path: dist
+      - name: Run Quick and Audit under 1 CPU, 256 MiB and default seccomp
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          trap 'echo "::error::hostile-constraints ${mode:-setup} failed at line ${LINENO}: ${BASH_COMMAND}"' ERR
+          sudo apt-get update
+          sudo apt-get install -y python3-jsonschema
+          chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
+          base="$RUNNER_TEMP/hostile-yabs"
+          mkdir -p "$base/work" "$base/results" "$base/restricted"
+          docker pull ubuntu:24.04
+          trap 'docker rm -f yabs-hostile-quick yabs-hostile-audit >/dev/null 2>&1 || true' EXIT
+          for mode in quick audit; do
+            name="yabs-hostile-$mode"
+            started=$SECONDS
+            timeout 44s docker run --name "$name" --network none --read-only --cpus=1 --memory=256m --memory-swap=256m --pids-limit=64 \
+              --cap-drop=ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+              -e TMPDIR=/work -e YABS_WIDTH=88 \
+              -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
+              -v "$base/restricted:/restricted:ro" -v "$base/work:/work" -v "$base/results:/results" \
+              ubuntu:24.04 sh -eu -c 'grep -Eq "^Seccomp:[[:space:]]+2$" /proc/self/status
+                status=0
+                yabs-ng run "--$1" --work-dir /restricted --color never --json-out "/results/$1.json" || status=$?
+                cat /sys/fs/cgroup/memory.events > "/results/$1.memory-events"
+                exit "$status"' yabs "$mode" > "$base/results/$mode.txt"
+            elapsed=$((SECONDS - started))
+            oom_killed=$(docker inspect --format '{{.State.OOMKilled}}' "$name")
+            printf '%s: %s s, Docker OOMKilled=%s\n' "$mode" "$elapsed" "$oom_killed"
+            cat "$base/results/$mode.memory-events"
+            test "$elapsed" -lt 45
+            test "$oom_killed" = false
+            /usr/bin/python3 ops/verify_report_contract.py "$base/results/$mode.json" \
+              --terminal "$base/results/$mode.txt" --width 88 --disk-dir "$base/work" --platform linux --strict-fields
+            python3 - "$base/results/$mode.json" "$base/results/$mode.memory-events" <<'PY'
+          import json, sys
+          from pathlib import Path
+
+          report = json.loads(Path(sys.argv[1]).read_text())
+          events = dict(line.split() for line in Path(sys.argv[2]).read_text().splitlines())
+          assert events["oom"] == events["oom_kill"] == "0", events
+          assert report["network"]["offline_skipped"], "unexpected network probe"
+          assert report["timings"]["total_ms"] < 45000, report["timings"]
+          memory = report["system"]["memory"]
+          assert memory["cgroup_limit_bytes"] == 256 * 1024 * 1024, memory
+          notes = report["preflight"]["notes"]
+          assert any(note.startswith("/restricted unavailable") for note in notes), notes
+          PY
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hostile-constraints-reports
+          path: ${{ runner.temp }}/hostile-yabs/results
+
+  real-network-smoke:
+    if: github.event_name == 'workflow_dispatch' && inputs.real_network
+    needs: test-and-repro
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: yabs-ng-ci-dist
+          path: dist
+      - name: Run opt-in HTTPS measurement
+        run: |
+          chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
+          cat > "$RUNNER_TEMP/public-endpoint.json" <<'JSON'
+          {"version":1,"nodes":[{"region":"Global","provider":"Cloudflare","protocol":"https","url":"https://speed.cloudflare.com/__down?bytes=8000000"}]}
+          JSON
+          mkdir -p "$RUNNER_TEMP/real-network"
+          YABS_WIDTH=88 dist/yabs-ng-x86_64-unknown-linux-musl run --quick --net --net-manifest "$RUNNER_TEMP/public-endpoint.json" \
+            --skip-disk --skip-mem --cpu-secs 2 --max-duration 25 --color never --json-out "$RUNNER_TEMP/real-network/report.json" \
+            > "$RUNNER_TEMP/real-network/report.txt"
+          python3 - "$RUNNER_TEMP/real-network/report.json" <<'PY'
+          import json,sys
+          report=json.load(open(sys.argv[1]))
+          assert any(n.get("engine") == "https" and (n.get("recv_mbps") or 0) > 0 for n in report["network"]["nodes"]), report["network"]
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-network-smoke
+          path: ${{ runner.temp }}/real-network
+
   arm64-native:
     needs: test-and-repro
     runs-on: ubuntu-24.04-arm
@@ -421,7 +582,13 @@ jobs:
           YABS_WIDTH=88 ./dist/yabs-ng-aarch64-unknown-linux-musl run --audit --offline --skip-disk --cpu-secs 2 --color never --json-out "$RUNNER_TEMP/arm64-report.json" > "$RUNNER_TEMP/arm64-audit.txt"
           grep -q aarch64 "$RUNNER_TEMP/arm64-audit.txt"
           grep -q NEON "$RUNNER_TEMP/arm64-audit.txt"
-          /usr/bin/python3 ops/verify_report_contract.py "$RUNNER_TEMP/arm64-report.json" --terminal "$RUNNER_TEMP/arm64-audit.txt" --platform linux --native-kernel neon
+          /usr/bin/python3 ops/verify_report_contract.py "$RUNNER_TEMP/arm64-report.json" --terminal "$RUNNER_TEMP/arm64-audit.txt" --platform linux --native-kernel neon --strict-fields
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arm64-native-report
+          path: |
+            ${{ runner.temp }}/arm64-report.json
+            ${{ runner.temp }}/arm64-audit.txt
 
   ci-summary:
     needs: [test-and-repro, distro-matrix]
@@ -449,7 +616,8 @@ jobs:
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             RUN_SLUG="${GITHUB_REF_NAME}"
           else
-            RUN_SLUG="v${VERSION}-${GITHUB_REF_NAME}-${SHA_SHORT}"
+            REF_SLUG="$(printf '%s' "${GITHUB_REF_NAME}" | LC_ALL=C tr -c 'a-zA-Z0-9_.-' '-')"
+            RUN_SLUG="v${VERSION}-${REF_SLUG}-${SHA_SHORT}"
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "run_slug=${RUN_SLUG}" >> "$GITHUB_OUTPUT"

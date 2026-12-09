@@ -56,7 +56,7 @@ fn read_cpu_cache(root: &Path, cpu: usize) -> CpuCache {
         if level == 2 {
             cache.geometry.l2_bytes = cache.geometry.l2_bytes.max(Some(bytes));
         }
-        if cache.geometry.llc_level.map_or(true, |old| level > old)
+        if cache.geometry.llc_level.is_none_or(|old| level > old)
             || (cache.geometry.llc_level == Some(level) && cache.geometry.llc_bytes < Some(bytes))
         {
             cache.geometry.llc_level = Some(level);

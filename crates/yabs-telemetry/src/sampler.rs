@@ -13,6 +13,7 @@ pub const SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
 pub struct SamplerConfig {
     pub harness_cpu: Option<usize>,
     pub cgroup_v2_dir: Option<PathBuf>,
+    pub cpu_quota_unlimited: bool,
     pub monitor_cpus: Vec<usize>,
     pub expected_secs: usize,
     pub balloon_or_ksm_detected: bool,
@@ -59,7 +60,14 @@ pub fn start_isolated_sampler(
             let cpu_ns_start = yabs_pal::affinity::thread_cputime_ns();
 
             let mut prev_steal = readers.sample_steal_ticks();
-            let mut prev_thr = readers.sample_cgroup_throttled_us();
+            let sample_throttled = |readers: &mut HotReaders| {
+                if cfg.cpu_quota_unlimited {
+                    Metric::Unavailable(UnavailReason::NoCpuQuota)
+                } else {
+                    readers.sample_cgroup_throttled_us()
+                }
+            };
+            let mut prev_thr = sample_throttled(&mut readers);
             let first_psi_cpu = readers.sample_cpu_pressure();
             let psi_start = Instant::now();
             let mut prev_psi_cpu = first_psi_cpu;
@@ -86,7 +94,7 @@ pub fn start_isolated_sampler(
                 next_tick = (next_tick + cadence).max(now + cadence / 2);
 
                 let cur_steal = readers.sample_steal_ticks();
-                let cur_thr = readers.sample_cgroup_throttled_us();
+                let cur_thr = sample_throttled(&mut readers);
                 let cur_psi_cpu = readers.sample_cpu_pressure();
                 let cur_psi_mem = readers.sample_psi_mem_some_us();
                 let cur_psi_io = readers.sample_psi_io_some_us();
@@ -153,12 +161,35 @@ fn pressure_total(sample: Metric<CpuPressure>) -> Metric<u64> {
     })
 }
 
+/// Samples the cumulative system CPU stall counter for a custom window.
+pub struct CpuPsiWindow {
+    reader: HotReaders,
+    first: Metric<u64>,
+    started: Instant,
+}
+
+impl CpuPsiWindow {
+    pub fn start() -> Self {
+        let mut reader = HotReaders::open(None, &[]);
+        let first = pressure_total(reader.sample_cpu_pressure());
+        Self { reader, first, started: Instant::now() }
+    }
+
+    pub fn has_counter(&self) -> bool {
+        self.first.value().is_some()
+    }
+
+    pub fn finish(mut self) -> Metric<f64> {
+        let last = pressure_total(self.reader.sample_cpu_pressure());
+        window_pressure_pct(self.first, last, self.started.elapsed())
+    }
+}
+
 fn pressure_pct(
     start: Metric<CpuPressure>,
     end: Metric<CpuPressure>,
     elapsed: Duration,
 ) -> (Metric<f64>, Option<CpuPsiBasis>) {
-    let elapsed_us = elapsed.as_secs_f64() * 1_000_000.0;
     if let (Some(first), Some(last)) = (start.value(), end.value()) {
         if first.total_us.is_none() && last.total_us.is_none() {
             if let Some(avg10) = last.avg10 {
@@ -166,15 +197,19 @@ fn pressure_pct(
             }
         }
     }
-    let delta = counter_delta(pressure_total(start), pressure_total(end));
-    let pct = delta.and_then(|delta| {
+    let pct = window_pressure_pct(pressure_total(start), pressure_total(end), elapsed);
+    (pct, pct.value().map(|_| CpuPsiBasis::WindowTotal))
+}
+
+fn window_pressure_pct(start: Metric<u64>, end: Metric<u64>, elapsed: Duration) -> Metric<f64> {
+    let elapsed_us = elapsed.as_secs_f64() * 1_000_000.0;
+    counter_delta(start, end).and_then(|delta| {
         if elapsed_us > 0.0 {
             Metric::Measured((delta as f64 / elapsed_us * 100.0).clamp(0.0, 100.0))
         } else {
             Metric::Unavailable(UnavailReason::InsufficientSamples)
         }
-    });
-    (pct, pct.value().map(|_| CpuPsiBasis::WindowTotal))
+    })
 }
 
 fn checked_delta(prev: u64, cur: u64) -> Metric<u64> {
@@ -259,6 +294,7 @@ mod window_tests {
             SamplerConfig {
                 harness_cpu: None,
                 cgroup_v2_dir: None,
+                cpu_quota_unlimited: false,
                 monitor_cpus: vec![],
                 expected_secs: 4,
                 balloon_or_ksm_detected: false,

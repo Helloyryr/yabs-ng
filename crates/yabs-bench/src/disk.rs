@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use yabs_core::bench_model::{DiskAccessPattern, DiskBenchResult, DiskBlockResult, DiskEngineTier, DiskLatencyProbe};
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_telemetry::reader::HotReaders;
+mod adaptive;
+pub use adaptive::{can_fit_disk_workload, probe_storage, DiskEstimate};
 
 #[cfg(target_os = "linux")]
 use crate::cmd::{command_exists, run_with_timeout};
@@ -21,7 +23,7 @@ use crate::cmd::{command_exists, run_with_timeout};
 use crate::uring;
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::OpenOptionsExt;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::unix::io::AsRawFd;
 
 const ALIGNMENT: usize = 4096;
@@ -40,7 +42,7 @@ pub(crate) struct AlignedBuf {
 
 impl AlignedBuf {
     pub(crate) fn new(size: usize) -> Self {
-        assert!(size > 0 && size % ALIGNMENT == 0);
+        assert!(size > 0 && size.is_multiple_of(ALIGNMENT));
         let alignment = ALIGNMENT.max(yabs_pal::pages::page_size());
         let layout = Layout::from_size_align(size, alignment).expect("invalid aligned layout");
         // SAFETY: layout is nonzero and page-aligned; handle_alloc_error guards null
@@ -74,10 +76,10 @@ impl Drop for AlignedBuf {
     }
 }
 
-struct DiskWorkdir(PathBuf);
+pub struct DiskWorkdir(PathBuf);
 
 impl DiskWorkdir {
-    fn new(base: &Path) -> std::io::Result<Self> {
+    pub fn new(base: &Path) -> std::io::Result<Self> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         loop {
             let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -89,6 +91,10 @@ impl DiskWorkdir {
             }
         }
     }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
 }
 
 impl Drop for DiskWorkdir {
@@ -97,10 +103,15 @@ impl Drop for DiskWorkdir {
     }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct DiskBenchConfig {
     pub workdir: PathBuf,
     pub seed: u64,
     pub file_size_mb: u64,
+    pub explicit_size: bool,
+    pub audit: bool,
+    pub available_mib: Option<u64>,
+    pub estimate: Option<DiskEstimate>,
     pub iodepth: usize,
     pub secs_per_block_size: u64,
     pub force_native: bool,
@@ -112,6 +123,11 @@ pub struct DiskBenchConfig {
 /// 2) 否则在 Linux 5.1+ 优先使用内置 `io_uring`（吞吐工作负载最高 QD=32）；
 /// 3) 在旧内核（如 Rocky 8 4.18）、禁用 io_uring 的容器或 macOS 上，无缝回退至多线程并发 O_DIRECT（QD=8）。
 pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
+    if cfg.available_mib.is_some_and(|free| !can_fit_disk_workload(free)) {
+        let mut result = disk_unavailable(0, "Insufficient disk space before allocating a workspace".into());
+        result.unavailable_reason = Some(UnavailReason::InsufficientDiskSpace);
+        return result;
+    }
     let workdir = match DiskWorkdir::new(&cfg.workdir) {
         Ok(guard) => guard,
         Err(err) => {
@@ -121,6 +137,51 @@ pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
             )
         }
     };
+    run_in_disk_workspace(cfg, workdir.path())
+}
+
+pub fn run_in_disk_workspace(cfg: &DiskBenchConfig, workdir: &Path) -> DiskBenchResult {
+    run_disk_with_updates(cfg, workdir, |_, _| {})
+}
+
+pub fn run_disk_with_updates(
+    cfg: &DiskBenchConfig, workdir: &Path, mut update: impl FnMut(DiskBenchResult, Option<u64>),
+) -> DiskBenchResult {
+    let available_mib = cfg.available_mib.unwrap_or_else(|| {
+        yabs_pal::storage::statvfs_bytes(&workdir.to_string_lossy()).map_or(0, |(_, free)| free / (1024 * 1024))
+    });
+    let mut profile = adaptive::select_profile(cfg.estimate.unwrap_or_default(), cfg.file_size_mb, cfg.explicit_size, cfg.audit, available_mib);
+    if profile.actual_mib == 0 {
+        let mut result = disk_unavailable(0, "Insufficient disk space after safety reserve".into());
+        result.unavailable_reason = Some(UnavailReason::InsufficientDiskSpace);
+        result.adaptive_profile = Some(profile);
+        return result;
+    }
+    if cfg.estimate.is_none() {
+        profile = adaptive::select_profile(probe_storage(workdir, cfg.seed), cfg.file_size_mb, cfg.explicit_size, cfg.audit, available_mib);
+    }
+    let mut run_cfg = cfg.clone();
+    run_cfg.file_size_mb = profile.actual_mib;
+    let slow = matches!(profile.speed_class.as_str(), "slow" | "unverified");
+    if slow {
+        run_cfg.force_native = true;
+        run_cfg.iodepth = run_cfg.iodepth.min(8);
+        run_cfg.secs_per_block_size = run_cfg.secs_per_block_size.min(2);
+    }
+    let mut snapshot = disk_unavailable(profile.actual_mib, "Disk preparation did not complete".into());
+    snapshot.adaptive_profile = Some(profile.clone());
+    update(snapshot, None);
+    let mut result = run_selected_engine(&run_cfg, workdir, slow, &mut |mut partial, limit| {
+        partial.adaptive_profile = Some(profile.clone());
+        update(partial, limit);
+    });
+    result.adaptive_profile = Some(profile);
+    result
+}
+
+fn run_selected_engine(
+    cfg: &DiskBenchConfig, workdir: &Path, slow: bool, update: &mut impl FnMut(DiskBenchResult, Option<u64>),
+) -> DiskBenchResult {
     #[cfg(target_os = "linux")]
     if !cfg.force_native {
         let fio_cmd = cfg
@@ -129,7 +190,7 @@ pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
             .filter(|s| !s.is_empty())
             .or_else(|| if command_exists("fio") { Some("fio") } else { None });
         if let Some(cmd) = fio_cmd {
-            let path = workdir.0.join("fio.bin");
+            let path = workdir.join("fio.bin");
             if let Some(fio_res) = run_fio_benchmark(cfg, cmd, &path) {
                 return fio_res;
             }
@@ -139,7 +200,7 @@ pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
     #[cfg(not(target_os = "linux"))]
     let _ = &cfg.fio_bin;
 
-    run_native_disk_benchmark(cfg, &workdir.0.join("native.bin"))
+    run_native_disk_benchmark(cfg, &workdir.join("native.bin"), slow, update)
 }
 
 #[cfg(target_os = "linux")]
@@ -251,7 +312,10 @@ fn run_fio_benchmark(
         .find(|block| block.block_size == "4K")?
         .effective_iodepth?;
     Some(DiskBenchResult {
+        adaptive_profile: None,
+        unavailable_reason: None,
         engine: "fio (YABS-compat, incompressible)".to_string(),
+        engine_fallback_reason: None,
         queue_depth: format!("{ioengine}, 4K QD={effective_iodepth}"),
         effective_iodepth,
         engine_tier: tier,
@@ -341,9 +405,12 @@ fn compute_psi_io_pct(start: Metric<u64>, end: Metric<u64>, duration: Duration) 
     })
 }
 
-fn disk_unavailable(file_size_mb: u64, reason: String) -> DiskBenchResult {
+pub fn disk_unavailable(file_size_mb: u64, reason: String) -> DiskBenchResult {
     DiskBenchResult {
+        adaptive_profile: None,
+        unavailable_reason: None,
         engine: "unavailable".into(),
+        engine_fallback_reason: None,
         queue_depth: "N/A".into(),
         effective_iodepth: 0,
         engine_tier: DiskEngineTier::Unknown,
@@ -357,7 +424,9 @@ fn disk_unavailable(file_size_mb: u64, reason: String) -> DiskBenchResult {
     }
 }
 
-fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBenchResult {
+fn run_native_disk_benchmark(
+    cfg: &DiskBenchConfig, test_path: &Path, slow: bool, update: &mut impl FnMut(DiskBenchResult, Option<u64>),
+) -> DiskBenchResult {
     let file_size_mb = cfg.file_size_mb.max(4);
     let Some(file_bytes) = file_size_mb.checked_mul(1024 * 1024) else {
         return disk_unavailable(file_size_mb, "disk test size is out of range".into());
@@ -366,18 +435,12 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBen
     let mut rng = ChaCha8Rng::new(cfg.seed, 0xD15C_0001);
     rng.fill_bytes(&mut pool);
 
-    if let Err(err) = create_incompressible_file(test_path, file_bytes, &pool) {
-        return disk_unavailable(
-            file_size_mb,
-            format!("failed to create disk test file: {err}"),
-        );
-    }
-    let (file, direct_effective) = match open_direct_rw(test_path) {
+    let (file, direct_effective) = match create_incompressible_file(test_path, file_bytes, &pool) {
         Ok(pair) => pair,
         Err(err) => {
             return disk_unavailable(
                 file_size_mb,
-                format!("failed to open disk test file: {err}"),
+                format!("failed to prepare disk test file: {err}"),
             )
         }
     };
@@ -396,7 +459,13 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBen
 
     // 优先尝试 Linux 原生 io_uring 高队列引擎；不可用时无缝回退至多线程并发 pread/pwrite
     #[cfg(target_os = "linux")]
-    let mut use_uring = direct_effective && uring::probe_supported();
+    let uring_probe = direct_effective.then(uring::probe);
+    #[cfg(target_os = "linux")]
+    let mut use_uring = matches!(uring_probe, Some(Ok(())));
+    #[cfg(target_os = "linux")]
+    let mut engine_fallback_reason = uring_probe.and_then(Result::err).map(|reason| reason.to_string());
+    #[cfg(not(target_os = "linux"))]
+    let engine_fallback_reason = None;
 
     let mut blocks = Vec::new();
     let latency_4k = if direct_effective {
@@ -413,21 +482,30 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBen
         if (bs as u64) > file_bytes {
             continue;
         }
+        if slow {
+            update(native_report(file_size_mb, direct_effective, blocks.clone(), latency_4k.clone(),
+                engine_fallback_reason.clone(), Metric::default()), Some(2500));
+        }
         #[cfg(target_os = "linux")]
         if use_uring {
             match uring::run_uring_mixed_random_rw(
-                &file, file_bytes, bs, label, cfg.seed, &pool, qd, dur,
+                &file, file_bytes, (label, bs), cfg.seed, &pool, qd, dur,
             ) {
                 uring::UringOutcome::Completed(res) => {
                     blocks.push(res);
+                    update(native_report(file_size_mb, direct_effective, blocks.clone(), latency_4k.clone(),
+                        engine_fallback_reason.clone(), Metric::default()), None);
                     continue;
                 }
-                uring::UringOutcome::Failed => use_uring = false,
+                uring::UringOutcome::Failed(reason) => {
+                    use_uring = false;
+                    engine_fallback_reason = Some(reason.to_string());
+                }
                 uring::UringOutcome::TeardownPending => {
-                    return disk_unavailable(
-                        file_size_mb,
-                        "io_uring did not finish draining requests".into(),
-                    );
+                    let mut partial = native_report(file_size_mb, direct_effective, blocks, latency_4k,
+                        engine_fallback_reason, Metric::default());
+                    partial.engine_fallback_reason = Some("io_uring did not finish draining requests".into());
+                    return partial;
                 }
             }
         }
@@ -435,14 +513,15 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBen
         if let Some((res, _)) = run_mt_mixed_random_rw(
             &file,
             file_bytes,
-            bs,
-            label,
+            (label, bs),
             cfg.seed,
             &pool,
             qd.clamp(1, 8),
             dur,
         ) {
             blocks.push(res);
+            update(native_report(file_size_mb, direct_effective, blocks.clone(), latency_4k.clone(),
+                engine_fallback_reason.clone(), Metric::default()), None);
         }
     }
 
@@ -451,6 +530,12 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBen
         psi_reader.sample_psi_io_some_us(),
         wall_start.elapsed(),
     );
+    native_report(file_size_mb, direct_effective, blocks, latency_4k, engine_fallback_reason, psi_io_pct)
+}
+
+fn native_report(file_size_mb: u64, direct_effective: bool, blocks: Vec<DiskBlockResult>,
+    latency_4k: Vec<DiskLatencyProbe>, engine_fallback_reason: Option<String>, psi_io_pct: Metric<f64>,
+) -> DiskBenchResult {
     let four_k = blocks.iter().find(|block| block.block_size == "4K");
     let effective_iodepth = four_k
         .and_then(|block| block.effective_iodepth)
@@ -465,6 +550,8 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBen
         "native mixed engines (see per-block results)"
     } else if engine_tier == DiskEngineTier::NativeUring {
         "native-io_uring (incompressible-chacha8)"
+    } else if !direct_effective {
+        "native-buffered-mt (incompressible-chacha8)"
     } else {
         "native-direct-mt (incompressible-chacha8)"
     };
@@ -473,7 +560,10 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBen
         .then(|| "no disk throughput workloads completed".into());
 
     DiskBenchResult {
+        adaptive_profile: None,
+        unavailable_reason: None,
         engine: engine.to_string(),
+        engine_fallback_reason,
         queue_depth: format!("4K QD={effective_iodepth}, depth varies by workload"),
         effective_iodepth,
         engine_tier,
@@ -505,8 +595,7 @@ fn measure_low_queue_latency(file: &File, bytes: u64, seed: u64) -> Vec<DiskLate
             let (result, operations) = run_mt_mixed_random_rw(
                 file,
                 bytes,
-                4096,
-                "4K",
+                ("4K", 4096),
                 seed,
                 &pool,
                 iodepth,
@@ -526,26 +615,76 @@ fn measure_low_queue_latency(file: &File, bytes: u64, seed: u64) -> Vec<DiskLate
         .collect()
 }
 
-fn create_incompressible_file(path: &Path, total_bytes: u64, pool: &[u8]) -> std::io::Result<()> {
-    let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
+fn create_incompressible_file(
+    path: &Path,
+    total_bytes: u64,
+    pool: &AlignedBuf,
+) -> std::io::Result<(File, bool)> {
+    let buffered = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    // A benchmark file can exceed the container's entire memory limit.
+    let (mut file, direct) = open_direct_rw(path)?;
+    match fill_disk_file(&mut file, total_bytes, pool, direct) {
+        // Some filesystems accept O_DIRECT during open but reject it during I/O.
+        #[cfg(target_os = "linux")]
+        Err(err)
+            if direct && matches!(err.raw_os_error(), Some(libc::EINVAL | libc::EOPNOTSUPP)) =>
+        {
+            drop(file);
+            let mut buffered = buffered;
+            fill_disk_file(&mut buffered, total_bytes, pool, false)?;
+            Ok((buffered, false))
+        }
+        result => {
+            drop(buffered);
+            result.map(|()| (file, direct))
+        }
+    }
+}
+
+fn fill_disk_file(
+    file: &mut File,
+    total_bytes: u64,
+    pool: &AlignedBuf,
+    direct: bool,
+) -> std::io::Result<()> {
     let mut written = 0u64;
-    let mut chunk_idx = 0usize;
+    let mut shift = 0;
     while written < total_bytes {
         if crate::cmd::is_aborted() {
             return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
         }
-        let remaining = (total_bytes - written) as usize;
-        let to_write = remaining.min(pool.len());
-        let shift = (chunk_idx * 4096) % pool.len();
+        let to_write = (total_bytes - written).min(pool.len() as u64) as usize;
         let first = (pool.len() - shift).min(to_write);
-        f.write_all(&pool[shift..shift + first])?;
+        file.write_all(&pool[shift..shift + first])?;
         if first < to_write {
-            f.write_all(&pool[..to_write - first])?;
+            file.write_all(&pool[..to_write - first])?;
+        }
+        if !direct {
+            // Keep dirty page-cache growth bounded on filesystems without direct I/O.
+            file.sync_data()?;
+            #[cfg(target_os = "linux")]
+            if let Ok(offset) = libc::off_t::try_from(written) {
+                // SAFETY: live descriptor and the range just flushed by this process.
+                unsafe {
+                    libc::posix_fadvise(
+                        file.as_raw_fd(),
+                        offset,
+                        to_write as libc::off_t,
+                        libc::POSIX_FADV_DONTNEED,
+                    );
+                }
+            }
         }
         written += to_write as u64;
-        chunk_idx += 1;
+        shift = (shift + ALIGNMENT) % pool.len();
     }
-    f.sync_data()?;
+    if direct {
+        file.sync_data()?;
+    }
     Ok(())
 }
 
@@ -583,13 +722,13 @@ fn open_direct_rw(path: &Path) -> std::io::Result<(File, bool)> {
 fn run_mt_mixed_random_rw(
     file: &File,
     file_bytes: u64,
-    bs: usize,
-    label: &str,
+    workload: (&str, usize),
     seed: u64,
     pool: &[u8],
     threads: usize,
     duration: Duration,
 ) -> Option<(DiskBlockResult, u64)> {
+    let (label, bs) = workload;
     let num_blocks = file_bytes / bs as u64;
     if num_blocks == 0 {
         return None;
@@ -762,6 +901,10 @@ mod tests {
             workdir: dir,
             seed: 0x5941_4253,
             file_size_mb: 8,
+            explicit_size: true,
+            audit: false,
+            available_mib: None,
+            estimate: None,
             iodepth: 16,
             secs_per_block_size: 1,
             force_native: true,
@@ -770,6 +913,35 @@ mod tests {
         assert!(res.skipped_reason.is_none());
         assert_eq!(res.blocks.len(), 4);
         assert!(res.blocks[0].read_iops + res.blocks[0].write_iops > 0.0);
+    }
+
+    #[test]
+    fn disk_prefill_writes_shifted_aligned_chunks() {
+        let workdir = DiskWorkdir::new(&std::env::temp_dir()).unwrap();
+        let mut pool = AlignedBuf::new(2 * ALIGNMENT);
+        pool[..ALIGNMENT].fill(0x18);
+        pool[ALIGNMENT..].fill(0xa3);
+        let size = (2 * pool.len() + ALIGNMENT) as u64;
+
+        let path = workdir.path().join("direct.bin");
+        let (direct, _) = create_incompressible_file(&path, size, &pool).unwrap();
+        let buffered_path = workdir.path().join("buffered.bin");
+        let mut buffered = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(buffered_path)
+            .unwrap();
+        fill_disk_file(&mut buffered, size, &pool, false).unwrap();
+
+        let mut chunk = AlignedBuf::new(ALIGNMENT);
+        for file in [direct, buffered] {
+            assert_eq!(file.metadata().unwrap().len(), size);
+            for (block, value) in [0x18, 0xa3, 0xa3, 0x18, 0x18].into_iter().enumerate() {
+                read_exact_at(&file, &mut chunk, (block * ALIGNMENT) as u64).unwrap();
+                assert!(chunk.iter().all(|byte| *byte == value));
+            }
+        }
     }
 
     #[test]

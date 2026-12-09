@@ -11,6 +11,7 @@ pub struct CgroupSnapshot {
     /// 指向当前进程生效的 cpu 控制器目录（cgroup v2 路径或 v1 cpu/cpu,cpuacct 目录），供遥测热读取 cpu.stat
     pub v2_dir: Option<PathBuf>,
     pub cpu_quota_cores: Option<f64>,
+    pub cpu_quota_unlimited: Option<bool>,
     pub mem_limit_bytes: Option<u64>,
     pub mem_current_bytes: Option<u64>,
     pub mem_headroom_bytes: Option<u64>,
@@ -46,18 +47,21 @@ pub fn parse_proc_self_cgroup_v1(content: &str, controller: &str) -> Option<Stri
 
 /// 解析 cgroup v2 cpu.max ("200000 100000" -> Some(2.0), "max 100000" -> None)
 pub fn parse_cgroup_cpu_max(content: &str) -> Option<f64> {
+    parse_cgroup_v2_quota(content).flatten()
+}
+
+fn parse_cgroup_v2_quota(content: &str) -> Option<Option<f64>> {
     let mut parts = content.split_whitespace();
-    let quota_str = parts.next()?;
-    if quota_str == "max" {
+    let quota = parts.next()?;
+    let period: u64 = parts.next()?.parse().ok()?;
+    if period == 0 {
         return None;
     }
-    let quota: f64 = quota_str.parse().ok()?;
-    let period: f64 = parts.next()?.parse().ok()?;
-    if period > 0.0 && quota > 0.0 {
-        Some((quota / period * 100.0).round() / 100.0)
-    } else {
-        None
+    if quota == "max" {
+        return Some(None);
     }
+    let quota: u64 = quota.parse().ok()?;
+    (quota > 0).then_some(Some(quota as f64 / period as f64))
 }
 
 /// 解析 cgroup v1 cpu.cfs_quota_us + cpu.cfs_period_us (-1 表示 unlimited)
@@ -65,7 +69,7 @@ pub fn parse_cgroup_v1_cpu_quota(quota_raw: &str, period_raw: &str) -> Option<f6
     let quota: i64 = quota_raw.trim().parse().ok()?;
     let period: i64 = period_raw.trim().parse().ok()?;
     if quota > 0 && period > 0 {
-        Some(((quota as f64 / period as f64) * 100.0).round() / 100.0)
+        Some(quota as f64 / period as f64)
     } else {
         None
     }
@@ -162,6 +166,8 @@ fn resolve_cgroup_v1_controller_dir(
 fn collect_cgroup_v2_snapshot(fs_root: &Path, dir: PathBuf) -> CgroupSnapshot {
     let cg_root = fs_root.join("sys/fs/cgroup");
     let mut cpu_quota_cores: Option<f64> = None;
+    let mut unlimited_seen = false;
+    let mut quota_unknown = false;
     let mut mem_limit_bytes: Option<u64> = None;
     let mut mem_headroom_bytes: Option<u64> = None;
     let mut usage_hidden = false;
@@ -169,13 +175,14 @@ fn collect_cgroup_v2_snapshot(fs_root: &Path, dir: PathBuf) -> CgroupSnapshot {
     // 沿 cgroup v2 祖先链向上取最严格配额（适配 systemd slice 限额）
     let mut cursor = Some(dir.as_path());
     while let Some(curr) = cursor {
-        if let Ok(s) = fs::read_to_string(curr.join("cpu.max")) {
-            if let Some(q) = parse_cgroup_cpu_max(&s) {
-                cpu_quota_cores = Some(match cpu_quota_cores {
-                    Some(prev) => prev.min(q),
-                    None => q,
-                });
-            }
+        match fs::read_to_string(curr.join("cpu.max")) {
+            Ok(s) => match parse_cgroup_v2_quota(&s) {
+                Some(Some(q)) => cpu_quota_cores = Some(cpu_quota_cores.map_or(q, |prev| prev.min(q))),
+                Some(None) => unlimited_seen = true,
+                None => quota_unknown = true,
+            },
+            Err(err) if curr == cg_root && err.kind() == std::io::ErrorKind::NotFound => {}
+            _ => quota_unknown = true,
         }
         if let Ok(s) = fs::read_to_string(curr.join("memory.max")) {
             let t = s.trim();
@@ -212,10 +219,19 @@ fn collect_cgroup_v2_snapshot(fs_root: &Path, dir: PathBuf) -> CgroupSnapshot {
     CgroupSnapshot {
         v2_dir: Some(dir),
         cpu_quota_cores,
+        cpu_quota_unlimited: quota_unlimited(cpu_quota_cores, unlimited_seen, quota_unknown),
         mem_limit_bytes,
         mem_current_bytes,
         mem_headroom_bytes: if usage_hidden { None } else { mem_headroom_bytes },
         cpuset_effective,
+    }
+}
+
+fn quota_unlimited(limit: Option<f64>, unlimited_seen: bool, unknown: bool) -> Option<bool> {
+    if limit.is_some() {
+        Some(false)
+    } else {
+        (unlimited_seen && !unknown).then_some(true)
     }
 }
 
@@ -230,12 +246,21 @@ fn collect_cgroup_v1_snapshot(fs_root: &Path) -> CgroupSnapshot {
         &["cpu,cpuacct", "cpuacct,cpu", "cpu"],
         "cpu.cfs_quota_us",
     ) {
-        if let (Ok(q_raw), Ok(p_raw)) = (
-            fs::read_to_string(cpu_dir.join("cpu.cfs_quota_us")),
-            fs::read_to_string(cpu_dir.join("cpu.cfs_period_us")),
-        ) {
-            snap.cpu_quota_cores = parse_cgroup_v1_cpu_quota(&q_raw, &p_raw);
+        let controllers = fs_root.join("sys/fs/cgroup");
+        let mut unlimited_seen = false;
+        let mut unknown = false;
+        for path in cpu_dir.ancestors().take_while(|path| *path != controllers) {
+            let quota = fs::read_to_string(path.join("cpu.cfs_quota_us")).ok();
+            let period = fs::read_to_string(path.join("cpu.cfs_period_us")).ok();
+            if let Some(q) = quota.as_deref().zip(period.as_deref()).and_then(|(q, p)| parse_cgroup_v1_cpu_quota(q, p)) {
+                snap.cpu_quota_cores = Some(snap.cpu_quota_cores.map_or(q, |prev| prev.min(q)));
+            } else if quota.as_deref().and_then(|q| q.trim().parse::<i64>().ok()).is_some_and(|q| q < 0) {
+                unlimited_seen = true;
+            } else {
+                unknown = true;
+            }
         }
+        snap.cpu_quota_unlimited = quota_unlimited(snap.cpu_quota_cores, unlimited_seen, unknown);
         if cpu_dir.join("cpu.stat").exists() {
             snap.v2_dir = Some(cpu_dir);
         }
@@ -283,11 +308,14 @@ fn collect_cgroup_v1_snapshot(fs_root: &Path) -> CgroupSnapshot {
         &["cpuset"],
         "cpuset.cpus",
     ) {
-        snap.cpuset_effective = fs::read_to_string(cpuset_dir.join("cpuset.effective_cpus"))
-            .or_else(|_| fs::read_to_string(cpuset_dir.join("cpuset.cpus")))
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        let controllers = fs_root.join("sys/fs/cgroup");
+        snap.cpuset_effective = cpuset_dir.ancestors().take_while(|path| *path != controllers)
+            .flat_map(|path| ["cpuset.effective_cpus", "cpuset.cpus"].map(|name| path.join(name)))
+            .find_map(|file| {
+                let value = fs::read_to_string(file).ok()?;
+                let cpus = value.trim();
+                (!cpus.is_empty()).then(|| cpus.to_owned())
+            });
     }
 
     snap

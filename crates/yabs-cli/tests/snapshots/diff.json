@@ -1,0 +1,314 @@
+{
+  "mode": "compare",
+  "envelope_checks": [
+    {
+      "field": "disk_engine",
+      "severity": "WARN",
+      "base": "fio (YABS-compat, incompressible)",
+      "target": "different disk engine"
+    },
+    {
+      "field": "cpu_model",
+      "severity": "INFO",
+      "base": "ARM Neoverse N2 (Hetzner CAX / Cobalt)",
+      "target": "Other processor | sample"
+    }
+  ],
+  "metrics": [
+    {
+      "key": "cpu.single_core",
+      "label": "CPU Single-Core",
+      "unit": "pts",
+      "base": 3800.0,
+      "target": 3200.0,
+      "delta_pct": -15.789473684210526,
+      "noise_band_pct": 1.4142135623730951,
+      "status": "regression",
+      "reason": null
+    },
+    {
+      "key": "cpu.multi_core",
+      "label": "CPU Multi-Core",
+      "unit": "pts",
+      "base": 4920.8,
+      "target": 4920.8,
+      "delta_pct": 0.0,
+      "noise_band_pct": 3.0,
+      "status": "noise",
+      "reason": null
+    },
+    {
+      "key": "memory.read",
+      "label": "Mem Read",
+      "unit": "GB/s",
+      "base": 42.5,
+      "target": 42.5,
+      "delta_pct": 0.0,
+      "noise_band_pct": 3.0,
+      "status": "noise",
+      "reason": null
+    },
+    {
+      "key": "memory.write",
+      "label": "Mem Write",
+      "unit": "GB/s",
+      "base": 31.2,
+      "target": 31.2,
+      "delta_pct": 0.0,
+      "noise_band_pct": 3.0,
+      "status": "noise",
+      "reason": null
+    },
+    {
+      "key": "memory.copy",
+      "label": "Mem Copy",
+      "unit": "GB/s",
+      "base": 36.8,
+      "target": 36.8,
+      "delta_pct": 0.0,
+      "noise_band_pct": 3.0,
+      "status": "noise",
+      "reason": null
+    },
+    {
+      "key": "memory.dram_latency",
+      "label": "Mem DRAM Latency",
+      "unit": "ns",
+      "base": 142.5,
+      "target": 142.5,
+      "delta_pct": 0.0,
+      "noise_band_pct": 3.0,
+      "status": "noise",
+      "reason": null
+    },
+    {
+      "key": "disk.4k_read_iops",
+      "label": "Disk 4K Read",
+      "unit": "IOPS",
+      "base": 51800.0,
+      "target": 51800.0,
+      "delta_pct": 0.0,
+      "noise_band_pct": 3.0,
+      "status": "noise",
+      "reason": null
+    },
+    {
+      "key": "disk.4k_write_iops",
+      "label": "Disk 4K Write",
+      "unit": "IOPS",
+      "base": 51800.0,
+      "target": 51800.0,
+      "delta_pct": 0.0,
+      "noise_band_pct": 3.0,
+      "status": "noise",
+      "reason": null
+    },
+    {
+      "key": "disk.4k_qd1_p99",
+      "label": "Disk 4K QD1 P99",
+      "unit": "ms",
+      "base": 0.71,
+      "target": 0.71,
+      "delta_pct": 0.0,
+      "noise_band_pct": 3.0,
+      "status": "noise",
+      "reason": null
+    },
+    {
+      "key": "disk.1m_read",
+      "label": "Disk 1M Read",
+      "unit": "MB/s",
+      "base": 2068.48,
+      "target": 2068.48,
+      "delta_pct": 0.0,
+      "noise_band_pct": 3.0,
+      "status": "noise",
+      "reason": null
+    },
+    {
+      "key": "disk.1m_write",
+      "label": "Disk 1M Write",
+      "unit": "MB/s",
+      "base": 2068.48,
+      "target": 2068.48,
+      "delta_pct": 0.0,
+      "noise_band_pct": 3.0,
+      "status": "noise",
+      "reason": null
+    },
+    {
+      "key": "network.rtt",
+      "label": "Net Median RTT",
+      "unit": "ms",
+      "base": 78.5,
+      "target": 78.5,
+      "delta_pct": 0.0,
+      "noise_band_pct": 3.0,
+      "status": "noise",
+      "reason": null
+    },
+    {
+      "key": "network.download",
+      "label": "Net Median Down",
+      "unit": "Mbps",
+      "base": 335.0,
+      "target": 335.0,
+      "delta_pct": 0.0,
+      "noise_band_pct": 3.0,
+      "status": "noise",
+      "reason": null
+    },
+    {
+      "key": "network.upload",
+      "label": "Net Median Up",
+      "unit": "Mbps",
+      "base": 520.0,
+      "target": 520.0,
+      "delta_pct": 0.0,
+      "noise_band_pct": 3.0,
+      "status": "noise",
+      "reason": null
+    },
+    {
+      "key": "stability.steal",
+      "label": "Avg Steal",
+      "unit": "%",
+      "base": 1.2,
+      "target": 1.2,
+      "delta_pct": 0.0,
+      "noise_band_pct": null,
+      "status": "observed",
+      "reason": null
+    },
+    {
+      "key": "stability.cpu_psi",
+      "label": "CPU PSI",
+      "unit": "%",
+      "base": 18.4,
+      "target": 18.4,
+      "delta_pct": 0.0,
+      "noise_band_pct": null,
+      "status": "observed",
+      "reason": null
+    },
+    {
+      "key": "stability.throttled",
+      "label": "CPU Throttled",
+      "unit": "%",
+      "base": 0.0,
+      "target": 0.0,
+      "delta_pct": 0.0,
+      "noise_band_pct": null,
+      "status": "observed",
+      "reason": null
+    },
+    {
+      "key": "stability.freq_drop",
+      "label": "Freq Drop",
+      "unit": "%",
+      "base": 16.2,
+      "target": 16.2,
+      "delta_pct": 0.0,
+      "noise_band_pct": null,
+      "status": "observed",
+      "reason": null
+    },
+    {
+      "key": "stability.sustained_floor_drop",
+      "label": "Sustained P95 Drop",
+      "unit": "%",
+      "base": 14.3,
+      "target": 14.3,
+      "delta_pct": 0.0,
+      "noise_band_pct": null,
+      "status": "observed",
+      "reason": null
+    }
+  ],
+  "verdict": {
+    "base": {
+      "tier": "MidRange",
+      "tier_name": "Mid-Range / Balanced",
+      "short_label": "Mid-Range",
+      "archetype": "Balanced",
+      "scorecard": {
+        "cpu": {
+          "grade": "B",
+          "health": "Warn",
+          "detail": "SC 1850"
+        },
+        "memory": {
+          "grade": "B",
+          "health": "Pass",
+          "detail": "36.8 GB/s"
+        },
+        "disk": {
+          "grade": "S",
+          "health": "Pass",
+          "detail": "4K 103.6k IOPS"
+        },
+        "network": {
+          "grade": "B",
+          "health": "Warn",
+          "detail": "Median 336 Mbps"
+        }
+      },
+      "downgraded": true,
+      "final_title": "Mid-Range (Balanced) · [WARN] Contention + Net Congestion (Stability Downgraded)",
+      "warnings": [
+        "Compute throttling or contention detected (cgroup 0.0%, system CPU PSI 18.4%, frequency drop 16.2%, sustained decay 7.7%, throughput floor drop 14.3%)",
+        "Heavy TCP retransmissions observed during iperf3 (peak 57800 retr); route policing or packet loss likely"
+      ],
+      "watches": [
+        "1 of 3 regional endpoints completed single-direction iperf3 only"
+      ],
+      "notes": [],
+      "recommended_uses": "Fault-tolerant / non-critical batch or background tasks only; avoid latency-sensitive databases or low-latency services due to active host/storage contention"
+    },
+    "target": {
+      "tier": "MidRange",
+      "tier_name": "Mid-Range / Balanced",
+      "short_label": "Mid-Range",
+      "archetype": "Balanced",
+      "scorecard": {
+        "cpu": {
+          "grade": "B",
+          "health": "Warn",
+          "detail": "SC 1850"
+        },
+        "memory": {
+          "grade": "B",
+          "health": "Pass",
+          "detail": "36.8 GB/s"
+        },
+        "disk": {
+          "grade": "S",
+          "health": "Pass",
+          "detail": "4K 103.6k IOPS"
+        },
+        "network": {
+          "grade": "B",
+          "health": "Warn",
+          "detail": "Median 336 Mbps"
+        }
+      },
+      "downgraded": true,
+      "final_title": "[WATCH] Recheck storage | sample",
+      "warnings": [
+        "Compute throttling or contention detected (cgroup 0.0%, system CPU PSI 18.4%, frequency drop 16.2%, sustained decay 7.7%, throughput floor drop 14.3%)",
+        "Heavy TCP retransmissions observed during iperf3 (peak 57800 retr); route policing or packet loss likely"
+      ],
+      "watches": [
+        "1 of 3 regional endpoints completed single-direction iperf3 only"
+      ],
+      "notes": [],
+      "recommended_uses": "Fault-tolerant / non-critical batch or background tasks only; avoid latency-sensitive databases or low-latency services due to active host/storage contention"
+    },
+    "changed": true
+  },
+  "significant_regressions": [
+    "cpu.single_core"
+  ],
+  "regression_threshold_pct": null,
+  "exit_reason": "ok"
+}

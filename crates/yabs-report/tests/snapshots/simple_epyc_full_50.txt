@@ -1,5 +1,6 @@
 ──────────────────────────────────────────────────
-YABS-NG v1.0.1 [Standard] · 2026-12-07 02:00 UTC
+YABS-NG v0.8.2-dev [Standard] · 2026-12-07 02:00
+UTC
 Mode: Net-iperf3 (No-Upload) · Privacy: Redacted
 ──────────────────────────────────────────────────
 
@@ -8,8 +9,9 @@ Mode: Net-iperf3 (No-Upload) · Privacy: Redacted
                 Docker │ KVM
   CPU         : AMD EPYC 7763 64-Core Processor
                 (4 vCPU)
-                Single 1850 (±8.2%) │ Multi 4921
-                (3T · 2.66x) [Native Index · AVX2]
+                Single 1850 (±8.2%)
+                Multi 4921 (3T · 2.66x)
+                [Native · AVX2]
   Contention  : Active — 18.4% CPU queue wait
                 (PSI), 1.2% host steal
   Memory      : Copy 36.80 GB/s │ DRAM working set
