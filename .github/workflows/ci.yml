@@ -457,7 +457,8 @@ jobs:
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             RUN_SLUG="${GITHUB_REF_NAME}"
           else
-            RUN_SLUG="v${VERSION}-${GITHUB_REF_NAME}-${SHA_SHORT}"
+            REF_SLUG="$(printf '%s' "${GITHUB_REF_NAME}" | LC_ALL=C tr -c 'a-zA-Z0-9_.-' '-')"
+            RUN_SLUG="v${VERSION}-${REF_SLUG}-${SHA_SHORT}"
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "run_slug=${RUN_SLUG}" >> "$GITHUB_OUTPUT"
