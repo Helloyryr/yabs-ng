@@ -35,6 +35,7 @@ jobs:
           shellcheck -s sh run.sh
           dash ops/check_bootstrap.sh
           YABS_TEST_BUSYBOX=1 busybox ash ops/check_bootstrap.sh
+          python3 ops/test_bootstrap_signals.py
       - name: PAL boundary on FreeBSD
         run: |
           rustup target add x86_64-unknown-freebsd

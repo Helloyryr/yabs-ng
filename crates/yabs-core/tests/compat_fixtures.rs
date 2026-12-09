@@ -33,6 +33,7 @@ fn historical_reports_preserve_every_observed_field() {
     for name in [
         "v080-ubuntu.json",
         "v080-alpine.json",
+        "v080-arm64.json",
         "v080-macos.json",
         "v081-ubuntu.json",
         "v081-alpine.json",

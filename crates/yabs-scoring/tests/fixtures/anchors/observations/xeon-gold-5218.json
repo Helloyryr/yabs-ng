@@ -1,0 +1,8 @@
+{
+  "source": "optimize.md, archived v0.7.3 Quick KVM screenshot audit",
+  "cpu_model": "Intel Xeon Gold 5218",
+  "cpu_psi_pct": 37.7,
+  "sustained_p50": 1432.3,
+  "sustained_p95_floor": 1102.3,
+  "cpu_psi_health": "Warn"
+}

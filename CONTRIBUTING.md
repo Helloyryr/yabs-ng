@@ -45,6 +45,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 shellcheck -s sh run.sh
 sh ops/check_bootstrap.sh
+python3 ops/test_bootstrap_signals.py
 python3 ops/test_report_contract.py
 python3 ops/verify_report_contract.py --strict-fields path/to/report.json
 ~~~

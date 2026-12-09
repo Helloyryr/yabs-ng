@@ -82,7 +82,7 @@ verify_sha256() {
     actual=$(sha256sum "$1")
     actual=${actual%% *}
   elif command -v shasum >/dev/null 2>&1; then
-    actual=$(shasum -a 256 "$1")
+    actual=$(LC_ALL=C shasum -a 256 "$1")
     actual=${actual%% *}
   elif command -v busybox >/dev/null 2>&1 && busybox sha256sum /dev/null >/dev/null 2>&1; then
     actual=$(busybox sha256sum "$1")
@@ -121,10 +121,11 @@ cleanup() {
 on_signal() {
   trap '' INT TERM
   if [ -n "$child_pid" ]; then
-    kill -s "$1" "$child_pid" 2>/dev/null || :
+    # POSIX shells can mask INT for an asynchronous child. TERM remains catchable.
+    kill -s TERM "$child_pid" 2>/dev/null || :
     wait "$child_pid" || :
   fi
-  exit "$2"
+  exit "$1"
 }
 
 local_binary=
@@ -152,8 +153,8 @@ fi
 child_pid=
 workdir=
 trap cleanup 0
-trap 'on_signal INT 130' INT
-trap 'on_signal TERM 143' TERM
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
 pick_exec_tmpdir
 binary="$workdir/yabs-ng"
 

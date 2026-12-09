@@ -166,3 +166,5 @@ sha256sum -c SHA256SUMS --ignore-missing
 - `yabs-supplychain`：SHA256 校验即销毁与 Ed25519 清单验签
 - `yabs-report`：模块化自适应终端渲染（`terminal/`，配 50/88 列 Golden Snapshot）与离线自包含 HTML/SVG 报告
 - `yabs-cli`：模块化双模式 CLI 入口（`cli` / `runner` / `output` / `commands`）与 CI 回归门禁
+
+参见 [计量规范](docs/SPEC-METROLOGY.md)、[Schema 兼容规则](docs/SCHEMA-COMPATIBILITY.md)、[依赖架构](docs/ARCHITECTURE.md) 和 [贡献指南](CONTRIBUTING.md)。

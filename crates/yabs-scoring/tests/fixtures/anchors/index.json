@@ -98,5 +98,25 @@
     "cpu_health": "Watch",
     "health": "Warn",
     "source": "Linux ARM64 Docker volume, 1 CPU, 512 MiB, Linux io.max wbps=20971520 riops=200, v0.8.1-dev"
+  },
+  {
+    "report": "xeon-8370c.json",
+    "model": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+    "tier": "Flagship",
+    "profile": "Flagship",
+    "cpu_grade": "S",
+    "cpu_health": "Pass",
+    "health": "Pass",
+    "source": "GitHub Actions 48225167601 artifact 16247337673, Debian 11"
+  },
+  {
+    "report": "arm64-hosted.json",
+    "model": "ARM64 (0x41:0xd84)",
+    "tier": "Flagship",
+    "profile": "Flagship",
+    "cpu_grade": "S",
+    "cpu_health": "Pass",
+    "health": "Pass",
+    "source": "GitHub Actions 48277920420 artifact 16271101634, Ubuntu 24.04 ARM64 Hyper-V runner"
   }
 ]

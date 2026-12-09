@@ -33,7 +33,7 @@ chmod 600 "$binary"
 if command -v sha256sum >/dev/null 2>&1; then
   digest=$(sha256sum "$binary")
 else
-  digest=$(shasum -a 256 "$binary")
+  digest=$(LC_ALL=C shasum -a 256 "$binary")
 fi
 digest=${digest%% *}
 printf '%s  %s\n' "$digest" benchmark > "$tmp/local files/SHA256SUMS"
@@ -59,7 +59,7 @@ MOCK
 if command -v sha256sum >/dev/null 2>&1; then
   digest=$(sha256sum "$binary")
 else
-  digest=$(shasum -a 256 "$binary")
+  digest=$(LC_ALL=C shasum -a 256 "$binary")
 fi
 digest=${digest%% *}
 bootstrap_exec --offline-bin "$binary" --sha256 "$digest" --quick &

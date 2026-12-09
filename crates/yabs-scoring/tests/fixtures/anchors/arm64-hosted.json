@@ -1,0 +1,836 @@
+{
+  "schema_version": "1.4.0",
+  "tool_version": "0.8.2-dev",
+  "suite_revision": 9,
+  "envelope": {
+    "tool_version": "0.8.2-dev",
+    "run_profile": "Full·Custom",
+    "binary_sha256": "d5aa74afaf5cdf7b30b1e54a24d2406da29de8448555b2415cb152050e5c0742",
+    "prng_seed": 1497449043,
+    "timestamp_utc": "2026-12-09T10:16:03Z",
+    "kernel_release": "7.0.0-1020-azure",
+    "arch": "aarch64",
+    "isolation_mode": {
+      "SharedLightweight": {
+        "reason": "Sampler shares CPUs with the workload"
+      }
+    },
+    "observer_cpu_overhead_pct": {
+      "state": "measured",
+      "value": 0.0131
+    },
+    "cgroup_cpu_quota": null,
+    "cgroup_mem_limit_bytes": null,
+    "cpuset_effective": "0-3",
+    "scaling_governor": "unknown",
+    "numa_nodes": [
+      0
+    ],
+    "cpu_mitigations_hash": "sha256:a3a289739c2f",
+    "external_tools": [],
+    "redacted": true
+  },
+  "system": {
+    "host": {
+      "hostname": "[REDACTED_HOST]",
+      "primary_ip": "[REDACTED]",
+      "ipv4_nat": true,
+      "product_uuid": "[REDACTED]",
+      "bios_serial": null
+    },
+    "distro": "Ubuntu 24.04.5 LTS",
+    "os": "linux",
+    "kernel_release": "7.0.0-1020-azure",
+    "clocksource": {
+      "state": "measured",
+      "value": "arch_sys_counter"
+    },
+    "arch": "aarch64",
+    "uptime_secs": 125,
+    "cpu": {
+      "model_name": "ARM64 (0x41:0xd84)",
+      "logical_cores": 4,
+      "available_cpus": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "physical_cores": 4,
+      "topology": {
+        "logical_cpus": 4,
+        "physical_cores": {
+          "state": "measured",
+          "value": 4
+        },
+        "smt_active": {
+          "state": "measured",
+          "value": false
+        }
+      },
+      "max_freq_mhz": null,
+      "scaling_governor": "unknown",
+      "aes_supported": true,
+      "virt_extensions": false,
+      "avx2_supported": false,
+      "avx512_supported": false,
+      "neon_supported": true,
+      "sve_supported": true,
+      "crc32_supported": true,
+      "numa_nodes": [
+        0
+      ],
+      "mitigations_summary": "3 mitigated, 0 vuln (16 n/a)",
+      "mitigations_hash": "sha256:a3a289739c2f",
+      "mitigations": [
+        [
+          "gather_data_sampling",
+          "Not affected"
+        ],
+        [
+          "ghostwrite",
+          "Not affected"
+        ],
+        [
+          "indirect_target_selection",
+          "Not affected"
+        ],
+        [
+          "itlb_multihit",
+          "Not affected"
+        ],
+        [
+          "l1tf",
+          "Not affected"
+        ],
+        [
+          "mds",
+          "Not affected"
+        ],
+        [
+          "meltdown",
+          "Not affected"
+        ],
+        [
+          "mmio_stale_data",
+          "Not affected"
+        ],
+        [
+          "old_microcode",
+          "Not affected"
+        ],
+        [
+          "reg_file_data_sampling",
+          "Not affected"
+        ],
+        [
+          "retbleed",
+          "Not affected"
+        ],
+        [
+          "spec_rstack_overflow",
+          "Not affected"
+        ],
+        [
+          "spec_store_bypass",
+          "Mitigation: Speculative Store Bypass disabled via prctl"
+        ],
+        [
+          "spectre_v1",
+          "Mitigation: __user pointer sanitization"
+        ],
+        [
+          "spectre_v2",
+          "Mitigation: CSV2, but not BHB"
+        ],
+        [
+          "srbds",
+          "Not affected"
+        ],
+        [
+          "tsa",
+          "Not affected"
+        ],
+        [
+          "tsx_async_abort",
+          "Not affected"
+        ],
+        [
+          "vmscape",
+          "Not affected"
+        ]
+      ]
+    },
+    "memory": {
+      "total_bytes": 16715862016,
+      "available_bytes": 15381757952,
+      "swap_total_bytes": 3221221376,
+      "cgroup_limit_bytes": null,
+      "cgroup_current_bytes": 1660973056,
+      "effective_available_bytes": 15381757952
+    },
+    "storage": {
+      "total_local_disk_bytes": 155929832448,
+      "workdir_avail_bytes": 113455644672,
+      "zfs_detected": false,
+      "zfs_recommended_min_gb": null
+    },
+    "virt": {
+      "hypervisor": "Hyper-V",
+      "is_container": false,
+      "virtio_balloon_present": true,
+      "ksm_enabled": false,
+      "oversell_signals": [],
+      "layers": {
+        "containers": {
+          "state": "measured",
+          "value": []
+        },
+        "hypervisor": {
+          "state": "measured",
+          "value": "hyper_v"
+        },
+        "cloud": "azure",
+        "resource_controls": {
+          "cgroup_cpu_unlimited": true,
+          "balloon_driver_present": {
+            "state": "measured",
+            "value": true
+          },
+          "balloon_reclaimed_bytes": {
+            "state": "measured",
+            "value": 0
+          },
+          "ksm_enabled": {
+            "state": "measured",
+            "value": false
+          },
+          "ksm_sharing_pages": {
+            "state": "measured",
+            "value": 0
+          },
+          "cgroup_throttled_period_pct": {
+            "state": "unavailable",
+            "value": "insufficient_samples"
+          }
+        }
+      }
+    },
+    "cgroup_cpu_quota": null,
+    "cgroup_v2_path": "[REDACTED_CGROUP]"
+  },
+  "preflight": {
+    "cpu_engine": "native_full",
+    "cpu_threads": 4,
+    "disk_test_size_mb": 2048,
+    "disk_iodepth": 32,
+    "skip_disk": false,
+    "degraded": false,
+    "notes": []
+  },
+  "cpu": {
+    "engine": "native_full (chacha8-sha256-l3-neon)",
+    "score_label": "Native Index · NEON",
+    "score_scale": "native_index",
+    "threads_used": 4,
+    "single_core_ops_per_sec": 111648.8,
+    "multi_core_ops_per_sec": 445793.6,
+    "single_core_score": 4652.0,
+    "multi_core_score": 18574.7,
+    "scaling_ratio": 3.99,
+    "sc_cv_pct": 0.007047184800352173,
+    "mc_cv_pct": 0.11873829477588412,
+    "sc_iqr_pct": 0.008613569092572488,
+    "mc_iqr_pct": 0.21589029955358113,
+    "confidence": "High",
+    "burst_score": {
+      "state": "unavailable",
+      "value": "insufficient_samples"
+    },
+    "sustained_p50_score": {
+      "state": "measured",
+      "value": 18589.5
+    },
+    "sustained_p95_floor_score": {
+      "state": "measured",
+      "value": 18499.4
+    },
+    "burst_to_sustained_decay_pct": {
+      "state": "unavailable",
+      "value": "insufficient_samples"
+    },
+    "duration_secs": 4,
+    "telemetry_samples": 8,
+    "result_url": null,
+    "method": {
+      "native_kernel": "neon",
+      "optimization_level": "3",
+      "sha256_kernel": "arm_sha2",
+      "single_warmup_ms": 800,
+      "multi_warmup_ms": 800,
+      "single_window_ms": 2000,
+      "multi_window_ms": 2000,
+      "multi_throughput_cv_pct": {
+        "state": "measured",
+        "value": 0.11873829477588412
+      },
+      "single_slice_scores": [
+        4651.913185996123,
+        4651.71707326417,
+        4652.154659829115,
+        4652.595476389833
+      ],
+      "multi_slice_scores": [
+        18556.40359849975,
+        18548.159115545677,
+        18593.05925703983,
+        18598.596313208185
+      ]
+    }
+  },
+  "memory": {
+    "engine": "native-stream-chase (64B Sattolo)",
+    "threads_used": 4,
+    "buffer_mb": 192,
+    "seq_read_gbps": 92.91,
+    "seq_write_gbps": 164.13,
+    "seq_copy_gbps": 141.05,
+    "l1_lat_ns": 1.58,
+    "l2_lat_ns": 4.16,
+    "l3_lat_ns": 108.31,
+    "dram_lat_ns": 114.05,
+    "l3_bypassed": true,
+    "skipped_reason": null,
+    "method": {
+      "available_memory_bytes": 15381757952,
+      "allocation_budget_bytes": 2147483648,
+      "dram_target_bytes": 402653184,
+      "pmd_alignment_bytes": 2097152,
+      "bytes_per_bandwidth_array": 201326592,
+      "bandwidth_llc_bytes": 100663296,
+      "bandwidth_target_array_bytes": 201326592,
+      "latency_cpu": 0,
+      "cache": {
+        "l1d_bytes": 65536,
+        "l2_bytes": 3145728,
+        "llc_bytes": 100663296,
+        "llc_level": 3
+      },
+      "latency": [
+        {
+          "working_set_bytes": 16384,
+          "region": "l1",
+          "latency_ns": 1.57,
+          "min_latency_ns": 1.57,
+          "max_latency_ns": 1.58,
+          "transition_ratio": null,
+          "thp_advice": {
+            "state": "unavailable",
+            "value": "not_applicable"
+          },
+          "thp_pmd_bytes_before": {
+            "state": "measured",
+            "value": 0
+          },
+          "thp_pmd_bytes": {
+            "state": "measured",
+            "value": 0
+          }
+        },
+        {
+          "working_set_bytes": 32768,
+          "region": "l1",
+          "latency_ns": 1.58,
+          "min_latency_ns": 1.58,
+          "max_latency_ns": 1.58,
+          "transition_ratio": null,
+          "thp_advice": {
+            "state": "unavailable",
+            "value": "not_applicable"
+          },
+          "thp_pmd_bytes_before": {
+            "state": "measured",
+            "value": 0
+          },
+          "thp_pmd_bytes": {
+            "state": "measured",
+            "value": 0
+          }
+        },
+        {
+          "working_set_bytes": 131072,
+          "region": "l2",
+          "latency_ns": 1.93,
+          "min_latency_ns": 1.93,
+          "max_latency_ns": 1.93,
+          "transition_ratio": null,
+          "thp_advice": {
+            "state": "unavailable",
+            "value": "not_applicable"
+          },
+          "thp_pmd_bytes_before": {
+            "state": "measured",
+            "value": 0
+          },
+          "thp_pmd_bytes": {
+            "state": "measured",
+            "value": 0
+          }
+        },
+        {
+          "working_set_bytes": 1605632,
+          "region": "l2",
+          "latency_ns": 5.56,
+          "min_latency_ns": 5.56,
+          "max_latency_ns": 5.58,
+          "transition_ratio": 2.88,
+          "thp_advice": {
+            "state": "unavailable",
+            "value": "not_applicable"
+          },
+          "thp_pmd_bytes_before": {
+            "state": "measured",
+            "value": 0
+          },
+          "thp_pmd_bytes": {
+            "state": "measured",
+            "value": 0
+          }
+        },
+        {
+          "working_set_bytes": 2097152,
+          "region": "l2",
+          "latency_ns": 4.16,
+          "min_latency_ns": 4.16,
+          "max_latency_ns": 4.16,
+          "transition_ratio": null,
+          "thp_advice": {
+            "state": "measured",
+            "value": true
+          },
+          "thp_pmd_bytes_before": {
+            "state": "measured",
+            "value": 2097152
+          },
+          "thp_pmd_bytes": {
+            "state": "measured",
+            "value": 2097152
+          }
+        },
+        {
+          "working_set_bytes": 16777216,
+          "region": "llc",
+          "latency_ns": 6.86,
+          "min_latency_ns": 6.65,
+          "max_latency_ns": 18.94,
+          "transition_ratio": 1.65,
+          "thp_advice": {
+            "state": "measured",
+            "value": true
+          },
+          "thp_pmd_bytes_before": {
+            "state": "measured",
+            "value": 16777216
+          },
+          "thp_pmd_bytes": {
+            "state": "measured",
+            "value": 16777216
+          }
+        },
+        {
+          "working_set_bytes": 50331648,
+          "region": "llc",
+          "latency_ns": 108.31,
+          "min_latency_ns": 99.3,
+          "max_latency_ns": 110.27,
+          "transition_ratio": 15.79,
+          "thp_advice": {
+            "state": "measured",
+            "value": true
+          },
+          "thp_pmd_bytes_before": {
+            "state": "measured",
+            "value": 50331648
+          },
+          "thp_pmd_bytes": {
+            "state": "measured",
+            "value": 50331648
+          }
+        },
+        {
+          "working_set_bytes": 402653184,
+          "region": "dram",
+          "latency_ns": 114.05,
+          "min_latency_ns": 113.76,
+          "max_latency_ns": 114.36,
+          "transition_ratio": null,
+          "thp_advice": {
+            "state": "measured",
+            "value": true
+          },
+          "thp_pmd_bytes_before": {
+            "state": "measured",
+            "value": 402653184
+          },
+          "thp_pmd_bytes": {
+            "state": "measured",
+            "value": 402653184
+          }
+        }
+      ]
+    }
+  },
+  "stability": {
+    "avg_steal_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "p95_steal_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "max_steal_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "steal_over_5_time_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "steal_over_5_secs": 0,
+    "cgroup_throttled_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "psi_cpu_some_pct": {
+      "state": "measured",
+      "value": 42.5309615589781
+    },
+    "cpu_psi_basis": "window_total",
+    "idle_cpu_psi_pct": {
+      "state": "measured",
+      "value": 0.017793580111882795
+    },
+    "single_core_cpu_psi_pct": {
+      "state": "measured",
+      "value": 0.05649890637891867
+    },
+    "multi_core_cpu_psi_pct": {
+      "state": "measured",
+      "value": 42.5309615589781
+    },
+    "cpu_psi_capacity": 4.0,
+    "self_induced_cpu_psi": true,
+    "psi_mem_some_pct": {
+      "state": "measured",
+      "value": 0.0
+    },
+    "psi_io_some_pct": {
+      "state": "measured",
+      "value": 0.001599914404579355
+    },
+    "freq_drop_pct": {
+      "state": "unavailable",
+      "value": "kernel_unexposed"
+    },
+    "burst_to_sustained_decay_pct": {
+      "state": "unavailable",
+      "value": "insufficient_samples"
+    },
+    "sustained_p95_floor_drop_pct": {
+      "state": "measured",
+      "value": 0.4850315865478571
+    },
+    "sustained_jitter_bad_samples": 0,
+    "balloon_or_ksm_detected": false
+  },
+  "telemetry_series": [
+    {
+      "elapsed_ms": 250,
+      "interval_us": 250358,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 18597.4
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "kernel_unexposed"
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    },
+    {
+      "elapsed_ms": 508,
+      "interval_us": 258002,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 18516.7
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "kernel_unexposed"
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    },
+    {
+      "elapsed_ms": 761,
+      "interval_us": 253000,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 18594.2
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "kernel_unexposed"
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    },
+    {
+      "elapsed_ms": 1000,
+      "interval_us": 238693,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 18499.4
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "kernel_unexposed"
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    },
+    {
+      "elapsed_ms": 1250,
+      "interval_us": 249998,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 18597.5
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "kernel_unexposed"
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    },
+    {
+      "elapsed_ms": 1507,
+      "interval_us": 257306,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 18588.8
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "kernel_unexposed"
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    },
+    {
+      "elapsed_ms": 1750,
+      "interval_us": 242692,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 18607.9
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "kernel_unexposed"
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    },
+    {
+      "elapsed_ms": 2000,
+      "interval_us": 250058,
+      "steal_pct": {
+        "state": "measured",
+        "value": 0.0
+      },
+      "ops_score": {
+        "state": "measured",
+        "value": 18589.5
+      },
+      "avg_freq_mhz": {
+        "state": "unavailable",
+        "value": "kernel_unexposed"
+      },
+      "cgroup_throttled_ms": {
+        "state": "measured",
+        "value": 0.0
+      }
+    }
+  ],
+  "verdict": {
+    "tier": "Flagship",
+    "tier_name": "Flagship",
+    "short_label": "Flagship",
+    "archetype": "All-Round",
+    "scorecard": {
+      "cpu": {
+        "grade": "S",
+        "health": "Pass",
+        "detail": "SC 4652"
+      },
+      "memory": {
+        "grade": "S",
+        "health": "Pass",
+        "detail": "141.1 GB/s · 114 ns"
+      },
+      "disk": {
+        "grade": "-",
+        "health": "Skip",
+        "detail": "skipped"
+      },
+      "network": {
+        "grade": "-",
+        "health": "Skip",
+        "detail": "offline"
+      }
+    },
+    "downgraded": false,
+    "final_title": "Flagship · [PASS] No instability observed",
+    "warnings": [],
+    "watches": [],
+    "notes": [],
+    "recommended_uses": "Large Rust/C++ builds, heavy databases, low-latency quant/compute, and demanding production workloads"
+  },
+  "disk": {
+    "engine": "unavailable",
+    "queue_depth": "skipped",
+    "effective_iodepth": 0,
+    "engine_tier": "Unknown",
+    "test_file_size_mb": 0,
+    "direct_io_requested": true,
+    "direct_io_effective": false,
+    "psi_io_some_pct": {
+      "state": "unavailable",
+      "value": "not_applicable"
+    },
+    "skipped_reason": "skipped by --skip-disk",
+    "blocks": [],
+    "latency_4k": []
+  },
+  "network": {
+    "offline_skipped": true,
+    "iperf3_used": false,
+    "note": null,
+    "nodes": [],
+    "local_stack": {
+      "congestion_control": {
+        "state": "measured",
+        "value": "cubic"
+      },
+      "default_qdisc": {
+        "state": "measured",
+        "value": "fq_codel"
+      },
+      "active_mtu": {
+        "state": "measured",
+        "value": [
+          {
+            "interface": "docker0",
+            "mtu": 1500
+          },
+          {
+            "interface": "ens1",
+            "mtu": 1500
+          },
+          {
+            "interface": "eth0",
+            "mtu": 1500
+          }
+        ]
+      },
+      "ipv4_route": {
+        "state": "measured",
+        "value": true
+      },
+      "ipv6_route": {
+        "state": "unavailable",
+        "value": "not_applicable"
+      }
+    }
+  },
+  "timings": {
+    "preflight_ms": 20,
+    "cpu_ms": 6106,
+    "memory_ms": 1868,
+    "disk_ms": 0,
+    "network_ms": 0,
+    "total_ms": 7996,
+    "budget_capped": false,
+    "stages": [
+      {
+        "stage": "preflight",
+        "state": "completed",
+        "elapsed_ms": 20
+      },
+      {
+        "stage": "cpu",
+        "state": "completed",
+        "elapsed_ms": 6106
+      },
+      {
+        "stage": "memory",
+        "state": "completed",
+        "elapsed_ms": 1868
+      },
+      {
+        "stage": "disk",
+        "state": "skipped",
+        "elapsed_ms": 0
+      },
+      {
+        "stage": "network",
+        "state": "skipped",
+        "elapsed_ms": 0
+      }
+    ]
+  }
+}
