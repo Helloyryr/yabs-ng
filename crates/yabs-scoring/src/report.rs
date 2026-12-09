@@ -120,6 +120,9 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         net_median_rtt_ms,
         net_max_retransmits,
         net_failed_nodes,
+        net_endpoint_failures: net_res.nodes.iter().filter(|node| {
+            !node.reachable && matches!(node.status.as_str(), "NodeUnreachable" | "Busy" | "Timeout")
+        }).count(),
         net_partial_nodes,
         net_total_nodes: net_res.nodes.len(),
     })
@@ -141,12 +144,14 @@ fn compute_median_f64(mut vals: Vec<f64>) -> Option<f64> {
 fn count_net_node_issues(nodes: &[NetworkNodeProbe], iperf3_used: bool) -> (usize, usize) {
     let failed = nodes
         .iter()
-        .filter(|n| !n.reachable || (iperf3_used && n.send_mbps.is_none() && n.recv_mbps.is_none()))
+        .filter(|n| !n.reachable || (iperf3_used && n.send_mbps.is_none() && n.recv_mbps.is_none()
+            && n.engine.as_deref() != Some("tcp_rtt")))
         .count();
     let partial = if iperf3_used {
         nodes
             .iter()
-            .filter(|n| n.reachable && (n.send_mbps.is_some() ^ n.recv_mbps.is_some()))
+            .filter(|n| n.reachable && n.status != "ok (download-only)"
+                && (n.send_mbps.is_some() ^ n.recv_mbps.is_some()))
             .count()
     } else {
         0

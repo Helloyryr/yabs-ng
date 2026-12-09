@@ -53,7 +53,8 @@ pub fn run_network_benchmark(cfg: &NetBenchConfig) -> NetworkBenchResult {
 }
 
 pub fn run_network_with_updates(
-    cfg: &NetBenchConfig, mut update: impl FnMut(NetworkBenchResult),
+    cfg: &NetBenchConfig,
+    mut update: impl FnMut(NetworkBenchResult),
 ) -> NetworkBenchResult {
     if cfg.offline {
         return NetworkBenchResult {
@@ -291,6 +292,12 @@ fn measure_node(
     result.status = match measured {
         Err(failure) => failure.label().into(),
         Ok(()) if result.engine.as_deref() == Some("tcp_rtt") => "rtt".into(),
+        Ok(())
+            if matches!(node.protocol, Protocol::Http | Protocol::Https)
+                && node.upload_url.is_none() =>
+        {
+            "ok (download-only)".into()
+        }
         Ok(()) if result.send_mbps.is_none() || result.recv_mbps.is_none() => "partial".into(),
         Ok(()) => "ok".into(),
     };

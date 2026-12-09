@@ -572,8 +572,11 @@ mod tests {
 
         if let Ok(pid_str) = fs::read_to_string(&marker) {
             if let Ok(gpid) = pid_str.trim().parse::<i32>() {
-                // 给内核极短时间完成 SIGKILL 回收，随后验证孙进程已彻底消失
-                thread::sleep(Duration::from_millis(80));
+                let reap_deadline = Instant::now() + Duration::from_secs(1);
+                // A reparented child can briefly be visible until the kernel reaps it.
+                while Instant::now() < reap_deadline && unsafe { libc::kill(gpid, 0) } == 0 {
+                    thread::sleep(Duration::from_millis(10));
+                }
                 let alive = unsafe { libc::kill(gpid, 0) } == 0;
                 assert!(!alive, "grandchild process {gpid} leaked after PGID kill");
             }

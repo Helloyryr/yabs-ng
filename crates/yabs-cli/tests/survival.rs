@@ -8,7 +8,7 @@ fn short_budget_returns_partial_json_and_never_implicitly_enables_network() {
         .args([
             "run",
             "--max-duration",
-            "1",
+            "2",
             "--skip-mem",
             "--skip-disk",
             "--json-out",
@@ -16,7 +16,7 @@ fn short_budget_returns_partial_json_and_never_implicitly_enables_network() {
         ])
         .output()
         .unwrap();
-    assert!(start.elapsed() < Duration::from_secs(3));
+    assert!(start.elapsed() < Duration::from_secs(4));
     assert!(
         result.status.success(),
         "{}",

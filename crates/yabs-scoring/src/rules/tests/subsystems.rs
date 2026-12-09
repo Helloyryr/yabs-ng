@@ -16,6 +16,22 @@ fn unavailable_endpoints_do_not_downgrade_the_host() {
 }
 
 #[test]
+fn busy_endpoints_only_limit_coverage_when_another_endpoint_measures_throughput() {
+    let tel = StabilityTelemetry::default();
+    let mut ctx = base_ctx(&tel);
+    ctx.net_offline = false;
+    ctx.net_throughput_used = true;
+    ctx.net_median_mbps = Some(900.0);
+    ctx.net_total_nodes = 3;
+    ctx.net_failed_nodes = 2;
+    ctx.net_endpoint_failures = 2;
+    let verdict = evaluate_context(&ctx);
+    assert!(!verdict.downgraded);
+    assert_eq!(verdict.scorecard.network.health, HealthStatus::Watch);
+    assert!(!verdict.final_title.contains("Net Degraded"));
+}
+
+#[test]
 fn buffered_page_cache_disk_locks_grade_to_ungraded_watch() {
     let tel = StabilityTelemetry::default();
     let mut ctx = base_ctx(&tel);

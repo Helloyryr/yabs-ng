@@ -54,11 +54,12 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
         let peak_mbps = ctx.net_peak_mbps.unwrap_or(0.0);
         let basis_mbps = ctx.net_median_mbps.unwrap_or(peak_mbps);
         let has_incomplete_region = ctx.net_failed_nodes > 0 || ctx.net_partial_nodes > 0;
+        let ambiguous_failures = ctx.net_failed_nodes.saturating_sub(ctx.net_endpoint_failures);
 
         let grade = net_iperf3_grade(
             basis_mbps,
-            ctx.net_total_nodes,
-            ctx.net_failed_nodes,
+            ctx.net_total_nodes.saturating_sub(ctx.net_endpoint_failures),
+            ambiguous_failures,
             ctx.net_partial_nodes,
         );
 
@@ -78,7 +79,7 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
                 ));
             }
         }
-        if ctx.net_total_nodes >= 2 && ctx.net_failed_nodes * 2 >= ctx.net_total_nodes {
+        if ctx.net_total_nodes >= 2 && ambiguous_failures * 2 >= ctx.net_total_nodes {
             if !net_warn {
                 flags.push("Net Degraded");
                 net_warn = true;

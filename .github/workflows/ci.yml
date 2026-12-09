@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Run workspace unit tests
-        run: cargo test --workspace --locked
+        run: bash ops/check_workspace_tests.sh
 
       - name: Run strict Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -122,7 +122,7 @@ jobs:
           python3 -m py_compile ops/ci_summary.py
 
       - name: Run workspace unit tests
-        run: cargo test --workspace --locked
+        run: bash ops/check_workspace_tests.sh
 
       - name: Run strict Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
