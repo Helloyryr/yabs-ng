@@ -36,6 +36,7 @@ jobs:
           dash ops/check_bootstrap.sh
           YABS_TEST_BUSYBOX=1 busybox ash ops/check_bootstrap.sh
           python3 ops/test_bootstrap_signals.py
+          python3 ops/test_ci_pull_image.py
       - name: PAL boundary on FreeBSD
         run: |
           rustup target add x86_64-unknown-freebsd
@@ -279,6 +280,7 @@ jobs:
           - image: archlinux:latest
             pkg: arch
     steps:
+      - uses: actions/checkout@v4
       - name: Download built packages
         uses: actions/download-artifact@v4
         with:
@@ -306,30 +308,41 @@ jobs:
           mkdir -p ci-out
           chmod 777 ci-out
 
-          set +e
-          docker run --rm \
-            -v "${PWD}/dist:/dist:ro" \
-            -v "${PWD}/ci-out:/out" \
-            "$IMAGE" sh -eu -c "
-              ${INSTALL_CMD}
-              yabs-ng --version
-              env_json=\"\$(yabs-ng inspect-env)\"
-              case \"\$env_json\" in
-                *'\"distro\"'*) ;;
-                *) echo 'inspect-env missing distro field' >&2; exit 1 ;;
-              esac
-              yabs-ng run --simple --offline --skip-disk --skip-mem --cpu-secs 2 --color never --json-out /out/report.json > /out/terminal.txt
-              if [ '$IMAGE' = 'ubuntu:24.04' ]; then
-                yabs-ng run --audit --offline --skip-disk --skip-mem --cpu-secs 2 --color never > /out/audit.txt
-                chmod 644 /out/audit.txt
-              fi
-              chmod 644 /out/report.json /out/terminal.txt
-              cat /out/terminal.txt
-            "
-          rc=$?
-          set -e
+          rc=0
+          failed_stage=
+          if python3 ops/ci_pull_image.py "$IMAGE" > ci-out/image-pull.log 2>&1; then
+            docker run --rm --pull=never \
+              -v "${PWD}/dist:/dist:ro" \
+              -v "${PWD}/ci-out:/out" \
+              "$IMAGE" sh -eu -c "
+                ${INSTALL_CMD}
+                yabs-ng --version
+                env_json=\"\$(yabs-ng inspect-env)\"
+                case \"\$env_json\" in
+                  *'\"distro\"'*) ;;
+                  *) echo 'inspect-env missing distro field' >&2; exit 1 ;;
+                esac
+                yabs-ng run --simple --offline --skip-disk --skip-mem --cpu-secs 2 --color never --json-out /out/report.json > /out/terminal.txt
+                if [ '$IMAGE' = 'ubuntu:24.04' ]; then
+                  yabs-ng run --audit --offline --skip-disk --skip-mem --cpu-secs 2 --color never > /out/audit.txt
+                  chmod 644 /out/audit.txt
+                fi
+                chmod 644 /out/report.json /out/terminal.txt
+                cat /out/terminal.txt
+              " 2>&1 | tee ci-out/container.log || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              failed_stage=container
+            fi
+          else
+            rc=$?
+            failed_stage=image_pull
+            cat ci-out/image-pull.log
+          fi
+          if [ "$rc" -ne 0 ]; then
+            printf '::error title=Distro smoke test::%s %s exited with code %s\n' "$IMAGE" "$failed_stage" "$rc"
+          fi
 
-          python3 - "$IMAGE" "$PKG" "$SLUG" "$rc" <<'PY'
+          python3 - "$IMAGE" "$PKG" "$SLUG" "$rc" "$failed_stage" <<'PY'
           import json, sys
           with open("ci-out/meta.json", "w", encoding="utf-8") as f:
               json.dump(
@@ -338,6 +351,7 @@ jobs:
                       "pkg": sys.argv[2],
                       "slug": sys.argv[3],
                       "exit_code": int(sys.argv[4]),
+                      "failed_stage": sys.argv[5] or None,
                   },
                   f,
                   indent=2,
