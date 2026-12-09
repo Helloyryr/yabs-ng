@@ -20,6 +20,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Verify publishable tag matches workspace version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          case "${version%%+*}" in
+            *-dev|*-dev.*)
+              printf 'Development version %s cannot be published.\n' "$version" >&2
+              exit 1
+              ;;
+          esac
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            printf 'Release tag %s must match workspace version v%s.\n' "$GITHUB_REF_NAME" "$version" >&2
+            exit 1
+          fi
+
       - name: Install locked Rust toolchain
         run: rustup show
 
@@ -87,9 +103,14 @@ jobs:
           cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
 
       - name: Create GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          release_flags=(--verify-tag)
+          if [[ "${GITHUB_REF_NAME%%+*}" == *-* ]]; then
+            release_flags+=(--prerelease)
+          fi
           gh release create "${GITHUB_REF_NAME}" \
             dist/yabs-ng-*-unknown-linux-musl \
             dist/*.deb \
@@ -98,5 +119,6 @@ jobs:
             dist/*.pkg.tar.zst \
             dist/SHA256SUMS \
             dist/SHA256SUMS.sigstore.json \
+            "${release_flags[@]}" \
             --title "yabs-ng ${GITHUB_REF_NAME}" \
             --generate-notes

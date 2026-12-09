@@ -133,6 +133,7 @@ fn virtualization() -> VirtInfo {
             cloud: None,
             additional_cloud: None,
             resource_controls: ResourceControls {
+                cgroup_cpu_unlimited: None,
                 balloon_driver_present: unsupported(),
                 balloon_reclaimed_bytes: unsupported(),
                 ksm_enabled: unsupported(),

@@ -178,12 +178,20 @@ impl CloudProvider {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResourceControls {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cgroup_cpu_unlimited: Option<bool>,
     pub balloon_driver_present: Metric<bool>,
     pub balloon_reclaimed_bytes: Metric<u64>,
     pub ksm_enabled: Metric<bool>,
     pub ksm_sharing_pages: Metric<u64>,
     /// Fraction of intervals throttled since the resolved cgroup was created.
     pub cgroup_throttled_period_pct: Metric<f64>,
+}
+
+impl VirtInfo {
+    pub fn cpu_quota_unlimited(&self) -> bool {
+        self.layers.as_ref().and_then(|layers| layers.resource_controls.cgroup_cpu_unlimited) == Some(true)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -3,10 +3,13 @@
 pub mod affinity;
 pub mod cache;
 pub mod identity;
+mod measurement;
 pub mod pages;
+pub mod preflight;
 pub mod storage;
 pub mod telemetry;
 pub mod uring_policy;
+pub use measurement::build_envelope;
 
 // Keep Linux parsers available for deterministic fixture tests on other hosts.
 mod linux;

@@ -4,35 +4,35 @@
 ╰──────────────────────────────────────────────────────────────────────────────────────╯
 
 ▸ MEASUREMENT ENVELOPE (Environment & Provenance)
-  Binary SHA256    : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-  Isolation        : SharedLightweight (Thread affinity is unavailable on this platform)
-                     Overhead: 0.0412%
-  Kernel / OS      : 24.1.0 (aarch64) │ macOS 15.1
-  Available RAM    : 512.0 MiB
-  Linux telemetry  : N/A on macOS (cgroup, PSI, host steal, cpufreq, KSM, balloon)
-  Mitigations      : unavailable
-  Host             : [REDACTED_HOST] │ offline/none
-  Report           : Schema 1.2.0 │ Suite revision 5
-                     Clocksource N/A (unsupported platform)
-  Hypervisor       : N/A (not exposed)
+  Binary SHA256     : aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  Isolation         : SharedLightweight (Thread affinity is unavailable on this
+                      platform) │ Overhead: 0.0412%
+  Kernel / OS       : 24.1.0 (aarch64) │ macOS 15.1
+  Available RAM     : 512.0 MiB
+  Linux telemetry   : N/A on macOS (cgroup, PSI, host steal, cpufreq, KSM, balloon)
+  Mitigations       : unavailable
+  Host              : [REDACTED_HOST] │ offline/none
+  Report            : Schema 1.2.0 │ Suite revision 5
+                      Clocksource N/A (unsupported platform)
+  Hypervisor        : N/A (not exposed)
 
 ▸ CPU BENCHMARK & STABILITY TELEMETRY (30.0s Seeded Deterministic Suite)
-  Processor        : Apple Silicon (12P/12L available)
-                     AES ✔ · NEON ✔ · SVE ✖ · CRC32 ✔
-  Score            : Single-Core 2400.0 │ Multi-Core 12400.0 (12T) [Native Index · NEON]
-                     5.17x scaling
-  Sustained        : P50 12500.0 │ P95 floor N/A (too few samples)
-  CPU Windows      : Single warm-up 300ms / measured 2.0s
-                     Multi warm-up 400ms / measured 8.0s │ Multi throughput CV 2.3%
+  Processor         : Apple Silicon (12P/12L available)
+                      AES ✔ · NEON ✔ · SVE ✖ · CRC32 ✔
+  Score             : Single-Core 2400.0
+                      Multi-Core 12400.0 (12T) [Native Index · NEON] │ 5.17x scaling
+  Sustained         : P50 12500.0 │ P95 floor N/A (too few samples)
+  CPU Windows       : Single warm-up 300ms / measured 2.0s
+                      Multi warm-up 400ms / measured 8.0s
 
 ▸ MEMORY BANDWIDTH & WORKING-SET LATENCY
-  Throughput       : Read 42.50 GB/s │ Write 31.20 GB/s │ Copy 36.80 GB/s │ 12 threads
-  Bandwidth        : Cache coverage unknown
-  Memory plan      : Budget 128.0 MiB │ Array 64.0 MiB │ Array target N/A
-                     DRAM target 64.0 MiB
-  Cache scope      : unbound │ Max cluster LLC N/A │ Bandwidth LLC N/A
-  THP              : N/A (not applicable on macOS)
-  Pointer chase    : Working set 64 KiB (5.10 ns) │ Range 4.90–5.40 ns
+  Throughput        : Read 42.50 GB/s │ Write 31.20 GB/s │ Copy 36.80 GB/s │ 12 threads
+  Bandwidth         : Cache coverage unknown
+  Memory plan       : Budget 128.0 MiB │ Array 64.0 MiB (2 total 128.0 MiB)
+                      Array target N/A │ DRAM target 64.0 MiB
+  Cache scope       : unbound │ Max cluster LLC N/A │ Bandwidth LLC N/A
+  THP               : N/A (not applicable on macOS)
+  Pointer chase     : Working set 64 KiB (5.10 ns) │ Range 4.90–5.40 ns
 
 ▸ DISK I/O (skipped by --skip-disk)
 
@@ -49,5 +49,5 @@
   ╰────────────────────────────────────────────────────────────────────────────────────╯
 
 ▸ EXECUTION TIMING
-  Elapsed          : Total 1m 26s │ Pre 8ms │ CPU 30.8s │ Mem 1.6s │ Disk skip
-                     Net skip
+  Elapsed           : Total 1m 26s │ Pre 8ms │ CPU 30.8s │ Mem 1.6s │ Disk skip
+                      Net skip

@@ -142,11 +142,8 @@ impl HotReaders {
                 _ => {}
             }
         }
-        if count > 0 {
-            Metric::Measured((sum_khz / count / 1000) as u32)
-        } else {
-            unavailable
-        }
+        sum_khz.checked_div(count)
+            .map_or(unavailable, |mean| Metric::Measured((mean / 1000) as u32))
     }
 }
 

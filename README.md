@@ -132,6 +132,8 @@ yabs-ng verify --file <path> --sha256 <hex>
 
 ## 发布验证（Sigstore Cosign）
 
+当前开发版本为 `0.8.0-dev`。计划依次发布 `v0.8.0`、`v0.9.0` 和 `v1.0.0-rc.1`，等核心子系统通过多平台、多环境的实测验收后再发布 `v1.0.0`。报告 Schema 与测量套件分别记录格式和算法的演进。
+
 ```bash
 cosign verify-blob \
   --bundle SHA256SUMS.sigstore.json \
@@ -146,8 +148,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 ## Workspace 架构
 
 - `yabs-core`：序列化契约 `ReportV1`，包含测量信封、三态观测和评分数据结构。
-- `yabs-pal`：Linux 与 macOS 平台接口，负责读取系统数据、CPU 亲和性、内存页及遥测计数器。
-- `yabs-sys`：使用平台数据规划资源预检、CPU 隔离策略并组装测量信封。
+- `yabs-pal`：Linux 与 macOS 平台接口，负责系统探测、CPU 亲和性与隔离、内存页、遥测计数器、资源预检和测量信封。
 - `yabs-scoring`：纯函数 `evaluate(&ReportV1)`，供实时运行和保存的报告共用。
 - `yabs-telemetry`：使用平台计数器完成 4Hz 采样与稳态统计。
 - `yabs-bench`：确定性 CPU、内存带宽/延迟、`io_uring`/多线程/`fio` 磁盘、双栈熔断网络（含独立镜像表 `net_mirrors`）与 Geekbench 调度

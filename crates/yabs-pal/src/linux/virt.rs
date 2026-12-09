@@ -80,6 +80,7 @@ pub(crate) fn collect_with_cgroup(root: &Path, cg: &CgroupSnapshot) -> VirtInfo 
             cloud: cloud.provider,
             additional_cloud: cloud.additional.map(str::to_owned),
             resource_controls: ResourceControls {
+                cgroup_cpu_unlimited: cg.cpu_quota_unlimited,
                 balloon_driver_present,
                 balloon_reclaimed_bytes,
                 ksm_enabled,
@@ -310,7 +311,7 @@ fn cpuid_hypervisor() -> Option<HypervisorKind> {
     let leaf = __cpuid(0x4000_0000);
     let mut signature = [0; 12];
     for (chunk, register) in signature
-        .chunks_exact_mut(4)
+        .as_chunks_mut::<4>().0.iter_mut()
         .zip([leaf.ebx, leaf.ecx, leaf.edx])
     {
         chunk.copy_from_slice(&register.to_le_bytes());

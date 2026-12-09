@@ -57,7 +57,10 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
             direct_label,
         ];
         if report.system.os.as_deref() != Some("macos") {
-            profile.push(format!("System I/O PSI {psi_io_styled}"));
+            profile.push(format!("System I/O PSI {psi_io_styled} (during disk test)"));
+        }
+        if let Some(reason) = &report.disk.engine_fallback_reason {
+            profile.push(format!("Fallback: native-direct-mt ({reason})"));
         }
         write_kv_segments(out, width, compact, st, "Profile", &profile, sep);
         let latency = report

@@ -64,10 +64,10 @@ fn assert_snapshot(name: &str, actual: &str) {
 fn quick_pass_fixture() -> ReportV1 {
     ReportV1 {
         schema_version: yabs_core::bench_model::REPORT_SCHEMA_VERSION.into(),
-        tool_version: "1.0.1".into(),
+        tool_version: env!("CARGO_PKG_VERSION").into(),
         suite_revision: yabs_core::bench_model::SUITE_REVISION,
         envelope: MeasurementEnvelope {
-            tool_version: "1.0.1".to_string(),
+            tool_version: env!("CARGO_PKG_VERSION").to_string(),
             run_profile: "Quick".to_string(),
             binary_sha256: "088570f3111122223333444455556666777788889999aaaabbbbccccdddd572b"
                 .to_string(),
@@ -255,6 +255,7 @@ fn quick_pass_fixture() -> ReportV1 {
                     .to_string(),
         },
         disk: DiskBenchResult {
+            engine_fallback_reason: None,
             latency_4k: vec![yabs_core::bench_model::DiskLatencyProbe {
                 iodepth: 1,
                 p50_ms: 0.18,
@@ -452,6 +453,7 @@ fn full_warn_fixture() -> ReportV1 {
         cloud: None,
         additional_cloud: None,
         resource_controls: yabs_core::model::ResourceControls {
+            cgroup_cpu_unlimited: None,
             balloon_driver_present: Metric::Measured(true),
             balloon_reclaimed_bytes: Metric::default(),
             ksm_enabled: Metric::Measured(false),
@@ -485,6 +487,7 @@ fn full_warn_fixture() -> ReportV1 {
         l3_bypassed: Some(true),
         skipped_reason: None,
         method: Some(yabs_core::bench_model::MemoryMethod {
+            pmd_alignment_bytes: None,
             available_memory_bytes: Some(4096 << 20),
             allocation_budget_bytes: 1024 << 20,
             dram_target_bytes: 128 << 20,
@@ -530,7 +533,7 @@ fn full_warn_fixture() -> ReportV1 {
         .map(|(i, &st)| TelemetryPoint {
             elapsed_ms: ((i + 1) * 1000) as u64,
             interval_us: 1_000_000,
-            steal_pct: Metric::Measured(f64::from(st)),
+            steal_pct: Metric::Measured(st),
             ops_score: Metric::Measured(4800.0),
             avg_freq_mhz: Metric::Measured(2510),
             cgroup_throttled_ms: Metric::Measured(0.0),
@@ -928,8 +931,53 @@ fn darwin_full_audit_collapses_unsupported_fields_and_aligns_keys() {
     assert!(text.contains("Bare-Metal"));
     assert!(text.contains("4K Rand / QD") || text.contains("4K Rand"));
     for key in ["Available RAM", "Linux telemetry", "Memory plan", "Cache scope", "THP", "Pointer chase"] {
-        let prefix = format!("  {key:17}:");
+        let prefix = format!("  {key:18}:");
         assert!(text.lines().any(|line| line.starts_with(&prefix)), "missing aligned {key}");
     }
     assert_max_width(&text, 88);
+}
+
+#[test]
+fn audit_explains_phased_psi_quota_and_engine_selection() {
+    let mut report = full_warn_fixture();
+    report.network.offline_skipped = true;
+    report.network.nodes.clear();
+    report.system.virt.layers.as_mut().unwrap().resource_controls.cgroup_cpu_unlimited = Some(true);
+    report.envelope.cgroup_cpu_quota = None;
+    report.stability.idle_cpu_psi_pct = Some(Metric::Measured(0.8));
+    report.stability.single_core_cpu_psi_pct = Some(Metric::Measured(1.2));
+    report.stability.multi_core_cpu_psi_pct = Some(Metric::Measured(38.1));
+    report.stability.self_induced_cpu_psi = Some(true);
+    report.stability.cpu_psi_capacity = Some(4.0);
+    report.system.cpu.mitigations = vec![
+        ("meltdown".into(), "Not affected".into()),
+        ("spectre".into(), "Mitigation: branch hardening".into()),
+        ("other".into(), "Vulnerable".into()),
+        ("unknown".into(), "Unknown".into()),
+    ];
+    let artifact = [("Report JSON", "result.json".into())];
+    for (distro, fallback) in [
+        ("ubuntu", "io_uring initialization failed: EPERM"),
+        ("alpine", "io_uring probe skipped under container seccomp"),
+    ] {
+        report.disk.engine_fallback_reason = Some(fallback.into());
+        report.system.distro = distro.into();
+        let text = render_terminal_with_options(&report, &artifact, RenderOptions {
+            view: TerminalView::Audit, ..RenderOptions::plain_default()
+        });
+        assert_eq!(text.matches("Kernel mitigation ").count(), 2);
+        assert_eq!(text.matches("Not affected ").count(), 1);
+        assert_eq!(text.matches("N/A (no CPU quota)").count(), 2);
+        assert!(text.contains("CPU unlimited") && text.contains("MC PSI 38.1% (consistent with full load)"));
+        let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(unwrapped.contains("Fallback: native-direct-mt") && unwrapped.contains(fallback));
+        assert!(text.contains("(during disk test)"));
+        for key in ["Kernel mitigation", "Not affected", "Report JSON", "Throttling", "Cgroup periods", "KSM sharing pages"] {
+            let prefix = format!("  {key:18}:");
+            assert!(text.lines().any(|line| line.starts_with(&prefix)), "missing aligned {key}");
+        }
+        assert_eq!(serde_json::to_value(&report).unwrap()["disk"]["engine_fallback_reason"], fallback);
+        assert_max_width(&text, 88);
+        assert_snapshot(&format!("{distro}_audit_88.txt"), &text);
+    }
 }

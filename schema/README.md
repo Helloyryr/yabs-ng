@@ -2,7 +2,10 @@
 
 The canonical wire format is the JSON object written by `yabs-ng run --json-out`.
 The [Draft 7 schema](yabs-report-1.schema.json) covers reports in schema major 1.
-The current writer emits schema `1.4.0`, tool version `1.0.1` and suite revision `7`.
+The current development build emits schema `1.4.0`, tool version `0.8.0-dev`
+and suite revision `8`. Schema versions identify report formats, while suite
+revisions identify measurement methods. The project's 1.0 stability commitment
+will follow cross-platform validation.
 
 ## Compatibility
 
@@ -18,6 +21,9 @@ The current writer emits schema `1.4.0`, tool version `1.0.1` and suite revision
 - Memory throughput fields ending in `_gbps` are decimal GB/s. Disk bandwidth fields ending in `_bw_mbps` are decimal MB/s. Network fields ending in `_mbps` are megabits per second.
 - On Linux, effective memory headroom uses `MemAvailable` and cgroup limits. On macOS it uses Mach free and inactive pages, capped at physical RAM. Mach already accounts for speculative pages in the free count. Linux-only PSI, steal, cgroup and THP observations are unavailable on macOS.
 - Since schema `1.2.0`, `system.os` identifies the operating system and `cpu.score_scale` identifies the scoring scale. Native CPU runs record the actual implementation in `cpu.method.native_kernel`.
+- Suite revision 8 aligns Linux pointer-chase mappings to the kernel's PMD page size where available and revises CPU contention and memory latency scoring. Historical reports remain readable. The combined score and Verdict comparison rejects mixed suite revisions.
+- `stability.psi_cpu_some_pct` and `cpu_psi_basis` retain the historical system CPU PSI reading and its sampling basis. Native CPU runs additionally report `idle_cpu_psi_pct`, `single_core_cpu_psi_pct`, and `multi_core_cpu_psi_pct` using cumulative stall time over each phase. `cpu_psi_capacity` is schedulable CPU capacity capped by observed effective quota. `self_induced_cpu_psi: true` means the observed queueing is consistent with stable full load. An absent assessment means evidence was insufficient or the report predates this assessment.
+- `memory.method.pmd_alignment_bytes` is the PMD alignment used for eligible Linux latency workloads. The before/after page coverage counters remain the source of truth for actual backing. `disk.engine_fallback_reason` records why an attempted or policy-restricted native io_uring path used the threaded engine instead.
 
 The [fixtures](fixtures) exercise Linux grading and all three observation states, macOS with missing Linux telemetry, and previous v1.1 reports. Rust tests replay the scoring and test the JSON representation. The report crate uses the macOS fixture for its terminal snapshots.
 

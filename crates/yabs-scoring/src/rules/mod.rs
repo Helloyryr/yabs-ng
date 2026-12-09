@@ -1,0 +1,70 @@
+mod cpu;
+mod disk;
+mod mem;
+mod net;
+mod verdict;
+
+use yabs_core::rating::{ScoreScale, Scorecard, StabilityTelemetry, Verdict};
+
+pub struct RatingContext<'a> {
+    pub scale: ScoreScale,
+    pub single_score: f64,
+    pub cpu_max_cv_pct: Option<f64>,
+    pub unoptimized_cpu: bool,
+    pub telemetry: &'a StabilityTelemetry,
+    pub has_avx2: bool,
+    pub is_shared_low_core: bool,
+    pub cpu_cores: usize,
+    pub mem_avail_gib: f64,
+    pub mem_threads: usize,
+    pub mem_copy_gbps: Option<f64>,
+    pub mem_dram_lat_ns: Option<f64>,
+    pub mem_measurement_incomplete: bool,
+    pub total_disk_gib: f64,
+    pub disk_4k_iops: Option<f64>,
+    pub disk_low_queue_p99_ms: Option<f64>,
+    pub disk_1m_bw_mbps: Option<f64>,
+    pub disk_effective_iodepth: usize,
+    pub disk_direct_io_effective: bool,
+    pub disk_psi_io_pct: Option<f64>,
+    pub disk_skipped: bool,
+    pub net_offline: bool,
+    pub net_iperf3_used: bool,
+    pub net_peak_mbps: Option<f64>,
+    pub net_median_mbps: Option<f64>,
+    pub net_median_rtt_ms: Option<f64>,
+    pub net_max_retransmits: Option<u64>,
+    pub net_failed_nodes: usize,
+    pub net_partial_nodes: usize,
+    pub net_total_nodes: usize,
+}
+
+#[derive(Default)]
+struct Findings {
+    flags: Vec<&'static str>,
+    warnings: Vec<String>,
+    watches: Vec<String>,
+    notes: Vec<String>,
+}
+
+fn fmt_opt_pct(v: Option<f64>) -> String {
+    match v {
+        Some(x) => format!("{x:.1}%"),
+        None => "N/A".to_string(),
+    }
+}
+
+pub fn evaluate_context(ctx: &RatingContext<'_>) -> Verdict {
+    let mut findings = Findings::default();
+    let (cpu, contention) = cpu::evaluate(ctx, &mut findings);
+    let scorecard = Scorecard {
+        cpu,
+        memory: mem::evaluate(ctx, &mut findings),
+        disk: disk::evaluate(ctx, &mut findings),
+        network: net::evaluate(ctx, &mut findings),
+    };
+    verdict::assemble(ctx, scorecard, findings, contention)
+}
+
+#[cfg(test)]
+mod tests;

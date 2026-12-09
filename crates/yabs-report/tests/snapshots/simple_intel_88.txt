@@ -1,5 +1,5 @@
 ╭──────────────────────────────────────────────────────────────────────────────────────╮
-│  YABS-NG v1.0.1 [CPU-Only] · Performance Instrument            2026-12-07 02:00 UTC  │
+│  YABS-NG v0.8.0-dev [CPU-Only] · Performance Instrument        2026-12-07 02:00 UTC  │
 │  Mode: Offline-First (No-Upload) │ Privacy: Redacted                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────╯
 

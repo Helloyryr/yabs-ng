@@ -153,12 +153,35 @@ fn pressure_total(sample: Metric<CpuPressure>) -> Metric<u64> {
     })
 }
 
+/// Samples the cumulative system CPU stall counter for a custom window.
+pub struct CpuPsiWindow {
+    reader: HotReaders,
+    first: Metric<u64>,
+    started: Instant,
+}
+
+impl CpuPsiWindow {
+    pub fn start() -> Self {
+        let mut reader = HotReaders::open(None, &[]);
+        let first = pressure_total(reader.sample_cpu_pressure());
+        Self { reader, first, started: Instant::now() }
+    }
+
+    pub fn has_counter(&self) -> bool {
+        self.first.value().is_some()
+    }
+
+    pub fn finish(mut self) -> Metric<f64> {
+        let last = pressure_total(self.reader.sample_cpu_pressure());
+        window_pressure_pct(self.first, last, self.started.elapsed())
+    }
+}
+
 fn pressure_pct(
     start: Metric<CpuPressure>,
     end: Metric<CpuPressure>,
     elapsed: Duration,
 ) -> (Metric<f64>, Option<CpuPsiBasis>) {
-    let elapsed_us = elapsed.as_secs_f64() * 1_000_000.0;
     if let (Some(first), Some(last)) = (start.value(), end.value()) {
         if first.total_us.is_none() && last.total_us.is_none() {
             if let Some(avg10) = last.avg10 {
@@ -166,15 +189,19 @@ fn pressure_pct(
             }
         }
     }
-    let delta = counter_delta(pressure_total(start), pressure_total(end));
-    let pct = delta.and_then(|delta| {
+    let pct = window_pressure_pct(pressure_total(start), pressure_total(end), elapsed);
+    (pct, pct.value().map(|_| CpuPsiBasis::WindowTotal))
+}
+
+fn window_pressure_pct(start: Metric<u64>, end: Metric<u64>, elapsed: Duration) -> Metric<f64> {
+    let elapsed_us = elapsed.as_secs_f64() * 1_000_000.0;
+    counter_delta(start, end).and_then(|delta| {
         if elapsed_us > 0.0 {
             Metric::Measured((delta as f64 / elapsed_us * 100.0).clamp(0.0, 100.0))
         } else {
             Metric::Unavailable(UnavailReason::InsufficientSamples)
         }
-    });
-    (pct, pct.value().map(|_| CpuPsiBasis::WindowTotal))
+    })
 }
 
 fn checked_delta(prev: u64, cur: u64) -> Metric<u64> {

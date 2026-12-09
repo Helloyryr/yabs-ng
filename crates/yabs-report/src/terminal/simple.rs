@@ -63,16 +63,22 @@ pub(super) fn render(
     render_kv_block(out, &[("CPU", &cpu_spec), ("", &scores)], 12, ctx.width);
     let signals = report.stability.cpu_contention();
     let severity = signals.first().map(|sample| sample.2);
-    let values = signals
+    let mut values = signals
         .into_iter()
         .filter(|(label, v, _)| *label != "cgroup throttle" || *v > 0.0)
         .map(|(label, value, _)| format!("{value:.1}% {label}"))
         .collect::<Vec<_>>();
+    if let Some(psi) = report.stability.multi_core_cpu_psi_pct.and_then(yabs_core::metric::Metric::value)
+        .filter(|_| report.stability.self_induced_cpu_psi == Some(true))
+    {
+        values.push(format!("{psi:.1}% PSI consistent with full load"));
+    }
     let contention = match severity {
         Some(HealthStatus::Warn) => format!("Active — {}", values.join(", ")),
         Some(HealthStatus::Watch) => format!("Elevated — {}", values.join(", ")),
         Some(_) if !values.is_empty() => format!("None observed ({})", values.join(" · ")),
         Some(_) => "None observed (cgroup throttle measured)".into(),
+        None if !values.is_empty() => values.join(" · "),
         None => "Unobservable in this environment".into(),
     };
     write(out, "Contention", &[contention]);

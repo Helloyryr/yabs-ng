@@ -1,9 +1,0 @@
-[package]
-name = "yabs-sys"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
-[dependencies]
-yabs-core = { path = "../yabs-core" }
-yabs-pal = { path = "../yabs-pal" }

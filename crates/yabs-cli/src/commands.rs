@@ -8,6 +8,7 @@ use yabs_core::envelope::{diff_envelopes, IsolationMode, MeasurementEnvelope};
 use yabs_core::metric::Metric;
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 use yabs_core::rating::{ScoreScale, StabilityTelemetry};
+use yabs_pal::{NativePlatform, Platform};
 use yabs_privacy::redact::redact_system_fingerprint;
 use yabs_scoring::{evaluate_context, RatingContext};
 use yabs_supplychain::manifest::ComponentManifest;
@@ -57,10 +58,10 @@ pub fn load_verified_manifest(
 pub fn run_inspect_env(seed: u64, probe_secs: u64, no_redact: bool) -> ExitCode {
     let redact_enabled = !no_redact;
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut fp = yabs_sys::collect_system_fingerprint(&cwd);
+    let mut fp = NativePlatform.fingerprint(&cwd);
     let mut envelope =
-        yabs_sys::build_envelope(env!("CARGO_PKG_VERSION"), seed, redact_enabled, &fp);
-    let preflight = yabs_sys::preflight::build_preflight_plan(&fp);
+        yabs_pal::build_envelope(env!("CARGO_PKG_VERSION"), seed, redact_enabled, &fp);
+    let preflight = yabs_pal::preflight::build_preflight_plan(&fp);
 
     if probe_secs > 0 {
         let harness_cpu = envelope.isolation_mode.harness_cpu();

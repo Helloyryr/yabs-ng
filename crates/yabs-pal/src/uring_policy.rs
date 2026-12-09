@@ -4,9 +4,17 @@ pub fn should_skip_uring_probe(
     in_container: bool,
     proc_self_status: Option<&str>,
 ) -> bool {
+    skip_reason(io_uring_disabled, in_container, proc_self_status).is_some()
+}
+
+fn skip_reason(
+    io_uring_disabled: Option<&str>,
+    in_container: bool,
+    proc_self_status: Option<&str>,
+) -> Option<&'static str> {
     if let Some(raw) = io_uring_disabled {
         if raw.trim().parse::<u32>().map(|v| v > 0).unwrap_or(false) {
-            return true;
+            return Some("io_uring probe skipped by kernel io_uring_disabled policy");
         }
     }
     if in_container {
@@ -15,13 +23,13 @@ pub fn should_skip_uring_probe(
                 if let Some(val) = line.strip_prefix("Seccomp:") {
                     let mode = val.trim();
                     if mode == "1" || mode == "2" {
-                        return true;
+                        return Some("io_uring probe skipped under container seccomp");
                     }
                 }
             }
         }
     }
-    false
+    None
 }
 
 fn in_container_env() -> bool {
@@ -37,11 +45,8 @@ fn in_container_env() -> bool {
             .unwrap_or(false)
 }
 
-pub fn may_probe() -> bool {
-    if !cfg!(target_os = "linux") {
-        return false;
-    }
+pub fn probe_skip_reason() -> Option<&'static str> {
     let disabled = std::fs::read_to_string("/proc/sys/kernel/io_uring_disabled").ok();
     let status = std::fs::read_to_string("/proc/self/status").ok();
-    !should_skip_uring_probe(disabled.as_deref(), in_container_env(), status.as_deref())
+    skip_reason(disabled.as_deref(), in_container_env(), status.as_deref())
 }

@@ -5,7 +5,7 @@ use crate::rating::{ScoreScale, StabilityTelemetry, Verdict};
 use serde::{Deserialize, Serialize};
 
 pub const REPORT_SCHEMA_VERSION: &str = "1.4.0";
-pub const SUITE_REVISION: u32 = 7;
+pub const SUITE_REVISION: u32 = 8;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StageTimings {
@@ -209,6 +209,8 @@ pub struct MemoryMethod {
     pub available_memory_bytes: Option<u64>,
     pub allocation_budget_bytes: u64,
     pub dram_target_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pmd_alignment_bytes: Option<u64>,
     pub bytes_per_bandwidth_array: u64,
     pub bandwidth_llc_bytes: Option<u64>,
     pub bandwidth_target_array_bytes: Option<u64>,
@@ -271,6 +273,8 @@ pub struct DiskLatencyProbe {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiskBenchResult {
     pub engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_fallback_reason: Option<String>,
     pub queue_depth: String,
     #[serde(default)]
     pub effective_iodepth: usize,

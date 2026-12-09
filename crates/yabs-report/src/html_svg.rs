@@ -1,5 +1,5 @@
 use crate::format::{
-    escape_html, format_bw_mbps, format_bytes, format_duration_ms, format_iops, format_lat_ms,
+    cpu_topology, escape_html, format_bw_mbps, format_bytes, format_duration_ms, format_iops, format_lat_ms,
     format_metric, format_net_mbps, memory_bandwidth_scope, memory_latency, memory_region, resolve_run_profile, short_hash, thp_backing, virt_controls, virt_environment,
 };
 use std::fmt::Write;
@@ -100,10 +100,13 @@ pub fn render_html(report: &ReportV1) -> String {
     let env_rows = render_envelope_rows(report);
     let pct = |metric| format_metric(metric, true, |v| format!("{v:.1}%"));
     let psi_io_str = pct(report.disk.psi_io_some_pct);
-    let disk_title = format!(
-        "{} · {} · System I/O PSI {}",
-        report.disk.engine, report.disk.queue_depth, psi_io_str
+    let mut disk_title = format!(
+        "{} · {} · System I/O PSI {} (during disk test)",
+        report.disk.engine, report.disk.queue_depth, psi_io_str,
     );
+    if let Some(reason) = &report.disk.engine_fallback_reason {
+        let _ = write!(disk_title, " · Fallback: native-direct-mt ({reason})");
+    }
 
     let profile_badge = resolve_run_profile(report);
 
@@ -127,8 +130,8 @@ pub fn render_html(report: &ReportV1) -> String {
         .replace("{{RECOMMENDED_USES}}", &escape_html(&report.verdict.recommended_uses))
         .replace("{{WARNINGS_HTML}}", &warnings_html)
         .replace("{{SCORE_LABEL}}", &escape_html(&cpu.score_label))
-        .replace("{{SC_SCORE}}", &format!("{:.1}", cpu.single_core_score))
-        .replace("{{MC_SCORE}}", &format!("{:.1}", cpu.multi_core_score))
+        .replace("{{SC_SCORE}}", &format_optional_number(Some(cpu.single_core_score), |v| format!("{v:.1}")))
+        .replace("{{MC_SCORE}}", &format_optional_number(Some(cpu.multi_core_score), |v| format!("{v:.1}")))
         .replace("{{CPU_THREADS}}", &cpu.threads_used.to_string())
         .replace(
             "{{STEAL_SUMMARY}}",
@@ -145,6 +148,10 @@ pub fn render_html(report: &ReportV1) -> String {
         .replace("{{ENVELOPE_ROWS}}", &env_rows)
 }
 
+fn format_optional_number(value: Option<f64>, format: impl FnOnce(f64) -> String) -> String {
+    value.filter(|v| v.is_finite()).map_or_else(|| "N/A".into(), format)
+}
+
 fn downsample_telemetry(series: &[TelemetryPoint]) -> Vec<(u64, Option<f64>, Option<f64>)> {
     let len = series.len();
     let points = len.min(MAX_SVG_POINTS);
@@ -154,12 +161,14 @@ fn downsample_telemetry(series: &[TelemetryPoint]) -> Vec<(u64, Option<f64>, Opt
             let peak_steal = window
                 .iter()
                 .filter_map(|p| p.steal_pct.value())
+                .filter(|v| v.is_finite())
                 .reduce(f64::max);
             let (total, interval) = window
                 .iter()
                 .filter_map(|p| {
                     p.ops_score
                         .value()
+                        .filter(|ops| ops.is_finite())
                         .map(|ops| (ops, p.interval_us.max(1) as f64))
                 })
                 .fold((0.0, 0.0), |(total, interval), (ops, us)| {
@@ -168,7 +177,7 @@ fn downsample_telemetry(series: &[TelemetryPoint]) -> Vec<(u64, Option<f64>, Opt
             (
                 window.last().unwrap().elapsed_ms,
                 peak_steal,
-                (interval > 0.0).then(|| total / interval),
+                (interval > 0.0 && total.is_finite()).then(|| total / interval),
             )
         })
         .collect()
@@ -399,6 +408,9 @@ fn render_disk_html(report: &ReportV1) -> String {
     }
     s.push_str("</tbody></table>");
     if !report.disk.latency_4k.is_empty() {
+        if let Some(qd1) = report.disk.latency_4k.iter().find(|probe| probe.iodepth == 1) {
+            let _ = write!(s, "<p>4K QD1 P99: {}</p>", format_lat_ms(qd1.p99_ms));
+        }
         s.push_str("<p>Direct 4K response (low queue depth)</p><table><thead><tr><th>QD</th><th>P50</th><th>P99</th><th>Operations</th></tr></thead><tbody>");
         for probe in &report.disk.latency_4k {
             let _ = write!(
@@ -504,7 +516,18 @@ fn render_envelope_rows(report: &ReportV1) -> String {
         ("Kernel / Arch", format!("{} ({})", e.kernel_release, e.arch)),
         ("Distro", s.distro.clone()),
         ("Host / Primary IP", format!("{} / {}", s.host.hostname, s.host.primary_ip.as_deref().unwrap_or("none"))),
-        ("Cgroup CPU Quota", e.cgroup_cpu_quota.map(|q| format!("{q:.2} vCPU")).unwrap_or_else(|| "unlimited".to_string())),
+        ("Cgroup CPU Quota", match e.cgroup_cpu_quota {
+            Some(q) => format!("{q:.2} vCPU"),
+            None if s.virt.cpu_quota_unlimited() => "unlimited".into(),
+            None => "N/A".into(),
+        }),
+        ("CPU topology", cpu_topology(s)),
+        ("CPU scaling", format_optional_number(report.cpu.scaling_ratio.or_else(|| {
+            yabs_core::bench_model::CpuBenchResult::score_ratio(report.cpu.single_core_score, report.cpu.multi_core_score)
+        }), |v| format!("{v:.2}x"))),
+        ("CPU variance", format!("Single CV {} · Multi CV {}",
+            format_optional_number(report.cpu.sc_cv_pct, |v| format!("{v:.1}%")),
+            format_optional_number(report.cpu.mc_cv_pct, |v| format!("{v:.1}%")))),
         ("Effective Avail RAM", crate::format::format_available_memory(s.memory.effective_available_bytes)),
         ("Effective CPUset", e.cpuset_effective.clone()),
         ("Scaling Governor", e.scaling_governor.clone()),
@@ -553,7 +576,6 @@ fn render_envelope_rows(report: &ReportV1) -> String {
         rows.extend([
             ("CPU Single Warm-up / Measured", format!("{} / {}", format_duration_ms(method.single_warmup_ms), format_duration_ms(method.single_window_ms))),
             ("CPU Multi Warm-up / Measured", format!("{} / {}", format_duration_ms(method.multi_warmup_ms), format_duration_ms(method.multi_window_ms))),
-            ("Multi Throughput CV", format_metric(method.multi_throughput_cv_pct, true, |pct| format!("{pct:.1}%"))),
         ]);
     }
     let mut html = String::new();

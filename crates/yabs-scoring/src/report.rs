@@ -81,7 +81,7 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         scale: report
             .cpu
             .score_scale
-            .unwrap_or_else(|| match report.cpu.score_label.as_str() {
+            .unwrap_or(match report.cpu.score_label.as_str() {
                 "Geekbench 5" => ScoreScale::Geekbench5,
                 "Geekbench 6" => ScoreScale::Geekbench6,
                 "Geekbench 7" => ScoreScale::Geekbench7,
@@ -106,7 +106,7 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         mem_measurement_incomplete: mem_res.is_some() && mem_comparable.is_none(),
         total_disk_gib: fp.storage.total_local_disk_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
         disk_4k_iops: disk_4k.map(|b| b.read_iops + b.write_iops),
-        disk_low_queue_p99_ms: disk_low_queue_p99_ms,
+        disk_low_queue_p99_ms,
         disk_1m_bw_mbps,
         disk_effective_iodepth: disk_res.effective_iodepth,
         disk_direct_io_effective: disk_res.direct_io_effective,

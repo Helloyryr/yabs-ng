@@ -66,10 +66,16 @@ def full_workload(report):
     require(2 * method["bytes_per_bandwidth_array"] <= budget, "bandwidth arrays exceed memory budget")
     if method.get("available_memory_bytes") is not None:
         require(budget <= method["available_memory_bytes"] // 4, "memory budget exceeds 25%")
+    alignment = method.get("pmd_alignment_bytes", 1)
+    require(all(p["working_set_bytes"] <= budget for p in method["latency"]),
+            "pointer-chase working set exceeds memory budget")
+    require(all(p["working_set_bytes"] < alignment or p["working_set_bytes"] % alignment == 0
+                for p in method["latency"]), "pointer-chase working set is not PMD-aligned")
     if llc:
         target = max(64 * 1024**2, 4 * llc)
         require(method["dram_target_bytes"] == target, "DRAM target does not follow LLC size")
-        if budget >= target:
+        feasible_target = (target + alignment - 1) // alignment * alignment
+        if budget >= feasible_target:
             require(any(p["working_set_bytes"] >= target and p["region"] == "dram" for p in method["latency"]),
                     "DRAM target was feasible but not measured")
         else:

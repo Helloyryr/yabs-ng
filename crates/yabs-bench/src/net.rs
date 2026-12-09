@@ -52,7 +52,7 @@ pub fn run_network_benchmark(cfg: &NetBenchConfig) -> NetworkBenchResult {
     let ip_family = cfg.ip_family;
 
     // Phase 1: 并发健康探测，为每个区域筛选出首个可达镜像及其连通的 IP 协议族
-    let probed: Vec<(Vec<RegionalMirror>, usize, Option<(f64, bool)>)> = thread::scope(|s| {
+    let probed = thread::scope(|s| {
         let mut handles = Vec::with_capacity(groups.len());
         for group in groups {
             handles.push(s.spawn(move || {
@@ -68,7 +68,7 @@ pub fn run_network_benchmark(cfg: &NetBenchConfig) -> NetworkBenchResult {
         handles
             .into_iter()
             .map(|h| h.join().expect("net probe panicked"))
-            .collect()
+            .collect::<Vec<_>>()
     });
 
     // Phase 2: 串行 iperf3 实测带宽

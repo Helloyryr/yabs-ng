@@ -59,9 +59,14 @@ fn dram_target(cache: &CacheGeometry) -> u64 {
 fn latency_working_sets(
     cache: &CacheGeometry,
     budget: usize,
+    alignment: Option<usize>,
 ) -> Vec<(usize, Option<MemoryRegion>)> {
     let target = dram_target(cache);
-    let largest = target.min(budget as u64);
+    let alignment = alignment.map(|size| size as u64);
+    let planned_target = alignment.map_or(target, |align| {
+        target.checked_next_multiple_of(align).unwrap_or(u64::MAX)
+    });
+    let largest = planned_target.min(budget as u64);
     let mut sizes = vec![
         16 * 1024,
         128 * 1024,
@@ -81,14 +86,8 @@ fn latency_working_sets(
             previous = size;
         }
     }
-    for size in &mut sizes {
-        *size = *size / 64 * 64;
-    }
-    sizes.sort_unstable();
-    sizes.retain(|&bytes| bytes >= MIN_WORKING_SET as u64 && bytes <= largest);
-    sizes.dedup();
-    sizes.into_iter().map(|bytes| {
-        let region = if cache.l1d_bytes.is_some_and(|limit| bytes <= limit) {
+    let region_for = |bytes| {
+        if cache.l1d_bytes.is_some_and(|limit| bytes <= limit) {
             Some(MemoryRegion::L1)
         } else if matches!((cache.l1d_bytes, cache.l2_bytes), (Some(l1), Some(l2)) if bytes > l1 && bytes <= l2) {
             Some(MemoryRegion::L2)
@@ -98,9 +97,26 @@ fn latency_working_sets(
             Some(MemoryRegion::Dram)
         } else {
             None
+        }
+    };
+    let mut work: Vec<_> = sizes.into_iter().filter_map(|bytes| {
+        let bytes = bytes / 64 * 64;
+        if !(MIN_WORKING_SET as u64..=largest).contains(&bytes) {
+            return None;
+        }
+        let region = region_for(bytes);
+        let bytes = if let Some(align) = alignment.filter(|&align| bytes >= align) {
+            // Prefer rounding down to preserve the budget, and round up only inside this tier.
+            [Some(bytes / align * align), bytes.checked_next_multiple_of(align)]
+                .into_iter().flatten().find(|&candidate| candidate <= largest && region_for(candidate) == region)?
+        } else {
+            bytes
         };
-        (bytes as usize, region)
-    }).collect()
+        Some((bytes as usize, region))
+    }).collect();
+    work.sort_unstable_by_key(|&(bytes, _)| bytes);
+    work.dedup_by_key(|point| point.0);
+    work
 }
 
 fn saturate_ring(nodes: &mut [CacheLineNode], seed: u64, stream_id: u64) -> bool {
@@ -135,8 +151,9 @@ fn measure_latency(
     bytes: usize,
     region: Option<MemoryRegion>,
     seed: u64,
+    pmd_size: Option<usize>,
 ) -> Option<MemoryLatencySample> {
-    let mut storage = pages::AnonymousPages::allocate(bytes).ok()?;
+    let mut storage = pages::AnonymousPages::allocate(bytes, pmd_size).ok()?;
     if !saturate_ring(
         ring_nodes(storage.as_mut_bytes(), bytes)?,
         seed,
@@ -313,7 +330,7 @@ fn measure_bandwidth(
                     return None;
                 }
                 drop(start);
-                let affinity_applied = cpu.map_or(true, |cpu| {
+                let affinity_applied = cpu.is_none_or(|cpu| {
                     yabs_pal::affinity::pin_current_thread_to_cpu(cpu).unwrap_or(false)
                 });
                 let init = seed.wrapping_add(tid as u64);
@@ -369,6 +386,7 @@ fn measure_bandwidth(
 
 pub fn run_memory_benchmark(cfg: &MemBenchConfig<'_>) -> MemoryBenchResult {
     let page = pages::page_size();
+    let pmd_size = pages::pmd_page_size();
     let budget = memory_budget(cfg.avail_mem_bytes, page);
     let threads = cfg.threads.max(1);
     let bandwidth_cpus = if cfg.workload_cpus.is_empty() {
@@ -397,9 +415,9 @@ pub fn run_memory_benchmark(cfg: &MemBenchConfig<'_>) -> MemoryBenchResult {
             let cpu = requested_cpu
                 .filter(|&cpu| yabs_pal::affinity::pin_current_thread_to_cpu(cpu).unwrap_or(false));
             let geometry = cache::latency_cache_geometry(cpu);
-            let measurements: Vec<_> = latency_working_sets(&geometry, budget)
+            let measurements: Vec<_> = latency_working_sets(&geometry, budget, pmd_size)
                 .into_iter()
-                .map_while(|(bytes, region)| measure_latency(bytes, region, cfg.seed))
+                .map_while(|(bytes, region)| measure_latency(bytes, region, cfg.seed, pmd_size))
                 .collect();
             (cpu, geometry, measurements)
         })?;
@@ -427,6 +445,7 @@ pub fn run_memory_benchmark(cfg: &MemBenchConfig<'_>) -> MemoryBenchResult {
         available_memory_bytes: cfg.avail_mem_bytes,
         allocation_budget_bytes: budget as u64,
         dram_target_bytes: dram_target(&cache),
+        pmd_alignment_bytes: pmd_size.map(|size| size as u64),
         bytes_per_bandwidth_array: array_bytes as u64,
         bandwidth_llc_bytes: bandwidth_cache.map(|plan| plan.llc_bytes),
         bandwidth_target_array_bytes: bandwidth_target,
@@ -491,13 +510,13 @@ mod tests {
     fn plans_four_times_llc_and_omits_dram_when_budget_cannot_fit_it() {
         let cache = geometry();
         assert_eq!(dram_target(&cache), 384 * MIB as u64);
-        let small = latency_working_sets(&cache, memory_budget(Some(512 * MIB as u64), 4096));
+        let small = latency_working_sets(&cache, memory_budget(Some(512 * MIB as u64), 4096), None);
         assert!(small
             .iter()
             .all(|&(bytes, region)| bytes <= 128 * MIB && region != Some(MemoryRegion::Dram)));
-        let large = latency_working_sets(&cache, memory_budget(Some(2 * 1024 * MIB as u64), 4096));
+        let large = latency_working_sets(&cache, memory_budget(Some(2 * 1024 * MIB as u64), 4096), None);
         assert_eq!(large.last(), Some(&(384 * MIB, Some(MemoryRegion::Dram))));
-        assert!(!latency_working_sets(&CacheGeometry::default(), 128 * MIB)
+        assert!(!latency_working_sets(&CacheGeometry::default(), 128 * MIB, None)
             .iter()
             .any(|&(_, tier)| tier.is_some()));
     }
@@ -514,6 +533,24 @@ mod tests {
                     if array > 0 {
                         assert!(2 * (array + threads * 2 * page) <= budget);
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pmd_alignment_preserves_cache_tiers_and_memory_budget() {
+        for pmd in [2 * MIB, 32 * MIB] {
+            for llc in [8 * MIB, 16 * MIB, 33 * MIB / 2, 32 * MIB, 64 * MIB, 256 * MIB] {
+                let cache = CacheGeometry { llc_bytes: Some(llc as u64), ..geometry() };
+                for budget in [64 * MIB - 4096, 128 * MIB, MAX_ALLOCATION] {
+                    let sets = latency_working_sets(&cache, budget, Some(pmd));
+                    assert!(sets.iter().all(|&(bytes, region)| {
+                        bytes <= budget && (bytes < pmd || bytes % pmd == 0)
+                            && (region != Some(MemoryRegion::Llc) || bytes <= llc)
+                    }));
+                    let fits_dram = (dram_target(&cache) as usize).next_multiple_of(pmd) <= budget;
+                    assert_eq!(sets.iter().any(|&(_, region)| region == Some(MemoryRegion::Dram)), fits_dram);
                 }
             }
         }

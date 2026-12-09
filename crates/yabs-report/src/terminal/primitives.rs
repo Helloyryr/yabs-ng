@@ -269,7 +269,7 @@ pub(crate) fn write_section_header(out: &mut String, width: usize, compact: bool
 
 fn audit_kv_prefix(st: Styler, label: &str) -> (String, String) {
     let label = label.trim();
-    const LABEL_WIDTH: usize = 17;
+    const LABEL_WIDTH: usize = 18;
     let prefix = format!("  {}", st.dim(&format!("{label:LABEL_WIDTH$}: ")));
     let indent = " ".repeat(visible_width(&prefix));
     (prefix, indent)
@@ -358,14 +358,13 @@ pub(crate) fn write_box_row(
     width: usize,
     st: Styler,
     border_style: fn(&Styler, &str) -> String,
-    label: &str,
     label_styled: &str,
     plain_text: &str,
     text_style: impl Fn(&str) -> String,
 ) {
     let box_w = width.saturating_sub(2);
     let inner_w = box_w.saturating_sub(4);
-    let label_w = visible_width(label);
+    let label_w = visible_width(label_styled);
     let avail = inner_w.saturating_sub(label_w).max(16);
     let indent = " ".repeat(label_w);
     let vbar = border_style(&st, "│");
@@ -389,14 +388,13 @@ pub(crate) fn write_box_segments(
     width: usize,
     st: Styler,
     border_style: fn(&Styler, &str) -> String,
-    label: &str,
     label_styled: &str,
     segments: &[String],
     sep_styled: &str,
 ) {
     let box_w = width.saturating_sub(2);
     let inner_w = box_w.saturating_sub(4);
-    let label_w = visible_width(label);
+    let label_w = visible_width(label_styled);
     let avail = inner_w.saturating_sub(label_w).max(16);
     let indent = " ".repeat(label_w);
     let vbar = border_style(&st, "│");

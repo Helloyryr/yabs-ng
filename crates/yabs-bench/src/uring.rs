@@ -4,8 +4,34 @@ use yabs_core::bench_model::DiskBlockResult;
 
 pub enum UringOutcome {
     Completed(DiskBlockResult),
-    Failed,
+    Failed(UringFailure),
     TeardownPending,
+}
+
+pub enum UringFailure {
+    ProbeSkipped(&'static str),
+    Initialization(std::io::Error),
+    RunFailed(&'static str),
+}
+
+impl std::fmt::Display for UringFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ProbeSkipped(reason) => f.write_str(reason),
+            Self::Initialization(err) => {
+                let errno = match err.raw_os_error() {
+                    Some(libc::EPERM) => "EPERM",
+                    Some(libc::EACCES) => "EACCES",
+                    Some(libc::ENOSYS) => "ENOSYS",
+                    Some(libc::ENOMEM) => "ENOMEM",
+                    Some(libc::EINVAL) => "EINVAL",
+                    _ => return write!(f, "io_uring initialization failed: {err}"),
+                };
+                write!(f, "io_uring initialization failed: {errno}")
+            }
+            Self::RunFailed(reason) => write!(f, "io_uring workload failed: {reason}"),
+        }
+    }
 }
 
 pub use yabs_pal::uring_policy::should_skip_uring_probe;
@@ -302,8 +328,11 @@ mod linux_impl {
         }
     }
 
-    pub fn probe_supported() -> bool {
-        yabs_pal::uring_policy::may_probe() && NativeIoUring::new(8).is_ok()
+    pub fn probe() -> Result<(), UringFailure> {
+        if let Some(reason) = yabs_pal::uring_policy::probe_skip_reason() {
+            return Err(UringFailure::ProbeSkipped(reason));
+        }
+        NativeIoUring::new(8).map(drop).map_err(UringFailure::Initialization)
     }
 
     struct SlotState {
@@ -315,23 +344,24 @@ mod linux_impl {
     pub fn run_uring_mixed_random_rw(
         file: &File,
         file_bytes: u64,
-        bs: usize,
-        label: &str,
+        workload: (&str, usize),
         seed: u64,
         pool: &[u8],
         qd: usize,
         duration: Duration,
     ) -> UringOutcome {
+        let (label, bs) = workload;
         let num_blocks = file_bytes / bs as u64;
         if num_blocks == 0 {
-            return UringOutcome::Failed;
+            return UringOutcome::Failed(UringFailure::RunFailed("no aligned blocks"));
         }
 
         let max_qd_by_mem = (32 * 1024 * 1024 / bs).clamp(1, 32);
         let eff_qd = qd.clamp(1, max_qd_by_mem);
         let ring_entries = (eff_qd.next_power_of_two() as u32).clamp(16, 128);
-        let Ok(ring) = NativeIoUring::new(ring_entries) else {
-            return UringOutcome::Failed;
+        let ring = match NativeIoUring::new(ring_entries) {
+            Ok(ring) => ring,
+            Err(err) => return UringOutcome::Failed(UringFailure::Initialization(err)),
         };
 
         let mut bufs: Vec<AlignedBuf> = Vec::with_capacity(eff_qd);
@@ -516,12 +546,12 @@ mod linux_impl {
             return UringOutcome::TeardownPending;
         }
         if reads + writes == 0 || io_errors > 0 || submission_failed || crate::cmd::is_aborted() {
-            return UringOutcome::Failed;
+            return UringOutcome::Failed(UringFailure::RunFailed("I/O did not complete successfully"));
         }
 
         let elapsed_s = start.elapsed().as_secs_f64().max(0.001);
         if file.sync_data().is_err() {
-            return UringOutcome::Failed;
+            return UringOutcome::Failed(UringFailure::RunFailed("data sync failed"));
         }
         let mb_per_op = bs as f64 / 1_000_000.0;
         UringOutcome::Completed(DiskBlockResult {
@@ -540,14 +570,14 @@ mod linux_impl {
 }
 
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")))]
-pub use linux_impl::{probe_supported, run_uring_mixed_random_rw};
+pub use linux_impl::{probe, run_uring_mixed_random_rw};
 
 #[cfg(all(
     target_os = "linux",
     not(any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64"))
 ))]
-pub fn probe_supported() -> bool {
-    false
+pub fn probe() -> Result<(), UringFailure> {
+    Err(UringFailure::ProbeSkipped("io_uring probe unavailable on this architecture"))
 }
 
 #[cfg(all(
@@ -557,14 +587,13 @@ pub fn probe_supported() -> bool {
 pub fn run_uring_mixed_random_rw(
     _file: &std::fs::File,
     _file_bytes: u64,
-    _bs: usize,
-    _label: &str,
+    _workload: (&str, usize),
     _seed: u64,
     _pool: &[u8],
     _qd: usize,
     _duration: std::time::Duration,
 ) -> UringOutcome {
-    UringOutcome::Failed
+    UringOutcome::Failed(UringFailure::RunFailed("unsupported architecture"))
 }
 
 #[cfg(test)]
@@ -578,6 +607,14 @@ mod tests {
         assert_eq!(std::mem::size_of::<IoUringParams>(), 120);
         assert_eq!(std::mem::size_of::<IoUringSqe>(), 64);
         assert_eq!(std::mem::size_of::<IoUringCqe>(), 16);
+    }
+
+    #[test]
+    fn separates_probe_policy_from_permission_error() {
+        let error = UringFailure::Initialization(std::io::Error::from_raw_os_error(libc::EPERM));
+        assert_eq!(error.to_string(), "io_uring initialization failed: EPERM");
+        let skipped = UringFailure::ProbeSkipped("io_uring probe skipped under container seccomp");
+        assert_eq!(skipped.to_string(), "io_uring probe skipped under container seccomp");
     }
 
     #[test]

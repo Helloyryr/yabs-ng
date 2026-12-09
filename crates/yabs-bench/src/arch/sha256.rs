@@ -124,7 +124,7 @@ mod arm {
             vst1q_u32(words.as_mut_ptr(), abcd);
             vst1q_u32(words.as_mut_ptr().add(4), efgh);
             let mut output = [0; 32];
-            for (bytes, word) in output.chunks_exact_mut(4).zip(words) {
+            for (bytes, word) in output.as_chunks_mut::<4>().0.iter_mut().zip(words) {
                 bytes.copy_from_slice(&word.to_be_bytes());
             }
             output

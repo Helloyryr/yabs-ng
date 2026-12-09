@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::model::{CloudProvider, ContainerKind, HypervisorKind};
-use yabs_sys::cgroup::{collect_cgroup_snapshot_from_root, collect_memory_info_from_root};
-use yabs_sys::cpu::collect_cpu_info_from_root;
-use yabs_sys::virt::collect_virt_info_from_root;
+use yabs_pal::cgroup::{collect_cgroup_snapshot_from_root, collect_memory_info_from_root};
+use yabs_pal::cpu::collect_cpu_info_from_root;
+use yabs_pal::virt::collect_virt_info_from_root;
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -17,7 +17,7 @@ impl TempRoot {
     fn new(tag: &str) -> Self {
         let id = SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "yabs-sys-fixture-{tag}-{}-{id}",
+            "yabs-pal-fixture-{tag}-{}-{id}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
@@ -46,6 +46,32 @@ impl Drop for TempRoot {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+#[test]
+fn local_unlimited_cpu_quota_still_obeys_ancestors() {
+    let v2 = TempRoot::new("v2-quota");
+    v2.write("sys/fs/cgroup/cgroup.controllers", "cpu\n");
+    v2.write("proc/self/cgroup", "0::/parent/child\n");
+    v2.write("sys/fs/cgroup/parent/child/cpu.max", "max 100000\n");
+    assert_eq!(collect_cgroup_snapshot_from_root(v2.path()).cpu_quota_unlimited, None);
+    v2.write("sys/fs/cgroup/parent/cpu.max", "max 100000\n");
+    assert_eq!(collect_cgroup_snapshot_from_root(v2.path()).cpu_quota_unlimited, Some(true));
+    v2.write("sys/fs/cgroup/parent/cpu.max", "125000 100000\n");
+    let effective = collect_cgroup_snapshot_from_root(v2.path());
+    assert_eq!(effective.cpu_quota_cores, Some(1.25));
+    assert_eq!(effective.cpu_quota_unlimited, Some(false));
+
+    let v1 = TempRoot::new("v1-quota");
+    v1.write("proc/self/cgroup", "2:cpu:/child\n");
+    v1.write("sys/fs/cgroup/cpu/child/cpu.cfs_quota_us", "-1\n");
+    v1.write("sys/fs/cgroup/cpu/cpu.cfs_quota_us", "-1\n");
+    assert_eq!(collect_cgroup_snapshot_from_root(v1.path()).cpu_quota_unlimited, Some(true));
+    v1.write("sys/fs/cgroup/cpu/cpu.cfs_quota_us", "50500\n");
+    v1.write("sys/fs/cgroup/cpu/cpu.cfs_period_us", "100000\n");
+    let effective = collect_cgroup_snapshot_from_root(v1.path());
+    assert_eq!(effective.cpu_quota_cores, Some(0.505));
+    assert_eq!(effective.cpu_quota_unlimited, Some(false));
 }
 
 #[test]

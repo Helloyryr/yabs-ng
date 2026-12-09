@@ -7,6 +7,77 @@ const MACOS: &str = include_str!("../../../schema/fixtures/macos-arm64.json");
 const LEGACY: &str = include_str!("../../../schema/fixtures/legacy-v1-1.json");
 
 #[test]
+fn verified_cloud_dram_keeps_bandwidth_grade_and_reports_pressure() {
+    use yabs_core::metric::Metric;
+
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    let memory = report.memory.as_mut().unwrap();
+    memory.threads_used = 4;
+    memory.seq_read_gbps = 57.1;
+    memory.seq_write_gbps = 42.1;
+    memory.seq_copy_gbps = 44.2;
+    assert_eq!(memory.l3_bypassed, Some(true));
+    let dram = memory.method.as_mut().unwrap().latency.last_mut().unwrap();
+    dram.thp_pmd_bytes_before = Metric::Measured(dram.working_set_bytes);
+    dram.thp_pmd_bytes = dram.thp_pmd_bytes_before;
+
+    for (latency, pressure, expected) in [
+        (130.1, 0.0, HealthStatus::Pass),
+        (175.0, 0.0, HealthStatus::Watch),
+        (135.0, 3.5, HealthStatus::Watch),
+        (231.0, 3.5, HealthStatus::Warn),
+    ] {
+        let memory = report.memory.as_mut().unwrap();
+        memory.dram_lat_ns = Some(latency);
+        memory.method.as_mut().unwrap().latency.last_mut().unwrap().latency_ns = latency;
+        report.stability.psi_mem_some_pct = Metric::Measured(pressure);
+        let verdict = evaluate(&report);
+        assert_eq!(verdict.scorecard.memory.health, expected, "{latency} ns / {pressure}% PSI");
+        if expected == HealthStatus::Pass {
+            assert_eq!(verdict.scorecard.memory.grade.as_str(), "B");
+        }
+    }
+}
+
+#[test]
+fn staged_cpu_psi_distinguishes_saturation_from_contention() {
+    use yabs_core::metric::Metric;
+    use yabs_core::rating::StabilityTelemetry;
+
+    let mut report: ReportV1 = serde_json::from_str(MACOS).unwrap();
+    report.memory = None;
+    report.cpu.single_core_score = 3567.0;
+    for (threads, capacity, idle, single, mc, cv, floor, throttle, saturated, health) in [
+        (4, 4.0, Some(0.8), 1.2, 38.1, 0.2, 0.4, 0.0, Some(true), HealthStatus::Pass),
+        (4, 4.0, Some(0.8), 1.2, 28.0, 0.2, 14.5, 0.0, Some(false), HealthStatus::Warn),
+        (4, 4.0, Some(0.8), 12.0, 28.0, 0.2, 0.4, 0.0, Some(false), HealthStatus::Warn),
+        (1, 1.0, Some(1.0), 25.0, 25.0, 0.5, 0.6, 0.0, Some(true), HealthStatus::Pass),
+        (1, 1.0, Some(16.0), 25.0, 25.0, 0.5, 0.6, 0.0, Some(false), HealthStatus::Warn),
+        (2, 2.0, Some(0.8), 1.2, 38.1, 0.2, 0.4, 0.0, Some(true), HealthStatus::Pass),
+        (2, 2.0, None, 1.2, 38.1, 0.2, 0.4, 0.0, None, HealthStatus::Warn),
+        (2, 2.0, Some(0.8), 1.2, 38.1, 0.2, 0.4, 3.0, Some(false), HealthStatus::Warn),
+    ] {
+        let mut telemetry = StabilityTelemetry {
+            avg_steal_pct: Metric::Measured(0.0),
+            cgroup_throttled_pct: Metric::Measured(throttle),
+            psi_cpu_some_pct: Metric::Measured(mc),
+            idle_cpu_psi_pct: idle.map(Metric::Measured),
+            single_core_cpu_psi_pct: Some(Metric::Measured(single)),
+            multi_core_cpu_psi_pct: Some(Metric::Measured(mc)),
+            cpu_psi_capacity: Some(capacity),
+            sustained_p95_floor_drop_pct: Metric::Measured(floor),
+            ..Default::default()
+        };
+        telemetry.self_induced_cpu_psi = telemetry.assess_cpu_psi(threads, Some(cv));
+        assert_eq!(telemetry.self_induced_cpu_psi, saturated);
+        report.stability = telemetry;
+        report.cpu.threads_used = threads;
+        report.cpu.mc_cv_pct = Some(cv);
+        assert_eq!(evaluate(&report).scorecard.cpu.health, health);
+    }
+}
+
+#[test]
 fn replays_golden_verdicts_from_the_measurements() {
     // Historical JSON stays byte-for-byte unchanged while the CPU policy advances.
     for (file, fixture) in [("linux-kvm", LINUX), ("macos-arm64", MACOS)] {

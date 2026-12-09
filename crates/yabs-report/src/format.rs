@@ -206,81 +206,6 @@ pub fn resolve_run_profile(report: &yabs_core::bench_model::ReportV1) -> String 
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn formatting_and_escaping_helpers() {
-        assert_eq!(format_bytes(4 * 1024 * 1024 * 1024), "4.00 GiB");
-        assert_eq!(format_iops(36_400.0), "36.4k");
-        assert_eq!(format_bw_mbps(1940.0), "1.94 GB/s");
-        assert_eq!(format_net_mbps(Some(1450.0)), "1.45 Gbps");
-        assert_eq!(format_net_mbps(Some(812.3)), "812 Mbps");
-        assert_eq!(format_retransmits(Some(9_999)), "9999");
-        assert_eq!(format_retransmits(Some(23_649)), "23.6k");
-        assert_eq!(format_retransmits(Some(1_250_000)), "1.2M");
-        assert_eq!(format_lat_ms(3.61), "3.61 ms");
-        assert_eq!(format_lat_ms(10_804.53), "10.80 s");
-        assert_eq!(format_duration_ms(240), "240ms");
-        assert_eq!(format_duration_ms(18_420), "18.4s");
-        assert_eq!(format_duration_ms(1_205_000), "20m 05s");
-        assert_eq!(format_duration_ms(3_725_000), "1h 02m 05s");
-        assert_eq!(render_sparkline(&[0.0, 10.0, 20.0], 16), "▁▅█");
-        assert_eq!(escape_html("<script>&\"'"), "&lt;script&gt;&amp;&quot;&#39;");
-    }
-
-    #[test]
-    fn sparkline_downsamples_long_runs_preserving_spikes() {
-        let mut samples = vec![0.0f32; 1205];
-        samples[600] = 25.0;
-        let spark = render_sparkline(&samples, 16);
-        assert_eq!(spark.chars().count(), 16);
-        assert!(spark.contains('█'), "max-pooling must preserve the steal spike");
-    }
-
-    #[test]
-    fn formats_dual_stack_nat_and_ipv6_display_cleanly() {
-        use yabs_core::model::HostIdentity;
-
-        let nat_v6 = HostIdentity {
-            primary_ip: Some("100.75.200.0/24 (redacted)".to_string()),
-            secondary_ip: Some("2a01:4f8:c17::/48 (redacted)".to_string()),
-            ipv4_nat: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            format_host_ip_display(&nat_v6),
-            "100.75.200.0/24 (NAT) + 2a01:4f8:c17::/48 (redacted)"
-        );
-
-        let nat_only = HostIdentity {
-            primary_ip: Some("192.168.31.0/24 (redacted)".to_string()),
-            ipv4_nat: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            format_host_ip_display(&nat_only),
-            "192.168.31.0/24 (NAT, redacted)"
-        );
-
-        let pub_v4 = HostIdentity {
-            primary_ip: Some("104.168.87.0/24 (redacted)".to_string()),
-            ..Default::default()
-        };
-        assert_eq!(format_host_ip_display(&pub_v4), "104.168.87.0/24 (redacted)");
-    }
-
-    #[test]
-    fn formats_compact_utc_banner_timestamp() {
-        assert_eq!(
-            format_utc_banner_time("2026-12-06T14:10:59Z"),
-            "2026-12-06 14:10 UTC"
-        );
-        assert_eq!(format_utc_banner_time(""), "");
-    }
-}
-
 pub(crate) fn format_metric<T>(
     metric: Metric<T>,
     audit: bool,
@@ -428,6 +353,85 @@ pub(crate) fn virt_controls(virt: &yabs_core::model::VirtInfo) -> Vec<(&'static 
         ("Balloon bytes", format_observed_bytes(controls.balloon_reclaimed_bytes)),
         ("KSM scanning", on_off(controls.ksm_enabled)),
         ("KSM sharing pages", format_metric(controls.ksm_sharing_pages, true, |pages| pages.to_string())),
-        ("Cgroup periods", format_metric(controls.cgroup_throttled_period_pct, true, |pct| format!("{pct:.1}%"))),
+        ("Cgroup periods", if virt.cpu_quota_unlimited() {
+            "N/A (no CPU quota)".into()
+        } else {
+            format_metric(controls.cgroup_throttled_period_pct, true, |pct| format!("{pct:.1}%"))
+        }),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formatting_and_escaping_helpers() {
+        assert_eq!(format_bytes(4 * 1024 * 1024 * 1024), "4.00 GiB");
+        assert_eq!(format_iops(36_400.0), "36.4k");
+        assert_eq!(format_bw_mbps(1940.0), "1.94 GB/s");
+        assert_eq!(format_net_mbps(Some(1450.0)), "1.45 Gbps");
+        assert_eq!(format_net_mbps(Some(812.3)), "812 Mbps");
+        assert_eq!(format_retransmits(Some(9_999)), "9999");
+        assert_eq!(format_retransmits(Some(23_649)), "23.6k");
+        assert_eq!(format_retransmits(Some(1_250_000)), "1.2M");
+        assert_eq!(format_lat_ms(3.61), "3.61 ms");
+        assert_eq!(format_lat_ms(10_804.53), "10.80 s");
+        assert_eq!(format_duration_ms(240), "240ms");
+        assert_eq!(format_duration_ms(18_420), "18.4s");
+        assert_eq!(format_duration_ms(1_205_000), "20m 05s");
+        assert_eq!(format_duration_ms(3_725_000), "1h 02m 05s");
+        assert_eq!(render_sparkline(&[0.0, 10.0, 20.0], 16), "▁▅█");
+        assert_eq!(escape_html("<script>&\"'"), "&lt;script&gt;&amp;&quot;&#39;");
+    }
+
+    #[test]
+    fn sparkline_downsamples_long_runs_preserving_spikes() {
+        let mut samples = vec![0.0f32; 1205];
+        samples[600] = 25.0;
+        let spark = render_sparkline(&samples, 16);
+        assert_eq!(spark.chars().count(), 16);
+        assert!(spark.contains('█'), "max-pooling must preserve the steal spike");
+    }
+
+    #[test]
+    fn formats_dual_stack_nat_and_ipv6_display_cleanly() {
+        use yabs_core::model::HostIdentity;
+
+        let nat_v6 = HostIdentity {
+            primary_ip: Some("100.75.200.0/24 (redacted)".to_string()),
+            secondary_ip: Some("2a01:4f8:c17::/48 (redacted)".to_string()),
+            ipv4_nat: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_host_ip_display(&nat_v6),
+            "100.75.200.0/24 (NAT) + 2a01:4f8:c17::/48 (redacted)"
+        );
+
+        let nat_only = HostIdentity {
+            primary_ip: Some("192.168.31.0/24 (redacted)".to_string()),
+            ipv4_nat: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_host_ip_display(&nat_only),
+            "192.168.31.0/24 (NAT, redacted)"
+        );
+
+        let pub_v4 = HostIdentity {
+            primary_ip: Some("104.168.87.0/24 (redacted)".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(format_host_ip_display(&pub_v4), "104.168.87.0/24 (redacted)");
+    }
+
+    #[test]
+    fn formats_compact_utc_banner_timestamp() {
+        assert_eq!(
+            format_utc_banner_time("2026-12-06T14:10:59Z"),
+            "2026-12-06 14:10 UTC"
+        );
+        assert_eq!(format_utc_banner_time(""), "");
+    }
 }

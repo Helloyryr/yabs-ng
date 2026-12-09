@@ -4,7 +4,6 @@ members = [
     "crates/yabs-core",
     "crates/yabs-scoring",
     "crates/yabs-pal",
-    "crates/yabs-sys",
     "crates/yabs-telemetry",
     "crates/yabs-supplychain",
     "crates/yabs-bench",
@@ -14,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.1"
+version = "0.8.0-dev"
 edition = "2021"
 license = "MIT"
 

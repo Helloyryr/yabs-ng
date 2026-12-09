@@ -21,6 +21,7 @@ use yabs_core::bench_model::{
 use yabs_core::envelope::IsolationMode;
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_scoring::evaluate;
+use yabs_pal::{NativePlatform, Platform};
 use yabs_report::terminal::TerminalView;
 use yabs_telemetry::stats::summarize;
 
@@ -127,22 +128,21 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     let (disk_workdir, disk_dir_note) = if skip_disk {
         (cwd.clone(), None)
     } else {
-        yabs_sys::storage::select_disk_workdir(disk_dir.as_deref(), &cwd)
+        yabs_pal::storage::select_disk_workdir(disk_dir.as_deref(), &cwd)
     };
-    let fp = yabs_sys::collect_system_fingerprint(&disk_workdir);
+    let fp = NativePlatform.fingerprint(&disk_workdir);
     let mut envelope =
-        yabs_sys::build_envelope(env!("CARGO_PKG_VERSION"), seed, redact_enabled, &fp);
+        yabs_pal::build_envelope(env!("CARGO_PKG_VERSION"), seed, redact_enabled, &fp);
     envelope.run_profile = profile_name.clone();
     if gb.is_some() {
         envelope.isolation_mode = IsolationMode::SharedLightweight {
             reason: "Geekbench controls its own worker affinity".into(),
         };
     } else if isolate {
-        envelope.isolation_mode = yabs_sys::affinity::plan_isolation(&fp.cpu.available_cpus, true);
+        envelope.isolation_mode = yabs_pal::affinity::plan_isolation(&fp.cpu.available_cpus, true);
     }
-    let mut preflight = yabs_sys::preflight::build_preflight_plan(&fp);
-    let (_, workload_cpus, workload_threads) =
-        resolve_cpu_topology(&fp, &preflight, &envelope.isolation_mode);
+    let mut preflight = yabs_pal::preflight::build_preflight_plan(&fp);
+    let placement = resolve_cpu_topology(&fp, &preflight, &envelope.isolation_mode);
     if let Some(note) = disk_dir_note {
         preflight.notes.push(note);
     }
@@ -292,10 +292,10 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         ));
         Some(run_memory_benchmark(&MemBenchConfig {
             seed,
-            threads: workload_threads,
+            threads: placement.threads,
             workload_cpus: if matches!(envelope.isolation_mode, IsolationMode::StrictPinned { .. })
             {
-                &workload_cpus
+                &placement.workload_cpus
             } else {
                 &[]
             },
@@ -319,6 +319,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     let disk_res = if skip_disk || preflight.skip_disk {
         DiskBenchResult {
             engine: "native-direct-rw".to_string(),
+            engine_fallback_reason: None,
             queue_depth: "skipped".to_string(),
             effective_iodepth: 0,
             engine_tier: DiskEngineTier::Unknown,

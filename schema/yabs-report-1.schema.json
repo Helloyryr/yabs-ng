@@ -175,7 +175,8 @@
                     "balloon_reclaimed_bytes": { "$ref": "#/definitions/metric" },
                     "ksm_enabled": { "$ref": "#/definitions/boolean_metric" },
                     "ksm_sharing_pages": { "$ref": "#/definitions/metric" },
-                    "cgroup_throttled_period_pct": { "$ref": "#/definitions/metric" }
+                    "cgroup_throttled_period_pct": { "$ref": "#/definitions/metric" },
+                    "cgroup_cpu_unlimited": { "type": "boolean" }
                   }
                 }
               }
@@ -262,6 +263,7 @@
           "required": ["allocation_budget_bytes", "dram_target_bytes", "bytes_per_bandwidth_array", "cache", "latency"],
           "properties": {
             "allocation_budget_bytes": { "type": "integer", "minimum": 0 },
+            "pmd_alignment_bytes": { "type": "integer", "minimum": 1 },
             "available_memory_bytes": { "$ref": "#/definitions/optional_count" },
             "dram_target_bytes": { "type": "integer", "minimum": 1 },
             "bytes_per_bandwidth_array": { "type": "integer", "minimum": 0 },
@@ -315,6 +317,11 @@
         "cgroup_throttled_pct": { "$ref": "#/definitions/metric" },
         "psi_cpu_some_pct": { "$ref": "#/definitions/metric" },
         "cpu_psi_basis": { "enum": ["window_total", "avg10"] },
+        "idle_cpu_psi_pct": { "$ref": "#/definitions/metric" },
+        "single_core_cpu_psi_pct": { "$ref": "#/definitions/metric" },
+        "multi_core_cpu_psi_pct": { "$ref": "#/definitions/metric" },
+        "cpu_psi_capacity": { "type": "number", "exclusiveMinimum": 0 },
+        "self_induced_cpu_psi": { "type": "boolean" },
         "psi_mem_some_pct": { "$ref": "#/definitions/metric" },
         "psi_io_some_pct": { "$ref": "#/definitions/metric" },
         "freq_drop_pct": { "$ref": "#/definitions/metric" },
@@ -370,6 +377,7 @@
       "required": ["engine", "direct_io_effective", "psi_io_some_pct", "blocks", "latency_4k"],
       "properties": {
         "engine": { "type": "string" },
+        "engine_fallback_reason": { "type": "string" },
         "queue_depth": { "type": "string" },
         "effective_iodepth": { "$ref": "#/definitions/count" },
         "engine_tier": { "enum": ["FioAsync", "NativeUring", "NativeMt", "FioPsync", "Unknown"] },

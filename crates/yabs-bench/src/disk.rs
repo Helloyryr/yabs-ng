@@ -40,7 +40,7 @@ pub(crate) struct AlignedBuf {
 
 impl AlignedBuf {
     pub(crate) fn new(size: usize) -> Self {
-        assert!(size > 0 && size % ALIGNMENT == 0);
+        assert!(size > 0 && size.is_multiple_of(ALIGNMENT));
         let alignment = ALIGNMENT.max(yabs_pal::pages::page_size());
         let layout = Layout::from_size_align(size, alignment).expect("invalid aligned layout");
         // SAFETY: layout is nonzero and page-aligned; handle_alloc_error guards null
@@ -252,6 +252,7 @@ fn run_fio_benchmark(
         .effective_iodepth?;
     Some(DiskBenchResult {
         engine: "fio (YABS-compat, incompressible)".to_string(),
+        engine_fallback_reason: None,
         queue_depth: format!("{ioengine}, 4K QD={effective_iodepth}"),
         effective_iodepth,
         engine_tier: tier,
@@ -344,6 +345,7 @@ fn compute_psi_io_pct(start: Metric<u64>, end: Metric<u64>, duration: Duration) 
 fn disk_unavailable(file_size_mb: u64, reason: String) -> DiskBenchResult {
     DiskBenchResult {
         engine: "unavailable".into(),
+        engine_fallback_reason: None,
         queue_depth: "N/A".into(),
         effective_iodepth: 0,
         engine_tier: DiskEngineTier::Unknown,
@@ -396,7 +398,13 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBen
 
     // 优先尝试 Linux 原生 io_uring 高队列引擎；不可用时无缝回退至多线程并发 pread/pwrite
     #[cfg(target_os = "linux")]
-    let mut use_uring = direct_effective && uring::probe_supported();
+    let uring_probe = direct_effective.then(uring::probe);
+    #[cfg(target_os = "linux")]
+    let mut use_uring = matches!(uring_probe, Some(Ok(())));
+    #[cfg(target_os = "linux")]
+    let mut engine_fallback_reason = uring_probe.and_then(Result::err).map(|reason| reason.to_string());
+    #[cfg(not(target_os = "linux"))]
+    let engine_fallback_reason = None;
 
     let mut blocks = Vec::new();
     let latency_4k = if direct_effective {
@@ -416,13 +424,16 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBen
         #[cfg(target_os = "linux")]
         if use_uring {
             match uring::run_uring_mixed_random_rw(
-                &file, file_bytes, bs, label, cfg.seed, &pool, qd, dur,
+                &file, file_bytes, (label, bs), cfg.seed, &pool, qd, dur,
             ) {
                 uring::UringOutcome::Completed(res) => {
                     blocks.push(res);
                     continue;
                 }
-                uring::UringOutcome::Failed => use_uring = false,
+                uring::UringOutcome::Failed(reason) => {
+                    use_uring = false;
+                    engine_fallback_reason = Some(reason.to_string());
+                }
                 uring::UringOutcome::TeardownPending => {
                     return disk_unavailable(
                         file_size_mb,
@@ -435,8 +446,7 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBen
         if let Some((res, _)) = run_mt_mixed_random_rw(
             &file,
             file_bytes,
-            bs,
-            label,
+            (label, bs),
             cfg.seed,
             &pool,
             qd.clamp(1, 8),
@@ -474,6 +484,7 @@ fn run_native_disk_benchmark(cfg: &DiskBenchConfig, test_path: &Path) -> DiskBen
 
     DiskBenchResult {
         engine: engine.to_string(),
+        engine_fallback_reason,
         queue_depth: format!("4K QD={effective_iodepth}, depth varies by workload"),
         effective_iodepth,
         engine_tier,
@@ -505,8 +516,7 @@ fn measure_low_queue_latency(file: &File, bytes: u64, seed: u64) -> Vec<DiskLate
             let (result, operations) = run_mt_mixed_random_rw(
                 file,
                 bytes,
-                4096,
-                "4K",
+                ("4K", 4096),
                 seed,
                 &pool,
                 iodepth,
@@ -583,13 +593,13 @@ fn open_direct_rw(path: &Path) -> std::io::Result<(File, bool)> {
 fn run_mt_mixed_random_rw(
     file: &File,
     file_bytes: u64,
-    bs: usize,
-    label: &str,
+    workload: (&str, usize),
     seed: u64,
     pool: &[u8],
     threads: usize,
     duration: Duration,
 ) -> Option<(DiskBlockResult, u64)> {
+    let (label, bs) = workload;
     let num_blocks = file_bytes / bs as u64;
     if num_blocks == 0 {
         return None;

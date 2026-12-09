@@ -47,7 +47,7 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
         ("native_lite".to_string(), disk_mb, 16usize)
     } else {
         // 内存充裕（>= 1.5 GiB 或非 Linux 开发环境返回 0）：统一按 2048 MiB / QD=32 规划，不受 aarch64 歧视
-        let target_mb = if darwin || eff_mem_mib.map_or(true, |mib| mib >= 2048) {
+        let target_mb = if darwin || eff_mem_mib.is_none_or(|mib| mib >= 2048) {
             2048u64
         } else {
             1024u64
