@@ -6,34 +6,69 @@
 
 ---
 
-## 一眼选对命令：简单版 vs 完整版
+## 快速开始：简单版 vs 完整版
 
-> **两个概念先分清**：`--quick` / `--full` 控制**测什么与测多久**；`--simple` / `--audit` 控制**终端展示的详细程度**（二者可自由组合）。所有模式均内置**硬墙钟熔断与慢盘自适应缩容**，老旧低配 VPS 也不会无限卡死。
+> **先分清两个概念**：`--quick` / `--full` 控制**测什么与测多久**；`--simple` / `--audit` 控制**终端展示的详细程度**（可自由组合）。
+> 所有模式均内置**硬墙钟熔断与慢盘自适应缩容**，老旧低配 VPS 也不会卡死。
 
-| 使用场景 | 推荐命令（一键零信任运行） | 预估耗时 | 测试项目 | 输出与文件落盘 |
-| :--- | :--- | :---: | :--- | :--- |
-| **简单版 · 快速体检（默认）** | `curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh \| sh` | **15–30 秒**<br>（硬上限 60s） | 离线：CPU + 内存 + 自适应磁盘 | 精简真彩终端摘要<br>**当前目录零文件残留** |
-| **简单版 + 网络测速** | `curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh \| sh -s -- --net` | **45–75 秒** | CPU + 内存 + 磁盘 + 3 区域双栈网络 | 精简终端摘要（含延迟/抖动/吞吐）<br>**当前目录零文件残留** |
-| **简单版 · 展开底层细节** | `curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh \| sh -s -- --audit` | **15–30 秒** | 与默认快速体检完全相同（纯离线） | 专家级 Audit 终端视图（展开 PSI/THP/虚拟化栈/缓解项），零落盘 |
-| **完整版 · 深度审计（`--full`）** | `curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh \| sh -s -- --full` | **1.5–3 分钟**<br>（硬上限 4m + 网 1m） | 30s CPU 稳态 + 内存大页/缓存延迟 + 磁盘 + 5 区域双栈网络 | 专家级 Audit 视图 + 自动保存 **HTML/SVG、Markdown、JSON** |
-| **完整版 · 纯离线审计** | `curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh \| sh -s -- --full --offline` | **45–90 秒** | 同上（跳过外网测速，仍采集本地 TCP/路由信息） | 专家级 Audit 视图 + 本地离线三件套报告 |
-| **对标 Geekbench 6 榜单** | `curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh \| sh -s -- --gb 6 --upload --net --fetch-tools --allow-unverified-download` | 现代 U **2–4 分钟**<br>老旧低配 U **10–20 分钟** | 官方 Geekbench 6 + 4Hz 遥测护航 + 内存/磁盘/网络 | 官方跑分链接 + 超售与稳定性体检报告 |
+### 一、简单版（日常排雷，当前目录零文件残留）
 
-**常用组合微调：**
+**1. 离线快速体检（默认）** — 约 **15–30 秒**（硬上限 60s）｜测 CPU、内存、自适应磁盘｜输出精简真彩摘要，零落盘
+
 ```bash
-# 只要完整版报告文件，但终端保持精简好看
-yabs-ng run --full --simple
-
-# 手机 SSH 或 50 列窄屏 / 老旧无 Unicode 终端
-YABS_WIDTH=50 yabs-ng run --ascii
-
-# 极低配或只测 CPU（约 5 秒出结果）
-yabs-ng run --skip-mem --skip-disk
-
-# 自定义时间上限（秒）或磁盘测试体积（MiB）
-yabs-ng run --max-duration 45 --disk-size 128
+curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh
 ```
 
+**2. 快速体检 + 网络测速** — 约 **45–75 秒**｜加测 3 区域双栈延迟、抖动与吞吐｜零落盘
+
+```bash
+curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- --net
+```
+
+**3. 简单版 · 展开底层细节** — 约 **15–30 秒**（纯离线）｜测试项同默认模式，终端展开专家级 Audit 视图（PSI / THP / 虚拟化栈 / 内核缓解项）｜零落盘
+
+```bash
+curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- --audit
+```
+
+### 二、完整版（深度审计，自动保存完整报告）
+
+**1. 完整深度审计（`--full`）** — 约 **1.5–3 分钟**（硬上限 4m + 网络 1m）｜30s CPU 稳态 + 内存大页/缓存 + 磁盘 + 5 区域双栈网络｜自动生成 **HTML/SVG、Markdown、JSON** 三件套
+
+```bash
+curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- --full
+```
+
+**2. 纯离线深度审计** — 约 **45–90 秒**｜跳过外网测速（仍采集本地 TCP 栈与路由）｜同样生成完整本地报告三件套
+
+```bash
+curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- --full --offline
+```
+
+### 三、对标全网 Geekbench 6 榜单（可选）
+
+仅在需要横向对比官方 Geekbench 6 跑分时使用 — 现代 EPYC/Ryzen 约 **2–4 分钟**，老旧无 AVX2 低配 CPU 约 **10–20 分钟**｜全程附带 4Hz 遥测护航防超售
+
+```bash
+curl -fsSL [https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh](https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh) | sh -s -- \
+  --gb 6 --upload --net --fetch-tools --allow-unverified-download
+```
+
+### 四、常用快捷微调（已安装 `yabs-ng` 时）
+
+```bash
+# 完整测试并保存三件套报告，但终端保持精简摘要
+yabs-ng run --full --simple
+
+# 手机 SSH / 50 列窄屏 / 无 Unicode 老终端
+YABS_WIDTH=50 yabs-ng run --ascii
+
+# 极速 5 秒纯 CPU 体检（跳过内存与磁盘）
+yabs-ng run --skip-mem --skip-disk
+
+# 自定义时间上限（秒）与磁盘测试体积（MiB）
+yabs-ng run --max-duration 45 --disk-size 128
+```
 ---
 
 ## 测完你能看到什么？（测试结果说明）
