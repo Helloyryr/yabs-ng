@@ -24,8 +24,11 @@ instruction-accelerated implementation on eligible ARM systems. The same
 scaling divisor of 24 applies to operations per second on all architectures.
 
 Quick and full native warmups target 300 ms and 800 ms respectively. Warmup is
-outside the measurement window. Scores summarize 250 ms slices in both Simple and Audit. Earlier Audit reports
-can use 500 ms slices, which affect the median and reported spread. Report the
+outside the measurement window. Simple and Audit both target 250 ms per slice,
+or eight slices in a 2 s window. Scheduler delays can reduce the number of
+usable slices. Multicore scoring uses the actual duration of each measured
+interval of at least 225 ms. Earlier Audit reports can use 500 ms slices,
+which affect the median and reported spread. Report the
 actual CPU kernel, SHA backend, worker count, duration and spread. The
 sustained P95 floor is the low-throughput tail, separate from a time trend
 between early and late slices. Native scores from optimization level 0 are

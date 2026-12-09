@@ -545,6 +545,39 @@ fn round1(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yabs_telemetry::stats::{summarize, TelemetrySample};
+
+    #[test]
+    fn multi_slice_rates_keep_eight_nominal_slices_and_filter_short_intervals() {
+        assert_eq!(SAMPLE_INTERVAL, Duration::from_millis(250));
+        let mut report = summarize(
+            (1..=8)
+                .map(|slice| TelemetrySample {
+                    elapsed_ms: slice * 250,
+                    interval_us: 250_000,
+                    ops_delta: Metric::Measured(slice * 250),
+                    ..Default::default()
+                })
+                .collect(),
+            false,
+            Metric::default(),
+            false,
+        );
+        assert_eq!(
+            multi_slice_rates(&report),
+            [1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 7000.0, 8000.0]
+        );
+
+        // A delayed tick can leave a short following interval even in a 2 s window.
+        report.samples[6].elapsed_ms += 26;
+        report.samples[6].interval_us += 26_000;
+        report.samples[6].ops_delta = Metric::Measured(1932);
+        report.samples[7].interval_us -= 26_000;
+        assert_eq!(
+            multi_slice_rates(&report),
+            [1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 7000.0]
+        );
+    }
 
     #[test]
     fn slice_dispersion_confidence_uses_real_throughput_spread() {
