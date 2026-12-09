@@ -20,10 +20,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Test workspace and macOS NEON views
+      - name: Run workspace unit tests
+        run: cargo test --workspace --locked
+
+      - name: Run strict Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Verify macOS NEON views
         run: |
-          cargo test --workspace --locked
-          cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo build --release --locked -p yabs-cli
           python3 -m venv "$RUNNER_TEMP/yabs-schema"
           "$RUNNER_TEMP/yabs-schema/bin/pip" install 'jsonschema>=4,<5'
@@ -111,10 +115,11 @@ jobs:
           sh -n run.sh
           python3 -m py_compile ops/ci_summary.py
 
-      - name: Run workspace tests and strict Clippy
-        run: |
-          cargo test --workspace --locked
-          cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Run workspace unit tests
+        run: cargo test --workspace --locked
+
+      - name: Run strict Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Verify byte-for-byte reproducible build (x86_64-unknown-linux-musl)
         shell: bash
