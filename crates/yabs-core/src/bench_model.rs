@@ -219,6 +219,24 @@ pub struct MemoryBenchResult {
     pub method: Option<MemoryMethod>,
 }
 
+impl MemoryBenchResult {
+    pub fn has_latency_samples(&self) -> bool {
+        self.method.as_ref().map_or_else(
+            || [self.l1_lat_ns, self.l2_lat_ns, self.l3_lat_ns, self.dram_lat_ns]
+                .into_iter().flatten().any(|ns| ns.is_finite() && ns > 0.0),
+            |method| !method.latency.is_empty(),
+        )
+    }
+
+    pub fn budget_cap_reason(&self) -> &'static str {
+        if self.has_latency_samples() {
+            "Memory wall-clock budget reached; latency samples retained"
+        } else {
+            "Memory wall-clock budget reached (no samples completed)"
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CacheGeometry {
     pub l1d_bytes: Option<u64>,
@@ -515,6 +533,17 @@ pub struct ReportV1 {
 pub type FullRunReport = ReportV1;
 
 impl ReportV1 {
+    pub fn cpu_budget_capped(&self) -> bool {
+        self.timings.stage_state("cpu") == Some(StageState::BudgetCapped)
+    }
+
+    pub fn multi_core_capped(&self) -> bool {
+        self.cpu_budget_capped() && self.cpu.method.as_ref().map_or(
+            self.cpu.multi_core_score <= 0.0,
+            |method| method.multi_window_ms == 0 || method.multi_slice_scores.is_empty(),
+        )
+    }
+
     pub fn disk_budget_capped(&self) -> bool {
         self.disk.unavailable_reason == Some(UnavailReason::BudgetExceeded)
             || ["disk_probe", "disk"].into_iter().any(|phase| {

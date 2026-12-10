@@ -19,7 +19,7 @@
 curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh
 ```
 
-**2. 快速体检 + 网络测速** — 内置 HTTP(S) 使用 Cloudflare 全球 Anycast 端点并采集 TCP 延迟、抖动和流式吞吐。可用的 `iperf3` 会额外启用 3 个区域的测速｜零落盘
+**2. 快速体检 + 网络测速** — 内置 HTTP(S) 优先使用 Cloudflare Anycast，失败或只测得单向时尝试 Hetzner、OVHcloud，并按实际来源记录 TCP 延迟、抖动和吞吐。可用的 `iperf3` 会额外启用 3 个区域的测速｜零落盘
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --net
@@ -89,7 +89,8 @@ yabs-ng run --max-duration 45 --disk-size 128
    - **延迟与吞吐彻底解耦**：单独运行 `4 KiB QD1 / QD4` 随机读写测真实存储响应（仅以此触发尾延迟告警），同时测 `4K / 64K / 512K / 1M` 各档 IOPS 与顺序/随机带宽；正式测试前先做 500ms 预探测，遇到慢盘或低空间自动缩容，杜绝卡死。
 5. **双栈零腐烂网络测速（`Network`，仅 `--net` / `--full` 启用）**
    - 离线也可采集本地 TCP 拥塞算法（`bbr` / `cubic`）、qdisc、MTU 与双栈路由。
-   - 默认内置 HTTP(S) 清单只有 Cloudflare，报告标为 `Global (Anycast)`。本机已安装 `iperf3`，或使用 `--fetch-tools` 成功获取后，会额外启用区域测速并记录重传。可用 `--net-manifest <本地JSON或HTTPS>` 指定自己的 HTTP(S)、TCP 或 iperf3 节点。公网节点全部不可用时，网络验收状态为 `UNVERIFIED`。
+   - 内置 HTTP(S) 首先用 Cloudflare Anycast 测上传和下载。主源双向完成后结束 HTTP(S) 探测。主源失败或只测得单向时，按顺序尝试 Hetzner Falkenstein 和 OVHcloud Roubaix 的公开下载端点。备用节点的上传标为未配置，每个来源各自记录可用的方向和状态。
+   - 本机已安装 `iperf3`，或通过 `--fetch-tools` 成功获取后，会在内置 HTTP(S) 之外运行区域测速并记录重传。显式指定 `--net-manifest <本地JSON或HTTPS>` 时使用该清单。公网节点全部不可用时，网络验收状态为 `UNVERIFIED`。`yabs-ng net-catalog` 可离线导出内置清单。
 6. **综合评级与落地建议（`VERDICT`）**
    - 给出 `CPU / MEM / DISK / NET` 四维等级（`S+ Apex`、`S Flagship`、`A High-End`、`B Upper Mid-Range`、`C Mid-Range`、`D Entry-Level`、`F Constrained`）及健康态（`PASS` / `WATCH` / `WARN` / `SKIP`）。
    - 只要检测到活跃超售争抢、高测量方差或存储严重尾延迟，立即动态降级并给出明确的生产部署建议。

@@ -92,6 +92,7 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         scale: report.cpu.effective_score_scale(),
         single_score: report.cpu.single_core_score,
         unoptimized_cpu: report.cpu.unoptimized_native_workload(),
+        multi_core_capped: report.multi_core_capped(),
         cpu_max_cv_pct: report.cpu.max_cv_pct(),
         telemetry: &report.stability,
         has_avx2: fp.arch != "x86_64" || fp.cpu.avx2_supported,

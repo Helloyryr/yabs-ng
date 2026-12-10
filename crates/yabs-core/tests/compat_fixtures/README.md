@@ -9,6 +9,7 @@
 | v081-arm64 | Local native Linux ARM64 musl, Ubuntu container on Apple M4 Pro |
 | v081-macos | Local native macOS Audit on Apple M4 Pro, aa099cd |
 | v081-hostile | [CI 48267953614](https://github.com/Helloyryr/yabs-ng/actions/runs/48267953614), hostile-constraints-reports artifact 16267635124 |
+| v083-ubuntu | [CI 48464049279](https://github.com/Helloyryr/yabs-ng/actions/runs/48464049279), Ubuntu 24.04 package smoke report from the v0.8.3 release commit |
 
 Host identifiers, private addresses, tenant cgroup paths and private filesystem
 paths are masked. Measurement values, workload provenance and historical

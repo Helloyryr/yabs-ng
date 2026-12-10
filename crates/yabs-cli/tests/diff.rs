@@ -66,6 +66,40 @@ fn row<'a>(diff: &'a Value, key: &str) -> &'a Value {
 }
 
 #[test]
+fn capped_multi_core_has_no_diff_delta_on_either_side() {
+    let (normal, mut capped) = cpu_pair(3800.0, 3800.0, None);
+    capped["timings"]["budget_capped"] = true.into();
+    capped["timings"]["stages"] = serde_json::json!([
+        {"stage": "cpu", "state": "budget_capped", "elapsed_ms": 6800}
+    ]);
+    capped["cpu"]["method"] = serde_json::json!({
+        "single_warmup_ms": 800,
+        "single_window_ms": 6000,
+        "single_slice_scores": vec![3800.0; 24],
+        "multi_warmup_ms": 0,
+        "multi_window_ms": 0,
+        "multi_throughput_cv_pct": {"state": "unavailable", "value": "insufficient_samples"}
+    });
+    for score in [0.0, 1.0] {
+        capped["cpu"]["multi_core_score"] = score.into();
+        for (base, target, unavailable) in [(&normal, &capped, "target"), (&capped, &normal, "base")] {
+            let pair = Pair::new(base, target);
+            let output = pair.run("88", &["--json", "--fail-on-regression", "1"]);
+            assert_eq!(output.status.code(), Some(0));
+            let diff = json(&output);
+            let multi = row(&diff, "cpu.multi_core");
+            assert_eq!(multi["status"], "unavailable");
+            assert!(multi[unavailable].is_null());
+            assert!(multi["delta_pct"].is_null());
+            assert_eq!(row(&diff, "cpu.single_core")["status"], "noise");
+            let terminal = String::from_utf8(pair.run("88", &[]).stdout).unwrap();
+            let line = terminal.lines().find(|line| line.starts_with("CPU Multi-Core")).unwrap();
+            assert!(line.contains("N/A") && !line.contains("-100"), "{line}");
+        }
+    }
+}
+
+#[test]
 fn cross_suite_never_computes_cpu_deltas() {
     let (mut base, mut target) = cpu_pair(3800.0, 3200.0, Some(0.5));
     base["suite_revision"] = 6.into();
@@ -229,6 +263,40 @@ fn current_reader_diffs_every_historical_report() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(json(&output)["metrics"].is_array());
+    }
+}
+
+#[test]
+fn current_writer_and_historical_reports_keep_comparison_compatible() {
+    use yabs_core::bench_model::{ReportV1, REPORT_SCHEMA_VERSION, SUITE_REVISION};
+
+    for capture in [
+        include_str!("../../yabs-core/tests/compat_fixtures/v081-ubuntu.json"),
+        include_str!("../../yabs-core/tests/compat_fixtures/v083-ubuntu.json"),
+    ] {
+        let historical: Value = serde_json::from_str(capture).unwrap();
+        let mut current: ReportV1 = serde_json::from_str(capture).unwrap();
+        current.tool_version = env!("CARGO_PKG_VERSION").into();
+        current.envelope.tool_version = current.tool_version.clone();
+        current.schema_version = REPORT_SCHEMA_VERSION.into();
+        current.suite_revision = SUITE_REVISION;
+        current.cpu.single_core_score *= 1.0001;
+        let current = serde_json::to_value(current).unwrap();
+        assert_ne!(historical["tool_version"], current["tool_version"]);
+        for (base, target) in [(&historical, &current), (&current, &historical)] {
+            let pair = Pair::new(base, target);
+            let output = pair.run("88", &["--json", "--fail-on-drift", "--fail-on-regression", "1"]);
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            let diff = json(&output);
+            let score = row(&diff, "cpu.single_core");
+            assert_eq!(score["status"], "noise");
+            assert!(score["noise_band_pct"].as_f64().unwrap() > 0.0);
+            assert_eq!(row(&diff, "network.rtt")["status"], "unavailable");
+            for mode in [&[][..], &["--markdown"][..]] {
+                let text = String::from_utf8(pair.run("88", mode).stdout).unwrap();
+                assert!(text.contains("Omitted (both N/A)") && !text.contains("BREAKING"), "{text}");
+            }
+        }
     }
 }
 

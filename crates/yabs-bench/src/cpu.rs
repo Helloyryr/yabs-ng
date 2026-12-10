@@ -282,20 +282,48 @@ pub fn run_cpu_with_updates(
     );
 
     let single = SliceStats::new(&single_rates);
-    if single_window_ms > 0 && !single_rates.is_empty() {
-        let mut telemetry = yabs_telemetry::stats::summarize(Vec::new(), false, Metric::default(), single_affinity_applied);
+    let single_score = round1(single.median / NATIVE_OPS_PER_INDEX_PT);
+    let isa_tag = dot_kernel.kind.as_str();
+    let mut method = CpuMethod {
+        native_kernel: Some(dot_kernel.kind),
+        optimization_level: Some(env!("YABS_ENGINE_OPT_LEVEL").into()),
+        sha256_kernel: Some(ShaKernel::detect().name.into()),
+        single_warmup_ms: warmup_ms,
+        multi_warmup_ms: 0,
+        single_window_ms,
+        multi_window_ms: 0,
+        multi_throughput_cv_pct: Metric::default(),
+        single_slice_scores: single_rates.iter().map(|rate| rate / NATIVE_OPS_PER_INDEX_PT).collect(),
+        multi_slice_scores: Vec::new(),
+    };
+    let result = CpuBenchResult {
+        engine: format!("{} (chacha8-sha256-l3-{})", plan.cpu_engine, isa_tag.to_ascii_lowercase()),
+        score_label: format!("Native Index · {isa_tag}"),
+        score_scale: Some(ScoreScale::NativeIndex),
+        threads_used: multi_threads,
+        single_core_ops_per_sec: round1(single.median),
+        single_core_score: single_score,
+        sc_cv_pct: single.cv,
+        sc_iqr_pct: single.iqr,
+        confidence: single.cv.map(Confidence::from_cv),
+        duration_secs: single_window_ms.div_ceil(1000),
+        ..Default::default()
+    };
+    let capped = crate::cmd::is_aborted();
+    if capped || !single_rates.is_empty() {
+        let mut telemetry = yabs_telemetry::stats::summarize(
+            Vec::new(), false, Metric::default(), single_affinity_applied,
+        );
         telemetry.summary.idle_cpu_psi_pct = Some(idle_psi);
         telemetry.summary.single_core_cpu_psi_pct = Some(single_psi);
-        update(CpuBenchResult {
-            engine: "native (single-core completed)".into(),
-            score_label: format!("Native Index · {}", dot_kernel.kind.as_str()),
-            score_scale: Some(ScoreScale::NativeIndex),
-            single_core_ops_per_sec: round1(single.median),
-            single_core_score: round1(single.median / NATIVE_OPS_PER_INDEX_PT),
-            sc_cv_pct: single.cv,
-            duration_secs: single_window_ms.div_ceil(1000),
-            ..Default::default()
-        }, telemetry);
+        let partial = CpuBenchResult {
+            method: Some(method.clone()),
+            ..result.clone()
+        };
+        if capped {
+            return (partial, telemetry);
+        }
+        update(partial, telemetry);
     }
 
     let multi_secs = cfg.multi_core_secs.max(2);
@@ -310,7 +338,6 @@ pub fn run_cpu_with_updates(
     );
 
     tel_report.affinity_applied &= single_affinity_applied;
-    let isa_tag = dot_kernel.kind.as_str();
     let multi_rates = multi_slice_rates(&tel_report);
     let multi = SliceStats::new(&multi_rates);
     let summary = &mut tel_report.summary;
@@ -328,7 +355,6 @@ pub fn run_cpu_with_updates(
     };
     summary.cpu_psi_capacity = effective_cpu_capacity(eligible_cpus, fp.cgroup_cpu_quota);
     summary.self_induced_cpu_psi = summary.assess_cpu_psi(multi_threads, multi.cv);
-    let single_score = round1(single.median / NATIVE_OPS_PER_INDEX_PT);
     let multi_score = round1(multi.median / NATIVE_OPS_PER_INDEX_PT);
     let confidence = [single.cv, multi.cv]
         .into_iter()
@@ -338,25 +364,17 @@ pub fn run_cpu_with_updates(
     if confidence == Some(Confidence::Noisy) && tel_report.burst_ops_avg.value().is_some() {
         summary.burst_to_sustained_decay_pct = Metric::Unavailable(UnavailReason::NotApplicable);
     }
+    method.multi_warmup_ms = warmup_ms;
+    method.multi_window_ms = multi_window_ms;
+    method.multi_throughput_cv_pct = multi.cv.map_or(Metric::default(), Metric::Measured);
+    method.multi_slice_scores = multi_rates.iter().map(|rate| rate / NATIVE_OPS_PER_INDEX_PT).collect();
     let result = CpuBenchResult {
-        engine: format!(
-            "{} (chacha8-sha256-l3-{})",
-            plan.cpu_engine,
-            isa_tag.to_ascii_lowercase()
-        ),
-        score_label: format!("Native Index · {isa_tag}"),
-        score_scale: Some(ScoreScale::NativeIndex),
-        threads_used: multi_threads,
-        single_core_ops_per_sec: round1(single.median),
         multi_core_ops_per_sec: round1(multi.median),
-        single_core_score: single_score,
         multi_core_score: multi_score,
         scaling_ratio: (multi_threads > 1)
             .then(|| CpuBenchResult::score_ratio(single_score, multi_score))
             .flatten(),
-        sc_cv_pct: single.cv,
         mc_cv_pct: multi.cv,
-        sc_iqr_pct: single.iqr,
         mc_iqr_pct: multi.iqr,
         confidence,
         burst_score: tel_report
@@ -371,28 +389,8 @@ pub fn run_cpu_with_updates(
         burst_to_sustained_decay_pct: tel_report.summary.burst_to_sustained_decay_pct.map(round1),
         duration_secs: cfg.single_core_secs.max(1) + multi_secs,
         telemetry_samples: tel_report.samples.len(),
-        result_url: None,
-        method: Some(CpuMethod {
-            native_kernel: Some(dot_kernel.kind),
-            optimization_level: Some(env!("YABS_ENGINE_OPT_LEVEL").into()),
-            sha256_kernel: Some(ShaKernel::detect().name.into()),
-            single_warmup_ms: warmup_ms,
-            multi_warmup_ms: warmup_ms,
-            single_window_ms,
-            multi_window_ms,
-            multi_throughput_cv_pct: multi.cv.map_or(
-                Metric::Unavailable(UnavailReason::InsufficientSamples),
-                Metric::Measured,
-            ),
-            single_slice_scores: single_rates
-                .iter()
-                .map(|rate| rate / NATIVE_OPS_PER_INDEX_PT)
-                .collect(),
-            multi_slice_scores: multi_rates
-                .iter()
-                .map(|rate| rate / NATIVE_OPS_PER_INDEX_PT)
-                .collect(),
-        }),
+        method: Some(method),
+        ..result
     };
 
     (result, tel_report)
@@ -616,5 +614,17 @@ mod tests {
             checksum = checksum.rotate_left(1) ^ native;
         }
         assert_eq!(checksum, 0x2613466e67284c78);
+    }
+
+    #[test]
+    fn single_worker_scalar_window_produces_valid_throughput_slices() {
+        let placement = CpuPlacement { harness_cpu: None, workload_cpus: Vec::new(), threads: 1 };
+        let isolation = IsolationMode::SharedLightweight { reason: "scalar test".into() };
+        let (report, elapsed) = run_multicore_window(
+            0x5941_4253, DotKernel::scalar(), 2, 0, &SystemFingerprint::default(), &isolation, &placement,
+        );
+        let rates = multi_slice_rates(&report);
+        assert!(elapsed >= 2000 && !rates.is_empty());
+        assert!(rates.iter().all(|rate| rate.is_finite() && *rate > 0.0));
     }
 }

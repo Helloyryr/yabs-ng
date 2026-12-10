@@ -157,6 +157,26 @@ fn dedirock_jitter_and_storage_findings_drive_separate_advice() {
 }
 
 #[test]
+fn capped_multi_core_keeps_single_core_grade_with_watch_health() {
+    use yabs_core::bench_model::{StageExecution, StageState};
+
+    let mut report: ReportV1 = serde_json::from_str(MACOS).unwrap();
+    report.cpu.single_core_score = 4780.0;
+    report.cpu.multi_core_score = 0.0;
+    report.cpu.method = None;
+    report.stability = Default::default();
+    report.timings.stages.push(StageExecution {
+        stage: "cpu".into(), state: StageState::BudgetCapped, elapsed_ms: 6800,
+    });
+    let verdict = evaluate(&report);
+    assert_eq!(verdict.scorecard.cpu.grade.as_str(), "S");
+    assert_eq!(verdict.scorecard.cpu.health, HealthStatus::Watch);
+    assert!(verdict.watches.iter().any(|watch|
+        watch == "Multi-core CPU benchmark did not complete (wall-clock cap reached)"
+    ));
+}
+
+#[test]
 fn capped_disk_preparation_does_not_claim_a_throughput_workload() {
     use yabs_core::bench_model::{StageExecution, StageState};
     let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();

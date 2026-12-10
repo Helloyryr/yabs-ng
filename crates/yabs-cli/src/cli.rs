@@ -209,6 +209,8 @@ pub enum Commands {
     },
     /// Compare two benchmark reports or detect performance regressions
     Diff(DiffArgs),
+    /// Export the built-in endpoints as a v1 network manifest without probing them
+    NetCatalog,
     /// Verify artifact SHA256 or Ed25519-signed component manifest (zero-trust gate)
     Verify {
         #[arg(long)]

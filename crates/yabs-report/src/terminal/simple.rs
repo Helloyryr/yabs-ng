@@ -44,11 +44,19 @@ pub(super) fn render(
         sys.cpu.model_name,
         crate::format::cpu_topology(sys)
     );
-    let mut single = format!("Single {:.0}", cpu.single_core_score);
+    let single_missing = cpu.single_core_score <= 0.0;
+    let cpu_capped = report.cpu_budget_capped();
+    let mut single = if single_missing && cpu_capped {
+        "Single N/A (capped)".into()
+    } else {
+        format!("Single {:.0}", cpu.single_core_score)
+    };
     if let Some(cv) = cpu.sc_cv_pct {
         single.push_str(&format!(" (±{cv:.1}%)"));
     }
-    let mut multi = if cpu.threads_used == 0 {
+    let mut multi = if report.multi_core_capped() {
+        "Multi N/A (capped)".into()
+    } else if cpu.threads_used == 0 {
         "Multi N/A".into()
     } else {
         let phase = if cpu.threads_used == 1 && cpu.effective_score_scale().geekbench_label().is_none() {
@@ -78,7 +86,7 @@ pub(super) fn render(
     }
     let scores = format!("{single}{}{multi}", ctx.sep);
     let mut cpu_rows = vec![("CPU", cpu_spec.as_str())];
-    if cpu.single_core_score <= 0.0 {
+    if single_missing && !cpu_capped {
         cpu_rows.push(("", "Benchmark unavailable"));
     } else if multi_has_room && visible_width(&scores) <= score_width {
         cpu_rows.push(("", &scores));

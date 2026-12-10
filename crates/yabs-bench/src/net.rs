@@ -7,9 +7,11 @@ use std::time::{Duration, Instant};
 use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe, NetworkTransferFailure, TcpRttStats};
 use yabs_core::rating::{UNVERIFIED_NETWORK, UNVERIFIED_NETWORK_TRANSFER};
 
+mod catalog;
 mod http;
 mod manifest;
 pub use crate::net_mirrors::{default_regional_mirrors, RegionalMirror};
+pub use catalog::builtin_net_manifest;
 pub use manifest::{validate_manifest_source, ManifestSource};
 use manifest::{Node, Protocol};
 
@@ -83,7 +85,8 @@ pub fn run_network_with_updates(
             .as_deref()
             .or_else(|| command_exists("iperf3").then_some("iperf3"))
     };
-    let nodes = match &cfg.manifest {
+    let mut result = NetworkBenchResult::default();
+    let regional_nodes = match &cfg.manifest {
         Some(source) => match manifest::load(source) {
             Ok(m) => m.nodes,
             Err(error) => {
@@ -94,11 +97,18 @@ pub fn run_network_with_updates(
                 }
             }
         },
-        None => default_nodes(cfg.reduced, cfg.rtt_only || iperf.is_some()),
+        None => {
+            probe_http_sources(&catalog::http_sources(), cfg, deadline, &mut result, &mut update);
+            if cfg.rtt_only || iperf.is_some() {
+                catalog::regional_sources(cfg.reduced)
+            } else {
+                Vec::new()
+            }
+        }
     };
 
     let mut groups: Vec<Vec<Node>> = Vec::new();
-    for node in nodes {
+    for node in regional_nodes {
         if let Some(group) = groups
             .iter_mut()
             .find(|group| group[0].region == node.region)
@@ -108,7 +118,6 @@ pub fn run_network_with_updates(
             groups.push(vec![node]);
         }
     }
-    let mut result = NetworkBenchResult::default();
     for group in groups {
         let mut outcome = None;
         for (index, node) in group.iter().take(2).enumerate() {
@@ -136,9 +145,7 @@ pub fn run_network_with_updates(
             }
         }
         if let Some(probe) = outcome {
-            result.iperf3_used |= probe.engine.as_deref() == Some("iperf3");
-            result.nodes.push(probe);
-            update(result.clone());
+            publish_probe(&mut result, probe, &mut update);
         }
     }
     if !result.nodes.iter().any(|node| node.reachable) {
@@ -152,37 +159,42 @@ pub fn run_network_with_updates(
     result
 }
 
-fn default_nodes(reduced: bool, include_iperf: bool) -> Vec<Node> {
-    let mut nodes = vec![Node {
-        region: "Global".into(),
-        provider: "Cloudflare (anycast)".into(),
-        protocol: Protocol::Https,
-        host: None,
-        port: None,
-        url: Some("https://speed.cloudflare.com/__down?bytes=25000000".into()),
-        upload_url: Some("https://speed.cloudflare.com/__up".into()),
-        ipv4: None,
-        ipv6: None,
-    }];
-    if include_iperf {
-        nodes.extend(
-            default_regional_mirrors(reduced)
-                .into_iter()
-                .flatten()
-                .map(|node| Node {
-                    region: node.region.into(),
-                    provider: node.provider.into(),
-                    protocol: Protocol::Iperf3,
-                    host: Some(node.host.into()),
-                    port: Some(node.port_min),
-                    url: None,
-                    upload_url: None,
-                    ipv4: None,
-                    ipv6: None,
-                }),
-        );
+fn publish_probe(
+    result: &mut NetworkBenchResult,
+    probe: NetworkNodeProbe,
+    update: &mut impl FnMut(NetworkBenchResult),
+) {
+    result.iperf3_used |= probe.engine.as_deref() == Some("iperf3");
+    result.nodes.push(probe);
+    result.unverified = result.nodes.iter().all(|node| !node.reachable).then_some(true);
+    update(result.clone());
+}
+
+fn probe_http_sources(
+    sources: &[Node],
+    cfg: &NetBenchConfig,
+    deadline: Instant,
+    result: &mut NetworkBenchResult,
+    update: &mut impl FnMut(NetworkBenchResult),
+) {
+    for (index, node) in sources.iter().enumerate() {
+        if is_aborted() || time_left(deadline).is_zero() {
+            break;
+        }
+        let mut probe = measure_node(node, cfg, None, deadline);
+        probe.failover_used = index > 0;
+        // Only the primary offers upload. A backup keeps its own throughput
+        // and provider, even if the primary already measured one direction.
+        let sufficient = if cfg.rtt_only {
+            probe.reachable
+        } else {
+            probe.recv_mbps.is_some() && (probe.send_mbps.is_some() || node.upload_url.is_none())
+        };
+        publish_probe(result, probe, update);
+        if sufficient {
+            break;
+        }
     }
-    nodes
 }
 
 fn measure_node(
@@ -518,14 +530,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_http_is_one_anycast_endpoint_and_iperf_adds_regional_groups() {
-        let built_in = default_nodes(true, false);
-        assert_eq!(built_in.len(), 1);
+    fn built_in_catalog_has_independent_http_sources_and_regional_iperf() {
+        let built_in = catalog::http_sources();
+        assert_eq!(built_in.len(), 3);
         assert_eq!(built_in[0].region, "Global");
         assert_eq!(built_in[0].provider, "Cloudflare (anycast)");
         assert_eq!(built_in[0].protocol, Protocol::Https);
+        assert!(built_in[0].upload_url.is_some());
+        assert!(built_in[1..].iter().all(|node| node.upload_url.is_none()));
+        let hosts: std::collections::BTreeSet<_> =
+            built_in.iter().map(|node| node.endpoint().unwrap().0).collect();
+        assert_eq!(hosts.len(), built_in.len());
         for (reduced, expected_regions) in [(true, 3), (false, 5)] {
-            let routes = default_nodes(reduced, true);
+            let routes = catalog::regional_sources(reduced);
             assert_eq!(
                 routes.iter().filter(|node| node.protocol == Protocol::Iperf3)
                     .map(|node| &node.region).collect::<std::collections::BTreeSet<_>>().len(),

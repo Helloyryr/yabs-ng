@@ -426,10 +426,15 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         }) {
             budget.mark_last_skipped();
         }
-        Some(result.unwrap_or_else(|| MemoryBenchResult {
+        let mut memory = result.unwrap_or_else(|| MemoryBenchResult {
             skipped_reason: Some(stage_failure(&budget, "Memory")),
             ..Default::default()
-        }))
+        });
+        if budget.last_state() == Some(StageState::BudgetCapped) && memory.skipped_reason.is_some() {
+            memory.unavailable_reason = Some(UnavailReason::BudgetExceeded);
+            memory.skipped_reason = Some(memory.budget_cap_reason().into());
+        }
+        Some(memory)
     };
     let memory_ms = mem_t0.elapsed().as_millis() as u64;
 

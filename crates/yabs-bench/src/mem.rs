@@ -465,7 +465,11 @@ pub fn run_memory_with_updates(
         latency,
     });
     let mut partial = result.clone();
-    partial.skipped_reason = Some("Memory bandwidth did not complete; latency samples retained".into());
+    partial.skipped_reason = Some(if partial.has_latency_samples() {
+        "Memory bandwidth did not complete; latency samples retained"
+    } else {
+        "Memory bandwidth did not complete"
+    }.into());
     update(partial);
     if !is_aborted() {
         match measure_bandwidth(threads, cfg.workload_cpus, array_bytes, cfg.seed) {
@@ -485,7 +489,7 @@ pub fn run_memory_with_updates(
             }
         }
     } else {
-        result.skipped_reason = Some("Memory wall-clock budget reached; latency samples retained".into());
+        result.skipped_reason = Some(result.budget_cap_reason().into());
         result.unavailable_reason = Some(yabs_core::metric::UnavailReason::BudgetExceeded);
     }
     result

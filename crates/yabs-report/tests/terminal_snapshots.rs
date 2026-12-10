@@ -1364,6 +1364,126 @@ fn v084_full_fixture() -> ReportV1 {
 }
 
 #[test]
+fn seven_second_run_displays_capped_cpu_without_zero_scores() {
+    use yabs_core::bench_model::{Confidence, CpuMethod, NativeCpuKernel, StageExecution, StageState};
+    use yabs_core::metric::UnavailReason;
+
+    let mut report = v084_full_fixture();
+    report.cpu = CpuBenchResult {
+        engine: "native_full".into(),
+        score_label: "Native Index · NEON".into(),
+        threads_used: 12,
+        single_core_score: 4780.0,
+        single_core_ops_per_sec: 4_780_000.0,
+        sc_cv_pct: Some(0.1),
+        sc_iqr_pct: Some(0.1),
+        confidence: Some(Confidence::High),
+        duration_secs: 30,
+        method: Some(CpuMethod {
+            native_kernel: Some(NativeCpuKernel::Neon),
+            optimization_level: Some("3".into()),
+            sha256_kernel: None,
+            single_warmup_ms: 800,
+            multi_warmup_ms: 0,
+            single_window_ms: 6000,
+            multi_window_ms: 0,
+            multi_throughput_cv_pct: Metric::default(),
+            single_slice_scores: vec![4780.0; 24],
+            multi_slice_scores: Vec::new(),
+        }),
+        ..Default::default()
+    };
+    let stale_memory_reason = "Memory wall-clock budget reached; latency samples retained";
+    report.memory = Some(MemoryBenchResult {
+        unavailable_reason: Some(UnavailReason::BudgetExceeded),
+        skipped_reason: Some(stale_memory_reason.into()),
+        ..Default::default()
+    });
+    report.disk.blocks.clear();
+    report.disk.latency_4k.clear();
+    report.disk.skipped_reason = Some("Disk wall-clock budget reached".into());
+    report.network = NetworkBenchResult { offline_skipped: true, ..Default::default() };
+    report.envelope.observer_cpu_overhead_pct = Metric::Unavailable(UnavailReason::InsufficientSamples);
+    report.stability = StabilityTelemetry::default();
+    report.telemetry_series.clear();
+    report.verdict.downgraded = false;
+    report.verdict.warnings.clear();
+    report.verdict.notes.clear();
+    report.verdict.scorecard.cpu.grade = Grade::S;
+    report.verdict.scorecard.cpu.health = HealthStatus::Watch;
+    report.verdict.scorecard.memory = SubScore { grade: Grade::Na, health: HealthStatus::Watch, detail: "ungraded".into() };
+    report.verdict.scorecard.disk = report.verdict.scorecard.memory.clone();
+    report.verdict.scorecard.network = SubScore { grade: Grade::Na, health: HealthStatus::Skip, detail: "offline".into() };
+    report.verdict.final_title = "Flagship · [WATCH] Usable with Caveats".into();
+    report.verdict.watches = vec!["Multi-core CPU benchmark did not complete (wall-clock cap reached)".into()];
+    report.verdict.recommended_uses = "Review Watch items before deploying latency-critical workloads".into();
+    report.timings = StageTimings {
+        preflight_ms: 30,
+        cpu_ms: 6830,
+        memory_ms: 12,
+        total_ms: 7000,
+        budget_capped: Some(true),
+        stages: [("cpu", 6830), ("memory", 12), ("disk", 0)].into_iter()
+            .map(|(stage, elapsed_ms)| StageExecution { stage: stage.into(), state: StageState::BudgetCapped, elapsed_ms })
+            .collect(),
+        ..Default::default()
+    };
+
+    let audit = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    assert!(audit.contains("Multi-Core N/A (capped)") && !audit.contains("Multi-Core 0.0"), "{audit}");
+    assert!(audit.contains("(Capped · 6.0s SC / 0ms MC)") && !audit.contains("(30.0s"), "{audit}");
+    assert!(audit.contains("24 slices") && audit.contains("0 slices"), "{audit}");
+    assert!(audit.contains("Overhead: N/A") && audit.contains("CPU [S · WATCH]"), "{audit}");
+    assert!(audit.contains("Memory wall-clock budget reached (no samples completed)"), "{audit}");
+    assert!(!audit.contains(stale_memory_reason));
+    assert_snapshot("full_cpu_capped_88.txt", &audit);
+
+    let simple = render_terminal_with_options(&report, &[], RenderOptions {
+        view: TerminalView::Simple,
+        ..RenderOptions::plain_default()
+    });
+    assert!(simple.contains("Multi N/A (capped)") && simple.contains("CPU [S · WATCH]"), "{simple}");
+
+    report.cpu.single_core_score = 0.0;
+    let simple = render_terminal_with_options(&report, &[], RenderOptions {
+        view: TerminalView::Simple,
+        ..RenderOptions::plain_default()
+    });
+    assert!(simple.contains("Single N/A (capped)") && simple.contains("Multi N/A (capped)"), "{simple}");
+}
+
+#[test]
+fn audit_custom_disk_size_keeps_the_view_badge() {
+    let mut report = v084_full_fixture();
+    report.envelope.run_profile = "Custom".into();
+    report.disk.test_file_size_mb = 32;
+    let audit = render_terminal_with_options(&report, &[], RenderOptions {
+        view: TerminalView::Audit,
+        ..RenderOptions::plain_default()
+    });
+    assert!(audit.lines().nth(1).unwrap().contains("[Audit · Custom]"), "{audit}");
+}
+
+#[test]
+fn capped_memory_announces_retained_latency_only_when_present() {
+    use yabs_core::metric::UnavailReason;
+
+    let mut report: ReportV1 = serde_json::from_str(include_str!("../../../schema/fixtures/linux-kvm.json")).unwrap();
+    report.envelope.run_profile = "Full".into();
+    let memory = report.memory.as_mut().unwrap();
+    memory.skipped_reason = Some("Memory wall-clock budget reached".into());
+    memory.unavailable_reason = Some(UnavailReason::BudgetExceeded);
+    assert!(!memory.method.as_ref().unwrap().latency.is_empty());
+    let audit = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    assert!(audit.contains("Memory wall-clock budget reached; latency samples retained"), "{audit}");
+
+    report.memory.as_mut().unwrap().method.as_mut().unwrap().latency.clear();
+    let audit = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    assert!(audit.contains("Memory wall-clock budget reached (no samples completed)"), "{audit}");
+    assert!(!audit.contains("latency samples retained"));
+}
+
+#[test]
 fn audit_hybrid_mode_uses_normalized_network_status_column() {
     let mut report = v084_full_fixture();
     report.network.nodes = [

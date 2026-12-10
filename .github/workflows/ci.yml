@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, codex/v0.8.0-metrology, codex/v0.8.1-survival, codex/v0.8.2-diff]
+    branches: [main, codex/v0.8.0-metrology, codex/v0.8.1-survival, codex/v0.8.2-diff, codex/v0.9.0-dev, 'verify/**']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -560,9 +560,83 @@ jobs:
           name: real-network-smoke
           path: ${{ runner.temp }}/real-network
 
-  arm64-native:
+  linux-e2e-full:
+    needs: test-and-repro
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:24.04
+            slug: ubuntu
+          - image: alpine:latest
+            slug: alpine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: yabs-ng-ci-dist
+          path: dist
+      - name: Exercise the complete offline report workflow
+        shell: bash
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y python3-jsonschema
+          chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
+          out="$RUNNER_TEMP/linux-e2e-full"
+          mkdir -p "$out"
+          docker pull "$IMAGE"
+          docker run --rm --pull never --network none --user "$(id -u):$(id -g)" \
+            -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
+            -v "$PWD/ops/run_linux_e2e.sh:/run-e2e.sh:ro" -v "$out:/out" \
+            "$IMAGE" sh /run-e2e.sh full /usr/local/bin/yabs-ng /out
+          /usr/bin/python3 ops/verify_linux_e2e.py full "$out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-e2e-full-${{ matrix.slug }}
+          path: ${{ runner.temp }}/linux-e2e-full
+
+  linux-e2e-constrained:
+    needs: test-and-repro
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: yabs-ng-ci-dist
+          path: dist
+      - name: Exercise Full with a 256 MiB memory limit and one-CPU quota
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y python3-jsonschema
+          chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
+          out="$RUNNER_TEMP/linux-e2e-constrained"
+          mkdir -p "$out"
+          docker pull ubuntu:24.04
+          docker run --rm --pull never --network none --cpus=1 --memory=256m --memory-swap=256m \
+            --user "$(id -u):$(id -g)" \
+            -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
+            -v "$PWD/ops/run_linux_e2e.sh:/run-e2e.sh:ro" -v "$out:/out" \
+            ubuntu:24.04 sh /run-e2e.sh constrained /usr/local/bin/yabs-ng /out
+          /usr/bin/python3 ops/verify_linux_e2e.py constrained "$out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-e2e-constrained
+          path: ${{ runner.temp }}/linux-e2e-constrained
+
+  aarch64-linux-smoke:
     needs: test-and-repro
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
       - name: Download built aarch64 static binary
@@ -571,23 +645,20 @@ jobs:
           name: yabs-ng-ci-dist
           path: dist
 
-      - name: Native ARM64 audit and schema
+      - name: Validate native ARM64 hardware discovery, workloads and CPU dispatch
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y python3-jsonschema
           chmod +x dist/yabs-ng-aarch64-unknown-linux-musl
-          YABS_WIDTH=88 ./dist/yabs-ng-aarch64-unknown-linux-musl run --audit --offline --skip-disk --cpu-secs 2 --color never --json-out "$RUNNER_TEMP/arm64-report.json" > "$RUNNER_TEMP/arm64-audit.txt"
-          grep -q aarch64 "$RUNNER_TEMP/arm64-audit.txt"
-          grep -q NEON "$RUNNER_TEMP/arm64-audit.txt"
-          /usr/bin/python3 ops/verify_report_contract.py "$RUNNER_TEMP/arm64-report.json" --terminal "$RUNNER_TEMP/arm64-audit.txt" --platform linux --native-kernel neon --strict-fields
+          out="$RUNNER_TEMP/aarch64-linux-smoke"
+          sh ops/run_linux_e2e.sh arm64 "$PWD/dist/yabs-ng-aarch64-unknown-linux-musl" "$out"
+          /usr/bin/python3 ops/verify_linux_e2e.py arm64 "$out"
       - uses: actions/upload-artifact@v4
         with:
-          name: arm64-native-report
-          path: |
-            ${{ runner.temp }}/arm64-report.json
-            ${{ runner.temp }}/arm64-audit.txt
+          name: aarch64-linux-smoke
+          path: ${{ runner.temp }}/aarch64-linux-smoke
 
   ci-summary:
     needs: [test-and-repro, distro-matrix]

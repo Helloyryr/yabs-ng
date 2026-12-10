@@ -86,6 +86,12 @@ pub fn run_inspect_env(seed: u64, probe_secs: u64, no_redact: bool) -> ExitCode 
     ExitCode::SUCCESS
 }
 
+pub fn run_net_catalog() -> ExitCode {
+    let manifest = yabs_bench::net::builtin_net_manifest();
+    println!("{}", serde_json::to_string_pretty(&manifest).unwrap());
+    ExitCode::SUCCESS
+}
+
 pub fn run_verify(
     file: Option<PathBuf>,
     sha256: Option<String>,
@@ -141,6 +147,7 @@ pub fn run_demo_verdict() -> ExitCode {
         single_score: 1920.0,
         cpu_max_cv_pct: None,
         unoptimized_cpu: false,
+        multi_core_capped: false,
         telemetry: &sample,
         has_avx2: true,
         is_shared_low_core: false,

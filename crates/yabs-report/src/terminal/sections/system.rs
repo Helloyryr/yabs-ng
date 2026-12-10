@@ -23,8 +23,6 @@ pub(crate) fn render_banner(out: &mut String, report: &ReportV1, ctx: &RenderCtx
         && !report.disk.blocks.is_empty()
     {
         audit_scope = "Full · Low RAM".into();
-    } else if ctx.full_audit && ctx.run_profile == "Quick" {
-        audit_scope = "Audit · Quick".into();
     } else if ctx.full_audit {
         let memory_measured = report.memory.as_ref().is_some_and(|memory| memory.skipped_reason.is_none());
         let disk_measured = !report.disk.blocks.is_empty() || !report.disk.latency_4k.is_empty();
@@ -41,6 +39,8 @@ pub(crate) fn render_banner(out: &mut String, report: &ReportV1, ctx: &RenderCtx
             }
             let scope = if modules.len() == 1 { "CPU-Only".into() } else { modules.join(" + ") };
             audit_scope = format!("Audit · {scope}");
+        } else if ctx.run_profile != "Full" {
+            audit_scope = format!("Audit · {}", ctx.run_profile);
         }
     }
     let run_profile = if !audit_scope.is_empty() {

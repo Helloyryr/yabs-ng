@@ -35,6 +35,7 @@ fn main() -> ExitCode {
             no_redact,
         } => commands::run_inspect_env(seed, probe_secs, no_redact),
         Commands::Diff(args) => diff::run(args),
+        Commands::NetCatalog => commands::run_net_catalog(),
         Commands::Verify {
             file,
             sha256,

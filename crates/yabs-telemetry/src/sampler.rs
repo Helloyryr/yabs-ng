@@ -9,6 +9,7 @@ use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::rating::CpuPsiBasis;
 
 pub const SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
+const MIN_OBSERVER_WINDOW_MS: u64 = 200;
 
 pub struct SamplerConfig {
     pub harness_cpu: Option<usize>,
@@ -57,8 +58,6 @@ pub fn start_isolated_sampler(
             let mut readers = HotReaders::open(cfg.cgroup_v2_dir.as_deref(), &cfg.monitor_cpus);
             let mut samples = Vec::with_capacity(cfg.expected_secs.min(3600) * 4);
 
-            let cpu_ns_start = yabs_pal::affinity::thread_cputime_ns();
-
             let mut prev_steal = readers.sample_steal_ticks();
             let sample_throttled = |readers: &mut HotReaders| {
                 if cfg.cpu_quota_unlimited {
@@ -76,6 +75,7 @@ pub fn start_isolated_sampler(
             let read_ops = || ops_counter.as_ref().map(|ops| ops.load(Ordering::Relaxed));
             let mut prev_ops = read_ops();
 
+            let cpu_ns_start = yabs_pal::affinity::thread_cputime_ns();
             let wall_start = Instant::now();
             let _ = ready.send(());
             let mut prev_tick = wall_start;
@@ -133,8 +133,11 @@ pub fn start_isolated_sampler(
             let last_psi_cpu = readers.sample_cpu_pressure();
             let (cpu_psi, basis) = pressure_pct(first_psi_cpu, last_psi_cpu, psi_start.elapsed());
             let cpu_ns_used = counter_delta(cpu_ns_start, yabs_pal::affinity::thread_cputime_ns());
-            let wall_ns = wall_start.elapsed().as_nanos().max(1) as f64;
-            let overhead_pct = cpu_ns_used.map(|ns| ns as f64 / wall_ns * 100.0);
+            let overhead_pct = observer_overhead(
+                cpu_ns_used,
+                wall_start.elapsed(),
+                samples.last().map(|sample| sample.elapsed_ms),
+            );
 
             let mut report = summarize(
                 samples,
@@ -150,6 +153,13 @@ pub fn start_isolated_sampler(
 
     let _ = wait_ready.recv();
     SamplerHandle { stop_flag, join }
+}
+
+fn observer_overhead(cpu_ns: Metric<u64>, elapsed: Duration, last_sample_ms: Option<u64>) -> Metric<f64> {
+    if last_sample_ms.is_none_or(|ms| ms < MIN_OBSERVER_WINDOW_MS) {
+        return Metric::Unavailable(UnavailReason::InsufficientSamples);
+    }
+    cpu_ns.map(|ns| ns as f64 / elapsed.as_nanos() as f64 * 100.0)
 }
 
 fn pressure_total(sample: Metric<CpuPressure>) -> Metric<u64> {
@@ -258,6 +268,18 @@ mod tests {
 #[cfg(test)]
 mod window_tests {
     use super::*;
+
+    #[test]
+    fn observer_overhead_requires_a_sampled_window() {
+        let cpu_ns = Metric::Measured(12_500_000);
+        let insufficient = Metric::Unavailable(UnavailReason::InsufficientSamples);
+        assert_eq!(observer_overhead(cpu_ns, Duration::ZERO, None), insufficient);
+        assert_eq!(observer_overhead(cpu_ns, Duration::from_secs(1), Some(199)), insufficient);
+        assert_eq!(
+            observer_overhead(cpu_ns, Duration::from_millis(250), Some(250)),
+            Metric::Measured(5.0)
+        );
+    }
 
     #[test]
     fn pressure_uses_window_totals_before_avg10_and_clamps() {

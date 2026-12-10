@@ -26,6 +26,10 @@ pub(super) fn evaluate(
         .map_or(HealthStatus::Pass, |signal| signal.2);
     let mut cpu_warn = contention == HealthStatus::Warn;
     let mut cpu_watch = contention == HealthStatus::Watch || ctx.unoptimized_cpu || ctx.single_score <= 0.0;
+    if ctx.multi_core_capped {
+        cpu_watch = true;
+        watches.push("Multi-core CPU benchmark did not complete (wall-clock cap reached)".into());
+    }
     if ctx.single_score <= 0.0 {
         watches.push("CPU measurement incomplete".into());
     }

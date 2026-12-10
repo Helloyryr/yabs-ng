@@ -11,6 +11,7 @@ pub struct RatingContext<'a> {
     pub single_score: f64,
     pub cpu_max_cv_pct: Option<f64>,
     pub unoptimized_cpu: bool,
+    pub multi_core_capped: bool,
     pub telemetry: &'a StabilityTelemetry,
     pub has_avx2: bool,
     pub is_shared_low_core: bool,

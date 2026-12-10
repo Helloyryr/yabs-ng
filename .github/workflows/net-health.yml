@@ -1,0 +1,29 @@
+name: Network endpoint health
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  net-health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install iperf3
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y iperf3
+      - name: Build the current network engine
+        run: cargo build --release --locked -p yabs-cli
+      - name: Check HTTP(S) and regional iperf3 endpoints
+        run: python3 ops/net_health.py target/release/yabs-ng "$RUNNER_TEMP/net-health" "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: net-health-reports
+          path: ${{ runner.temp }}/net-health

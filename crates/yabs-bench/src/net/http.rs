@@ -63,6 +63,7 @@ pub(super) fn download(url: &str, timeout: Duration, family: IpFamily) -> Result
     let mut response = agent(timeout, family)
         .get(url)
         .header("Accept-Encoding", "identity")
+        .header("Range", format!("bytes=0-{}", TRANSFER_LIMIT - 1))
         .call()
         .map_err(map_error)?;
     checked_status(response.status().as_u16())?;

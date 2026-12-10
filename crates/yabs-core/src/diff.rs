@@ -275,7 +275,11 @@ fn metrics(base: &ReportV1, target: &ReportV1, mode: Mode) -> Vec<MetricDiff> {
         ),
         metric(
             ("cpu.multi_core", "CPU Multi-Core", "pts"),
-            (positive(b.multi_core_score), positive(t.multi_core_score)),
+            pair(base, target, |report| {
+                (!report.multi_core_capped())
+                    .then(|| positive(report.cpu.multi_core_score))
+                    .flatten()
+            }),
             Rule::Higher(noise(b.mc_cv_pct, t.mc_cv_pct)),
             cpu_block.as_deref(),
         ),
