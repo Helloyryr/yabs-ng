@@ -1,8 +1,8 @@
-use super::{open_direct_rw, read_exact_at, AlignedBuf};
+use super::{open_direct_rw, read_exact_at, retry_buffered_io, AlignedBuf};
 use crate::cmd::is_aborted;
 use crate::prng::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -74,12 +74,19 @@ pub(super) fn select_profile(
 
 pub fn probe_storage(workdir: &Path, seed: u64) -> DiskEstimate {
     let probe = workdir.join("probe.bin");
-    let result = do_probe(&probe, seed).unwrap_or_default();
+    let result = do_probe(&probe, seed, open_direct_rw, |file, buf, offset, _| {
+        read_exact_at(file, buf, offset)
+    }).unwrap_or_default();
     let _ = std::fs::remove_file(probe);
     result
 }
 
-fn do_probe(path: &Path, seed: u64) -> std::io::Result<DiskEstimate> {
+fn do_probe(
+    path: &Path,
+    seed: u64,
+    open: impl FnOnce(&Path) -> std::io::Result<(File, bool)>,
+    mut read_at: impl FnMut(&File, &mut [u8], u64, bool) -> std::io::Result<()>,
+) -> std::io::Result<DiskEstimate> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     let mut rng = ChaCha8Rng::new(seed, 0x0D15_C500);
     let mut buf = AlignedBuf::new(64 * 1024);
@@ -99,16 +106,19 @@ fn do_probe(path: &Path, seed: u64) -> std::io::Result<DiskEstimate> {
     let write_mbps =
         (bytes > 0).then(|| bytes as f64 / started.elapsed().as_secs_f64().max(1e-6) / 1e6);
     drop(file);
-    let (reader, _) = open_direct_rw(path)?;
     let read_started = Instant::now();
-    let mut reads = 0_u64;
-    while bytes >= 4096 && !is_aborted() && Instant::now() < end {
-        let offset = (rng.next_u64() % (bytes / 4096)) * 4096;
-        read_exact_at(&reader, &mut buf[..4096], offset)?;
-        reads += 1;
-    }
-    let read_iops =
-        (reads > 0).then(|| reads as f64 / read_started.elapsed().as_secs_f64().max(1e-6));
+    let (_, direct, reads) = retry_buffered_io(path, open(path)?, |reader, direct| {
+        let mut reads = 0_u64;
+        while bytes >= 4096 && !is_aborted() && Instant::now() < end {
+            let offset = (rng.next_u64() % (bytes / 4096)) * 4096;
+            read_at(reader, &mut buf[..4096], offset, direct)?;
+            reads += 1;
+        }
+        Ok(reads)
+    })?;
+    // Cache hits cannot size a physical-disk workload.
+    let read_iops = (direct && reads > 0)
+        .then(|| reads as f64 / read_started.elapsed().as_secs_f64().max(1e-6));
     Ok(DiskEstimate {
         write_mbps,
         read_iops,
@@ -133,5 +143,27 @@ mod tests {
         assert!(!profile.adaptive_downscaled && profile.space_limited);
         assert!(!can_fit_disk_workload(80));
         assert_eq!(select_profile(slow, 256, false, false, 80).actual_mib, 0);
+    }
+
+    #[test]
+    fn probe_retries_einval_without_using_buffered_iops_as_a_disk_estimate() {
+        let work = super::super::DiskWorkdir::new(&std::env::temp_dir()).unwrap();
+        let path = work.path().join("probe.bin");
+        let mut rejected = 0;
+        let mut buffered_reads = 0;
+        let estimate = do_probe(&path, 7, |path| Ok((File::open(path)?, true)), |file, buf, offset, direct| {
+            if direct {
+                rejected += 1;
+                Err(std::io::Error::from_raw_os_error(libc::EINVAL))
+            } else {
+                buffered_reads += 1;
+                read_exact_at(file, buf, offset)
+            }
+        }).unwrap();
+        assert_eq!(rejected, 1);
+        assert!(buffered_reads > 0);
+        assert!(estimate.write_mbps.is_some_and(|value| value > 0.0));
+        assert_eq!(estimate.read_iops, None);
+        assert_eq!(select_profile(estimate, 256, false, false, 4096).speed_class, "unverified");
     }
 }

@@ -70,12 +70,12 @@ pub fn redact_system_fingerprint(fp: &mut SystemFingerprint) {
         .host
         .product_uuid
         .as_deref()
-        .map(|v| redact_identifier(v, "UUID"));
+        .map(|_| "[REDACTED_UUID]".into());
     fp.host.bios_serial = fp
         .host
         .bios_serial
         .as_deref()
-        .map(|v| redact_identifier(v, "SERIAL"));
+        .map(|_| "[REDACTED_SERIAL]".into());
     fp.cgroup_v2_path = fp.cgroup_v2_path.as_deref().map(redact_cgroup_path);
 }
 
@@ -99,15 +99,19 @@ mod tests {
     }
 
     #[test]
-    fn redacts_uuid_serial_and_container_cgroup() {
-        assert_eq!(
-            redact_identifier("550e8400-e29b-41d4-a716-446655440000", "SERIAL"),
-            "[REDACTED_UUID]"
-        );
-        assert_eq!(
-            redact_identifier("SN-99887766", "SERIAL"),
-            "[REDACTED_SERIAL]"
-        );
+    fn redacts_aws_bios_serial_by_field_even_when_uuid_shaped() {
+        let mut system = SystemFingerprint::default();
+        for serial in ["ec2abcdef-1234-5678-abcd-123456789abc", "ec212345-6789-abcd-ef01-23456789abcd", "SN-99887766"] {
+            system.host.bios_serial = Some(serial.into());
+            system.host.product_uuid = Some("550e8400-e29b-41d4-a716-446655440000".into());
+            redact_system_fingerprint(&mut system);
+            assert_eq!(system.host.bios_serial.as_deref(), Some("[REDACTED_SERIAL]"));
+            assert_eq!(system.host.product_uuid.as_deref(), Some("[REDACTED_UUID]"));
+        }
+    }
+
+    #[test]
+    fn redacts_container_cgroup() {
         assert_eq!(
             redact_cgroup_path("/sys/fs/cgroup/system.slice/docker-a1b2c3d4e5f60718293a.scope"),
             "/sys/fs/cgroup/system.slice/[REDACTED_ID]"

@@ -1,7 +1,7 @@
 use super::primitives::{format_subscore_badge, render_kv_block, write_section_header};
 use super::RenderCtx;
 use crate::format::{
-    format_bw_mbps, format_lat_ms, memory_latency, net_direction, net_region, net_status,
+    format_bw_mbps, format_lat_ms, memory_latency, memory_status, net_direction, net_note, net_region, net_status,
     virt_environment,
 };
 use crate::style::visible_width;
@@ -108,8 +108,8 @@ pub(super) fn render(
     };
     write(out, "Contention", &[contention_summary(&report.stability, jitter.as_deref())]);
     if let Some(mem) = &report.memory {
-        if let Some(reason) = &mem.skipped_reason {
-            write(out, "Memory", std::slice::from_ref(reason));
+        if let Some(reason) = memory_status(report) {
+            write(out, "Memory", &[reason.into()]);
         } else {
             let mut metrics = vec![format!("Copy {:.2} GB/s", mem.seq_copy_gbps)];
             if mem.l3_bypassed != Some(true) {
@@ -129,13 +129,17 @@ pub(super) fn render(
         write(out, "Disk", &disk);
     }
     if !report.network.offline_skipped {
-        if report.network.unverified == Some(true) {
-            if let Some(note) = &report.network.note {
-                write(out, "Network", std::slice::from_ref(note));
+        let note = net_note(&report.network);
+        if report.network.unverified == Some(true) || report.network.has_throughput() {
+            if let Some(note) = note {
+                write(out, "Network", &[note.into()]);
             }
         }
         for node in &report.network.nodes {
             let mut metrics = vec![net_region(node).to_owned()];
+            if node.is_download_only_fallback() {
+                metrics.push(node.provider.clone());
+            }
             if let Some(rtt) = node.rtt_ms {
                 metrics.push(format!("TCP {:.0} ms", rtt));
             }

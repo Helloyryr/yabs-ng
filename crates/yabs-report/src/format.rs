@@ -1,4 +1,4 @@
-use yabs_core::bench_model::{NetworkNodeProbe, NetworkTransferFailure};
+use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe, NetworkTransferFailure, ReportV1, StageState, DOWNLOAD_ONLY_FALLBACK_NOTE};
 use yabs_core::metric::{Metric, UnavailReason};
 pub fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
@@ -63,6 +63,140 @@ pub fn format_duration_ms(ms: u64) -> String {
     }
 }
 
+pub(crate) fn cpu_window_title(report: &ReportV1) -> String {
+    let cpu = &report.cpu;
+    if report.cpu_budget_capped() {
+        return cpu.method.as_ref().map_or_else(|| "Capped".into(), |method| {
+            format!(
+                "Capped · {} SC / {} MC",
+                format_duration_ms(method.single_window_ms),
+                format_duration_ms(method.multi_window_ms)
+            )
+        });
+    }
+    let duration = format_duration_ms(cpu.duration_secs * 1000);
+    if cpu.score_label.starts_with("Geekbench") {
+        format!("{duration} Official {} + 10s Jitter Probe", cpu.score_label)
+    } else {
+        format!("{duration} Seeded Deterministic Suite")
+    }
+}
+
+pub(crate) fn cpu_score_text(score: f64, capped: bool, precision: usize) -> String {
+    if capped {
+        "N/A (capped)".into()
+    } else if score.is_finite() {
+        format!("{score:.precision$}")
+    } else {
+        "N/A".into()
+    }
+}
+
+pub(crate) fn execution_phases(report: &ReportV1) -> [String; 5] {
+    let timings = &report.timings;
+    let recorded = |name| timings.stages.iter().rev().find(|stage| stage.stage == name)
+        .map_or(0, |stage| stage.elapsed_ms);
+    let phase = |name, millis: u64, legacy_skip| {
+        let state = timings.stage_state(name);
+        let elapsed = format_duration_ms(millis.max(recorded(name)));
+        if state == Some(StageState::BudgetCapped) || (name == "disk" && report.disk_budget_capped()) {
+            format!("{elapsed} (capped)")
+        } else if state == Some(StageState::Skipped) || (state.is_none() && legacy_skip) {
+            "skip".into()
+        } else {
+            elapsed
+        }
+    };
+    [
+        phase("preflight", timings.preflight_ms, false),
+        phase("cpu", timings.cpu_ms, false),
+        phase("memory", timings.memory_ms, report.memory.as_ref().is_none_or(|m| m.skipped_reason.is_some())),
+        phase(
+            "disk",
+            timings.disk_ms.max(recorded("disk_probe").saturating_add(recorded("disk"))),
+            report.disk.skipped_reason.is_some(),
+        ),
+        phase("network", timings.network_ms, report.network.offline_skipped),
+    ]
+}
+
+pub(crate) fn memory_status(report: &ReportV1) -> Option<&str> {
+    let memory = report.memory.as_ref()?;
+    let reason = memory.skipped_reason.as_deref();
+    let capped = report.timings.stage_state("memory") == Some(StageState::BudgetCapped)
+        || memory.unavailable_reason == Some(UnavailReason::BudgetExceeded)
+        || reason.is_some_and(|text| text.starts_with("Memory wall-clock budget reached"));
+    if capped && (reason.is_some() || memory.seq_copy_gbps <= 0.0) {
+        Some(memory.budget_cap_reason())
+    } else {
+        reason
+    }
+}
+
+pub(crate) fn network_mode(report: &ReportV1) -> &'static str {
+    let uploaded = report.cpu.engine.contains("--upload") || report.cpu.result_url.is_some();
+    if report.network.offline_skipped {
+        if uploaded { "Local-GB (GB-Upload)" } else { "Offline-First (No-Upload)" }
+    } else if report.network.used_iperf3() && report.network.used_http() {
+        if uploaded { "Net-Hybrid (GB-Upload)" } else { "Net-Hybrid" }
+    } else if report.network.used_iperf3() {
+        if uploaded { "Net-iperf3 (GB-Upload)" } else { "Net-iperf3 (No-Upload)" }
+    } else if report.network.has_throughput() {
+        "Net-HTTP(S)"
+    } else if uploaded {
+        "Net-RTT (GB-Upload)"
+    } else {
+        "Net-RTT (No-Upload)"
+    }
+}
+
+pub(crate) fn official_result_link(url: &str) -> String {
+    let text = escape_html(url);
+    if url.starts_with("https://browser.geekbench.com/")
+        && !url.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        format!("<a href=\"{text}\">{text}</a>")
+    } else {
+        text
+    }
+}
+
+pub(crate) fn profile_badge(report: &ReportV1, profile: &str, audit: bool) -> String {
+    let full = profile.starts_with("Full");
+    if full && (report.timings.has_budget_cap() || report.disk_budget_capped()) {
+        return "Full · Capped".into();
+    }
+    if let Some(geekbench) = report.cpu.effective_score_scale().geekbench_label() {
+        return if audit { format!("Audit · {geekbench}") } else { geekbench.into() };
+    }
+    if audit {
+        if full && report.preflight.cpu_engine == "native_lite" && !report.disk.blocks.is_empty() {
+            return "Full · Low RAM".into();
+        }
+        let memory_measured = report.memory.is_some() && memory_status(report).is_none();
+        let disk_measured = !report.disk.blocks.is_empty() || !report.disk.latency_4k.is_empty();
+        if !memory_measured || !disk_measured {
+            let mut modules = vec!["CPU"];
+            if memory_measured { modules.push("Mem"); }
+            if disk_measured { modules.push("Disk"); }
+            if !report.network.offline_skipped { modules.push("Net"); }
+            let scope = if modules.len() == 1 { "CPU-Only".into() } else { modules.join(" + ") };
+            return format!("Audit · {scope}");
+        }
+        return if profile == "Full" { profile.into() } else { format!("Audit · {profile}") };
+    }
+    if report.memory.is_none()
+        && report.verdict.scorecard.disk.health == yabs_core::rating::HealthStatus::Skip
+        && report.network.offline_skipped
+    {
+        "CPU-Only".into()
+    } else if full {
+        "Standard".into()
+    } else {
+        "Quick".into()
+    }
+}
+
 pub fn format_net_mbps(mbps: Option<f64>) -> String {
     match mbps {
         Some(v) if v >= 1_000.0 => format!("{:.2} Gbps", v / 1_000.0),
@@ -72,7 +206,7 @@ pub fn format_net_mbps(mbps: Option<f64>) -> String {
 }
 
 pub(crate) fn net_region(node: &NetworkNodeProbe) -> &str {
-    if node.region == "Global" && node.provider.eq_ignore_ascii_case("Cloudflare (anycast)") {
+    if node.is_default_http_primary() {
         "Global (Anycast)"
     } else {
         &node.region
@@ -80,6 +214,9 @@ pub(crate) fn net_region(node: &NetworkNodeProbe) -> &str {
 }
 
 pub(crate) fn net_status(node: &NetworkNodeProbe) -> &'static str {
+    if node.is_download_only_fallback() {
+        return "download-only";
+    }
     let has_rtt = node.has_tcp_rtt();
     match node.status.as_str() {
         status if status.starts_with("ok") || status.starts_with("rtt") => "ok",
@@ -88,6 +225,16 @@ pub(crate) fn net_status(node: &NetworkNodeProbe) -> &'static str {
         "Timeout" | "timeout" => "timeout",
         _ if has_rtt => "transfer failed",
         _ => "unreachable",
+    }
+}
+
+pub(crate) fn net_note(network: &NetworkBenchResult) -> Option<&str> {
+    if network.nodes.iter().any(NetworkNodeProbe::is_download_only_fallback) {
+        Some(DOWNLOAD_ONLY_FALLBACK_NOTE)
+    } else if !network.has_throughput() {
+        network.note.as_deref()
+    } else {
+        None
     }
 }
 

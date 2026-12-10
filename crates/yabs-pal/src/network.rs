@@ -54,19 +54,18 @@ fn unavailable<T>(error: io::Error) -> Metric<T> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn is_egress_interface(name: &str) -> bool {
+    name != "lo" && ![
+        "docker", "br-", "veth", "virbr", "cni", "flannel", "cali", "podman", "tailscale", "wg",
+    ].iter().any(|prefix| name.starts_with(prefix))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn select_egress_mtu(mut links: Vec<InterfaceMtu>, defaults: &[String]) -> Vec<InterfaceMtu> {
     if links.iter().any(|link| defaults.contains(&link.interface)) {
         links.retain(|link| defaults.contains(&link.interface));
     } else {
-        links.retain(|link| {
-            link.interface != "lo"
-                && ![
-                    "docker", "br-", "veth", "virbr", "cni", "flannel", "cali", "podman", "tailscale",
-                    "wg",
-                ]
-                .iter()
-                .any(|prefix| link.interface.starts_with(prefix))
-        });
+        links.retain(|link| is_egress_interface(&link.interface));
     }
     links.sort_by(|a, b| a.interface.cmp(&b.interface));
     links.dedup_by(|a, b| a.interface == b.interface);
@@ -98,18 +97,25 @@ fn linux_default_interface(routes: &str, ipv6: bool) -> Option<String> {
             const UP: u32 = 0x0001;
             const REJECT: u32 = 0x0200;
             let flags = u32::from_str_radix(flags, 16).ok()?;
-            (interface != "lo" && flags & (UP | REJECT) == UP).then_some((metric, interface))
+            (is_egress_interface(interface) && flags & (UP | REJECT) == UP)
+                .then_some((metric, interface))
         })
         .min()
         .map(|(_, interface)| interface.to_owned())
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn linux_egress_defaults(ipv4_routes: &str, ipv6_routes: &str) -> Vec<String> {
+    [linux_default_interface(ipv4_routes, false), linux_default_interface(ipv6_routes, true)]
+        .into_iter().flatten().collect()
+}
+
 #[cfg(target_os = "linux")]
 fn active_mtu() -> Metric<Vec<InterfaceMtu>> {
-    let defaults: Vec<_> = [("/proc/net/route", false), ("/proc/net/ipv6_route", true)]
-        .into_iter()
-        .filter_map(|(path, ipv6)| linux_default_interface(&std::fs::read_to_string(path).ok()?, ipv6))
-        .collect();
+    let defaults = linux_egress_defaults(
+        &std::fs::read_to_string("/proc/net/route").unwrap_or_default(),
+        &std::fs::read_to_string("/proc/net/ipv6_route").unwrap_or_default(),
+    );
     let entries = match std::fs::read_dir("/sys/class/net") {
         Ok(entries) => entries,
         Err(error) => return unavailable(error),
@@ -204,5 +210,25 @@ mod tests {
             "cali0", "podman0", "tailscale0", "wg0", "en0"]), &[]);
         assert_eq!(fallback.len(), 1);
         assert_eq!(fallback[0].interface, "en0");
+    }
+
+    #[test]
+    fn ipv6_only_default_selects_eth0_mtu_and_ignores_virtual_routes() {
+        let ipv4 = "Iface Destination Gateway Flags RefCnt Use Metric Mask\n\
+                    eth1 0000000A 00000000 0001 0 0 0 000000FF";
+        let ipv6 = "\
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000001 00000000 00000000 00000003 docker0\n\
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000002 00000000 00000000 00000003 lo\n\
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000064 00000000 00000000 00000003 eth0";
+        let defaults = linux_egress_defaults(ipv4, ipv6);
+        assert_eq!(defaults, ["eth0"]);
+        let selected = select_egress_mtu(
+            vec![InterfaceMtu { interface: "eth1".into(), mtu: 9000 },
+                 InterfaceMtu { interface: "eth0".into(), mtu: 1420 }],
+            &defaults,
+        );
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].interface, "eth0");
+        assert_eq!(selected[0].mtu, 1420);
     }
 }

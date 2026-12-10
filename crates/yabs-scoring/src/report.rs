@@ -24,12 +24,28 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         .map(|probe| probe.p99_ms)
         .reduce(f64::max);
     let net_max_retransmits = net_res.nodes.iter().filter_map(|n| n.retransmits).max();
+    // The built-in HTTP chain precedes the regional probes. A successful backup
+    // replaces failed attempts in that chain and covers a missing download,
+    // while an observed upload failure still counts as a transfer issue.
+    let recovered = match net_res.nodes.split_first() {
+        Some((primary, alternatives)) if primary.is_default_http_primary() => alternatives.iter()
+            .take_while(|node| node.failover_used)
+            .position(NetworkNodeProbe::is_download_only_fallback)
+            .map_or(0, |offset| offset + 1),
+        _ => 0,
+    };
+    let issue_nodes: Vec<_> = net_res.nodes.iter().enumerate()
+        .filter(|(index, node)| {
+            *index >= recovered || (node.reachable && node.recv_mbps.is_some())
+        })
+        .map(|(_, node)| node)
+        .collect();
     let (net_failed_nodes, net_partial_nodes) =
-        count_net_node_issues(&net_res.nodes, net_res.has_throughput());
+        count_net_node_issues(issue_nodes.iter().copied(), net_res.has_throughput());
     let saw_http = net_res.used_http();
     let mut net_partial_http_nodes = 0;
     let mut net_partial_iperf3_nodes = 0;
-    for node in net_res.nodes.iter().filter(|node| partial_throughput(node)) {
+    for node in issue_nodes.iter().copied().filter(|node| partial_throughput(node)) {
         if node.used_http() {
             net_partial_http_nodes += 1;
         } else if node.engine.as_deref() == Some("iperf3")
@@ -42,8 +58,11 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         net_res
             .nodes
             .iter()
-            .filter_map(|n| match (n.send_mbps, n.recv_mbps) {
+            .enumerate()
+            .filter_map(|(index, n)| match (n.send_mbps, n.recv_mbps) {
                 (Some(a), Some(b)) => Some((a + b) / 2.0),
+                (None, Some(b)) if n.is_download_only() => Some(b),
+                (Some(a), None) if index == 0 && recovered > 0 => Some(a),
                 (Some(a), None) | (None, Some(a)) => Some(a * 0.5),
                 (None, None) => None,
             })
@@ -123,13 +142,13 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         net_median_rtt_ms,
         net_max_retransmits,
         net_failed_nodes,
-        net_endpoint_failures: net_res.nodes.iter().filter(|node| {
+        net_endpoint_failures: issue_nodes.iter().filter(|node| {
             !node.reachable && matches!(node.status.as_str(), "NodeUnreachable" | "Busy" | "Timeout")
         }).count(),
         net_partial_nodes,
         net_partial_http_nodes,
         net_partial_iperf3_nodes,
-        net_total_nodes: net_res.nodes.len(),
+        net_total_nodes: issue_nodes.len(),
     })
 }
 
@@ -148,24 +167,21 @@ fn compute_median_f64(mut vals: Vec<f64>) -> Option<f64> {
 
 fn partial_throughput(node: &NetworkNodeProbe) -> bool {
     node.reachable
-        && node.status != "ok (download-only)"
+        && !node.is_download_only()
         && node.send_failure != Some(NetworkTransferFailure::NotConfigured)
         && node.recv_failure != Some(NetworkTransferFailure::NotConfigured)
         && (node.send_mbps.is_some() ^ node.recv_mbps.is_some())
 }
 
-fn count_net_node_issues(nodes: &[NetworkNodeProbe], throughput_used: bool) -> (usize, usize) {
-    let failed = nodes
-        .iter()
-        .filter(|n| !n.reachable || (throughput_used && n.send_mbps.is_none() && n.recv_mbps.is_none()
-            && n.engine.as_deref() != Some("tcp_rtt")))
-        .count();
-    let partial = if throughput_used {
-        nodes.iter().filter(|n| partial_throughput(n)).count()
-    } else {
-        0
-    };
-    (failed, partial)
+fn count_net_node_issues<'a>(
+    nodes: impl Iterator<Item = &'a NetworkNodeProbe>,
+    throughput_used: bool,
+) -> (usize, usize) {
+    nodes.fold((0, 0), |(failed, partial), node| {
+        let unavailable = !node.reachable || (throughput_used && node.send_mbps.is_none()
+            && node.recv_mbps.is_none() && node.engine.as_deref() != Some("tcp_rtt"));
+        (failed + usize::from(unavailable), partial + usize::from(throughput_used && partial_throughput(node)))
+    })
 }
 
 #[cfg(test)]
@@ -195,19 +211,19 @@ mod tests {
         };
 
         // RTT-only 模式：可达节点吞吐为 None 不应计为失败
-        let rtt_nodes = vec![
+        let rtt_nodes = [
             mk(true, None, None),
             mk(true, None, None),
             mk(false, None, None),
         ];
-        assert_eq!(count_net_node_issues(&rtt_nodes, false), (1, 0));
+        assert_eq!(count_net_node_issues(rtt_nodes.iter(), false), (1, 0));
 
         // iperf3 模式：双空（busy）计为 failed，单向（partial）计为 partial
-        let iperf_nodes = vec![
+        let iperf_nodes = [
             mk(true, None, Some(826.0)),
             mk(true, None, None),
             mk(true, Some(303.0), Some(7.0)),
         ];
-        assert_eq!(count_net_node_issues(&iperf_nodes, true), (1, 1));
+        assert_eq!(count_net_node_issues(iperf_nodes.iter(), true), (1, 1));
     }
 }

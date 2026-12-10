@@ -224,7 +224,7 @@ impl MemoryBenchResult {
         self.method.as_ref().map_or_else(
             || [self.l1_lat_ns, self.l2_lat_ns, self.l3_lat_ns, self.dram_lat_ns]
                 .into_iter().flatten().any(|ns| ns.is_finite() && ns > 0.0),
-            |method| !method.latency.is_empty(),
+            |method| method.latency.iter().any(|sample| sample.latency_ns.is_finite() && sample.latency_ns > 0.0),
         )
     }
 
@@ -435,6 +435,20 @@ pub struct NetworkNodeProbe {
 }
 
 impl NetworkNodeProbe {
+    pub fn is_default_http_primary(&self) -> bool {
+        self.region == "Global" && self.provider.eq_ignore_ascii_case("Cloudflare (anycast)")
+    }
+
+    pub fn is_download_only(&self) -> bool {
+        self.reachable && self.send_mbps.is_none() && self.recv_mbps.is_some()
+            && (self.send_failure == Some(NetworkTransferFailure::NotConfigured)
+                || self.status == "ok (download-only)")
+    }
+
+    pub fn is_download_only_fallback(&self) -> bool {
+        self.failover_used && self.is_download_only()
+    }
+
     pub fn used_http(&self) -> bool {
         matches!(self.engine.as_deref(), Some("http" | "https"))
     }
@@ -443,6 +457,8 @@ impl NetworkNodeProbe {
         self.rtt_ms.is_some() || self.rtt.is_some()
     }
 }
+
+pub const DOWNLOAD_ONLY_FALLBACK_NOTE: &str = "download-only fallback (upload not configured)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

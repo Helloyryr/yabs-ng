@@ -1,4 +1,4 @@
-use crate::format::{format_bytes, format_host_ip_display, format_metric, short_hash, virt_controls, virt_environment};
+use crate::format::{format_bytes, format_host_ip_display, format_metric, profile_badge, short_hash, virt_controls, virt_environment};
 use crate::terminal::primitives::{
     build_banner_title_line, style_profile_badge, wrap_ansi_text, write_banner_line, write_kv_plain,
     write_kv_segments, write_section_header,
@@ -13,48 +13,8 @@ pub(crate) fn render_banner(out: &mut String, report: &ReportV1, ctx: &RenderCtx
     let compact = ctx.compact;
     let st = ctx.st;
     let sep = ctx.sep.as_str();
-    let mut audit_scope = String::new();
-    if ctx.run_profile.starts_with("Full") && (report.timings.has_budget_cap() || report.disk_budget_capped()) {
-        audit_scope = "Full · Capped".into();
-    } else if let Some(geekbench) = report.cpu.effective_score_scale().geekbench_label() {
-        audit_scope = if ctx.full_audit { format!("Audit · {geekbench}") } else { geekbench.into() };
-    } else if ctx.full_audit && ctx.run_profile.starts_with("Full")
-        && report.preflight.cpu_engine == "native_lite"
-        && !report.disk.blocks.is_empty()
-    {
-        audit_scope = "Full · Low RAM".into();
-    } else if ctx.full_audit {
-        let memory_measured = report.memory.as_ref().is_some_and(|memory| memory.skipped_reason.is_none());
-        let disk_measured = !report.disk.blocks.is_empty() || !report.disk.latency_4k.is_empty();
-        if !memory_measured || !disk_measured {
-            let mut modules = vec!["CPU"];
-            if memory_measured {
-                modules.push("Mem");
-            }
-            if disk_measured {
-                modules.push("Disk");
-            }
-            if !report.network.offline_skipped {
-                modules.push("Net");
-            }
-            let scope = if modules.len() == 1 { "CPU-Only".into() } else { modules.join(" + ") };
-            audit_scope = format!("Audit · {scope}");
-        } else if ctx.run_profile != "Full" {
-            audit_scope = format!("Audit · {}", ctx.run_profile);
-        }
-    }
-    let run_profile = if !audit_scope.is_empty() {
-        &audit_scope
-    } else if ctx.full_audit {
-        ctx.run_profile.as_str()
-    } else if report.memory.is_none() && report.verdict.scorecard.disk.health == yabs_core::rating::HealthStatus::Skip
-        && report.network.offline_skipped {
-        "CPU-Only"
-    } else if ctx.run_profile.starts_with("Full") {
-        "Standard"
-    } else {
-        "Quick"
-    };
+    let badge = profile_badge(report, &ctx.run_profile, ctx.full_audit);
+    let run_profile = badge.as_str();
     let ts_banner = ctx.ts_banner.as_str();
     let uploaded = ctx.uploaded;
     let mode_str = ctx.mode_str;

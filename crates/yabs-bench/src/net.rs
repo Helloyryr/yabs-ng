@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe, NetworkTransferFailure, TcpRttStats};
+use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe, NetworkTransferFailure, TcpRttStats, DOWNLOAD_ONLY_FALLBACK_NOTE};
 use yabs_core::rating::{UNVERIFIED_NETWORK, UNVERIFIED_NETWORK_TRANSFER};
 
 mod catalog;
@@ -165,6 +165,9 @@ fn publish_probe(
     update: &mut impl FnMut(NetworkBenchResult),
 ) {
     result.iperf3_used |= probe.engine.as_deref() == Some("iperf3");
+    if probe.is_download_only_fallback() {
+        result.note = Some(DOWNLOAD_ONLY_FALLBACK_NOTE.into());
+    }
     result.nodes.push(probe);
     result.unverified = result.nodes.iter().all(|node| !node.reachable).then_some(true);
     update(result.clone());
@@ -532,7 +535,7 @@ mod tests {
     #[test]
     fn built_in_catalog_has_independent_http_sources_and_regional_iperf() {
         let built_in = catalog::http_sources();
-        assert_eq!(built_in.len(), 3);
+        assert_eq!(built_in.len(), 4);
         assert_eq!(built_in[0].region, "Global");
         assert_eq!(built_in[0].provider, "Cloudflare (anycast)");
         assert_eq!(built_in[0].protocol, Protocol::Https);

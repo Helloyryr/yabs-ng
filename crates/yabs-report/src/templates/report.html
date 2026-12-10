@@ -8,7 +8,9 @@
   :root {
     --bg: #0b1020; --surface: #121931; --surface-2: #192342;
     --border: #26335c; --text: #e6ecff; --muted: #93a3c8;
-    --accent: #60a5fa; --ok: #22c55e; --warn: #f59e0b; --danger: #ef4444;
+    --accent: #60a5fa; --ok: #22c55e; --danger: #ef4444;
+    --status-warn: #fca5a5; --status-watch: #fbbf24; --status-note: #94a3b8;
+    --watch-border: #d97706; --watch-bg: #372715;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans CJK SC", sans-serif;
   }
@@ -16,7 +18,9 @@
     :root {
       --bg: #f4f6fb; --surface: #ffffff; --surface-2: #f8fafd;
       --border: #dce3f0; --text: #111827; --muted: #52607a;
-      --accent: #2563eb; --ok: #16a34a; --warn: #d97706; --danger: #dc2626;
+      --accent: #2563eb; --ok: #15803d; --danger: #dc2626;
+      --status-warn: #b91c1c; --status-watch: #b45309; --status-note: #475569;
+      --watch-bg: #fffbeb;
     }
   }
   * { box-sizing: border-box; }
@@ -29,16 +33,26 @@
   .pill { font-size: 12px; font-family: var(--mono); padding: 4px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }
   .pill.safe { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
   .verdict { padding: 20px 24px; border-radius: 14px; border: 1px solid var(--border); background: var(--surface); margin-bottom: 18px; border-left: 6px solid {{VERDICT_COLOR}}; }
-  .verdict.downgraded { border-left-color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, var(--surface)); }
+  .verdict.downgraded { border-left-color: var(--danger); background: color-mix(in srgb, var(--danger) 5%, var(--surface)); }
   .verdict h1 { margin: 0 0 6px; font-size: 22px; }
   .verdict .meta { color: var(--muted); font-size: 14px; margin-bottom: 10px; }
-  .warn-list { margin: 10px 0 0; padding-left: 20px; color: var(--danger); font-size: 14px; }
+  .scorecard { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 8px 0; }
+  .score-badge { padding: 2px 8px; border: 1px solid currentColor; border-radius: 4px; color: var(--muted); font: 12px var(--mono); line-height: 1.5; }
+  .warn-list { margin: 10px 0 0; padding-left: 20px; font-size: 14px; }
+  .status-pass { color: var(--ok); }
+  .status-warn { color: var(--status-warn); }
+  .status-watch { color: var(--status-watch); }
+  .status-note { color: var(--status-note); }
+  .score-badge.status-watch { border-color: var(--watch-border); background: var(--watch-bg); }
   .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 18px; }
-  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 12px; margin-bottom: 18px; }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px; }
   .card h2 { margin: 0 0 12px; font-size: 15px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
-  .kpi-val { font-size: 26px; font-weight: 700; font-family: var(--mono); }
-  .kpi-label { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .kpi-stat + .kpi-stat { margin-top: 10px; }
+  .kpi-val { font-size: 26px; font-weight: 700; font-family: var(--mono); line-height: 1.2; overflow-wrap: anywhere; }
+  .kpi-val--pair { font-size: clamp(16px, 1.8vw, 20px); }
+  .kpi-val--text { font-size: 18px; line-height: 1.3; }
+  .kpi-label { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.4; overflow-wrap: anywhere; }
   table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
   th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
   th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
@@ -72,24 +86,24 @@
     {{WARNINGS_HTML}}
   </section>
 
+  {{PREFLIGHT_NOTES}}
+  <section class="card">
+    <h2>CPU benchmark · {{CPU_WINDOW_TITLE}}</h2>
+    {{CPU_RESULT_LINK}}
+  </section>
   <section class="grid-4">
     <div class="card">
-      <div class="kpi-val">{{SC_SCORE}}</div>
-      <div class="kpi-label">Single-Core ({{SCORE_LABEL}})</div>
+      {{SINGLE_KPI}}
     </div>
     <div class="card">
-      <div class="kpi-val">{{MC_SCORE}}</div>
-      <div class="kpi-label">Multi-Core ({{CPU_THREADS}}T · {{SCORE_LABEL}})</div>
+      {{MULTI_KPI}}
     </div>
     <div class="card">
-      <div class="kpi-val">{{STEAL_SUMMARY}}</div>
-      <div class="kpi-label">Avg / P95 CPU %Steal</div>
+      {{STEAL_KPI}}
     </div>
     <div class="card">
-      <div class="kpi-val">{{DECAY_SUMMARY}}</div>
-      <div class="kpi-label">Burst → Sustained Decay</div>
-      <div class="kpi-val">{{FLOOR_SUMMARY}}</div>
-      <div class="kpi-label">Throughput floor below P50</div>
+      {{DECAY_KPI}}
+      {{FLOOR_KPI}}
     </div>
   </section>
 

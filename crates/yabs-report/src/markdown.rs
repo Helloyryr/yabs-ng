@@ -1,4 +1,4 @@
-use crate::format::escape_html;
+use crate::format::{escape_html, official_result_link};
 use crate::terminal::{render_terminal_with_options, RenderOptions, TerminalView};
 use std::fmt::Write;
 use yabs_core::bench_model::ReportV1;
@@ -29,6 +29,9 @@ pub fn render_markdown(report: &ReportV1) -> String {
         for finding in verdict.warnings.iter().chain(&verdict.watches) {
             let _ = writeln!(out, "- {}", escape(finding));
         }
+    }
+    if let Some(url) = &report.cpu.result_url {
+        let _ = writeln!(out, "\nOfficial Geekbench result · {}", official_result_link(url));
     }
     let audit = render_terminal_with_options(
         report,

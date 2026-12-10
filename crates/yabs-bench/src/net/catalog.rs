@@ -16,6 +16,12 @@ pub(super) fn http_sources() -> Vec<Node> {
             None,
         ),
         (
+            "US-West",
+            "Vultr (Los Angeles)",
+            "https://lax-ca-us-ping.vultr.com/vultr.com.100MB.bin",
+            None,
+        ),
+        (
             "EU-West",
             "OVHcloud (Roubaix)",
             "https://lil1-rbx.speedtest.network.ovh.net/files/100Mb.dat",

@@ -638,28 +638,40 @@ fn create_incompressible_file(
     total_bytes: u64,
     pool: &AlignedBuf,
 ) -> std::io::Result<(File, bool)> {
-    let buffered = OpenOptions::new()
+    OpenOptions::new()
         .read(true)
         .write(true)
         .create_new(true)
         .open(path)?;
-    // A benchmark file can exceed the container's entire memory limit.
-    let (mut file, direct) = open_direct_rw(path)?;
-    match fill_disk_file(&mut file, total_bytes, pool, direct) {
-        // Some filesystems accept O_DIRECT during open but reject it during I/O.
-        #[cfg(target_os = "linux")]
-        Err(err)
-            if direct && matches!(err.raw_os_error(), Some(libc::EINVAL | libc::EOPNOTSUPP)) =>
-        {
+    let (file, direct, ()) = retry_buffered_io(path, open_direct_rw(path)?, |file, direct| {
+        fill_disk_file(file, total_bytes, pool, direct)
+    })?;
+    if !direct {
+        return Ok((file, false));
+    }
+    // Check the read side before selecting io_uring or recording direct I/O.
+    let mut sample = AlignedBuf::new(ALIGNMENT);
+    let (file, direct, ()) = retry_buffered_io(path, (file, direct), |file, _| {
+        read_exact_at(file, &mut sample, 0)
+    })?;
+    Ok((file, direct))
+}
+
+fn retry_buffered_io<T>(
+    path: &Path,
+    (mut file, direct): (File, bool),
+    mut operation: impl FnMut(&mut File, bool) -> std::io::Result<T>,
+) -> std::io::Result<(File, bool, T)> {
+    match operation(&mut file, direct) {
+        Err(error) if direct && error.raw_os_error().is_some_and(|code|
+            code == libc::EINVAL || code == libc::EOPNOTSUPP || code == libc::ENOTSUP
+        ) => {
             drop(file);
-            let mut buffered = buffered;
-            fill_disk_file(&mut buffered, total_bytes, pool, false)?;
-            Ok((buffered, false))
+            let mut buffered = OpenOptions::new().read(true).write(true).open(path)?;
+            let result = operation(&mut buffered, false)?;
+            Ok((buffered, false, result))
         }
-        result => {
-            drop(buffered);
-            result.map(|()| (file, direct))
-        }
+        result => result.map(|value| (file, direct, value)),
     }
 }
 
@@ -888,6 +900,32 @@ fn round2(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_io_einval_reopens_buffered_and_preserves_throughput() {
+        let work = DiskWorkdir::new(&std::env::temp_dir()).unwrap();
+        let path = work.path().join("buffered.bin");
+        let file = OpenOptions::new().read(true).write(true).create_new(true).open(&path).unwrap();
+        let pool = AlignedBuf::new(16 * 1024);
+        let mut attempts = Vec::new();
+        let (file, direct, ()) = retry_buffered_io(&path, (file, true), |f, direct| {
+            attempts.push(direct);
+            if direct {
+                Err(std::io::Error::from_raw_os_error(libc::EINVAL))
+            } else {
+                fill_disk_file(f, pool.len() as u64, &pool, false)
+            }
+        }).unwrap();
+        assert_eq!(attempts, [true, false]);
+        let (block, _) = run_mt_mixed_random_rw(
+            &file, pool.len() as u64, ("4K", ALIGNMENT), 7, &pool, 1, Duration::from_millis(40),
+        ).unwrap();
+        let report = native_report(4, direct, vec![block], Vec::new(), None, Metric::default());
+        assert!(report.engine.starts_with("native-buffered-mt"));
+        assert!(report.direct_io_requested);
+        assert!(!report.direct_io_effective);
+        assert!(report.skipped_reason.is_none());
+    }
 
     #[test]
     fn parses_fio_json_output_accurately() {

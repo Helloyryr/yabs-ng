@@ -5,7 +5,7 @@ mod table;
 #[cfg(test)]
 mod tests;
 
-use crate::format::{format_utc_banner_time, resolve_run_profile};
+use crate::format::{format_utc_banner_time, network_mode, resolve_run_profile};
 use crate::style::{
     detect_color_enabled, detect_terminal_width, ColorMode, Styler, MAX_RENDER_WIDTH,
     MIN_RENDER_WIDTH, NARROW_MIN_WIDTH,
@@ -93,27 +93,7 @@ pub fn render_terminal_with_options(
     let env = &report.envelope;
     let cpu = &report.cpu;
     let uploaded = cpu.engine.contains("--upload") || cpu.result_url.is_some();
-    let mode_str = if report.network.offline_skipped {
-        if uploaded {
-            "Local-GB (GB-Upload)"
-        } else {
-            "Offline-First (No-Upload)"
-        }
-    } else if report.network.used_iperf3() && report.network.used_http() {
-        if uploaded { "Net-Hybrid (GB-Upload)" } else { "Net-Hybrid" }
-    } else if report.network.used_iperf3() {
-        if uploaded {
-            "Net-iperf3 (GB-Upload)"
-        } else {
-            "Net-iperf3 (No-Upload)"
-        }
-    } else if report.network.has_throughput() {
-        "Net-HTTP(S)"
-    } else if uploaded {
-        "Net-RTT (GB-Upload)"
-    } else {
-        "Net-RTT (No-Upload)"
-    };
+    let mode_str = network_mode(report);
     let privacy_str = if env.redacted { "Redacted" } else { "Unredacted" };
 
     let run_profile = resolve_run_profile(report);

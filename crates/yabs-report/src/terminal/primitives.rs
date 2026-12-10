@@ -495,7 +495,7 @@ pub(crate) fn color_metric(st: Styler, val: f64, warn_at: f64, crit_at: f64, suf
 }
 
 pub(crate) fn color_net_status(st: Styler, status: &str) -> String {
-    if status.starts_with("ok") || status.starts_with("rtt") {
+    if status.starts_with("ok") || status.starts_with("rtt") || status == "download-only" {
         st.green(status)
     } else if status.contains("circuit") {
         st.bold_red(status)

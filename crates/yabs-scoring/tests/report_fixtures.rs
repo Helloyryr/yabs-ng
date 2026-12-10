@@ -193,6 +193,49 @@ fn capped_disk_preparation_does_not_claim_a_throughput_workload() {
 }
 
 #[test]
+fn successful_download_only_failover_recovers_missing_download_without_faking_upload() {
+    use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe, NetworkTransferFailure};
+
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    let backup = NetworkNodeProbe {
+        region: "US-West".into(), provider: "Vultr (Los Angeles)".into(), engine: Some("https".into()),
+        reachable: true, recv_mbps: Some(500.0), send_failure: Some(NetworkTransferFailure::NotConfigured),
+        status: "ok (download-only)".into(), failover_used: true, ..Default::default()
+    };
+    for (send, recv, health, detail) in [
+        (None, None, HealthStatus::Pass, "Median 500 Mbps"),
+        (Some(200.0), None, HealthStatus::Pass, "Median 350 Mbps"),
+        (None, Some(300.0), HealthStatus::Watch, "Median 325 Mbps"),
+    ] {
+        let primary = NetworkNodeProbe {
+            region: "Global".into(), provider: "Cloudflare (anycast)".into(),
+            engine: Some("https".into()), reachable: send.is_some() || recv.is_some(),
+            status: if send.is_none() && recv.is_none() { "NodeUnreachable" } else { "partial" }.into(),
+            send_mbps: send, recv_mbps: recv,
+            send_failure: send.is_none().then_some(NetworkTransferFailure::Timeout),
+            recv_failure: recv.is_none().then_some(NetworkTransferFailure::Timeout),
+            ..Default::default()
+        };
+        report.network = NetworkBenchResult { nodes: vec![primary, backup.clone()], ..Default::default() };
+        let verdict = evaluate(&report);
+        assert_eq!(verdict.scorecard.network.health, health, "{verdict:?}");
+        assert_eq!(verdict.scorecard.network.detail, detail);
+        assert_eq!(verdict.watches.iter().any(|watch| watch.contains("single-direction HTTP(S)")), health == HealthStatus::Watch);
+    }
+}
+
+#[test]
+fn buffered_disk_throughput_never_contributes_a_grade() {
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    assert!(report.disk.blocks.iter().any(|block| block.block_size == "4K" && block.read_iops > 0.0));
+    report.disk.direct_io_effective = false;
+    let verdict = evaluate(&report);
+    assert_eq!(verdict.scorecard.disk.grade.as_str(), "-");
+    assert_eq!(verdict.scorecard.disk.health, HealthStatus::Watch);
+    assert!(verdict.watches.iter().any(|line| line.contains("Direct-IO OFF") && line.contains("ungraded")));
+}
+
+#[test]
 fn http_partial_watch_names_http_instead_of_iperf() {
     use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe};
     let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();

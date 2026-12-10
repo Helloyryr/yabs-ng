@@ -1,11 +1,11 @@
-use crate::format::{format_bytes, format_duration_ms, format_metric, memory_bandwidth_scope, memory_latency, memory_region, thp_backing};
+use crate::format::{cpu_score_text, cpu_window_title, format_bytes, format_duration_ms, format_metric, memory_bandwidth_scope, memory_latency, memory_region, memory_status, thp_backing};
 use crate::terminal::primitives::{
     color_metric, compact_spaces, render_colored_sparkline, write_kv_plain, write_kv_segments,
     write_section_header,
 };
 use crate::terminal::RenderCtx;
 use std::fmt::Write;
-use yabs_core::bench_model::{Confidence, ReportV1, StageState};
+use yabs_core::bench_model::{Confidence, ReportV1};
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::rating::HealthStatus;
 
@@ -33,23 +33,7 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
     let flag_mark = |b: bool| if b { st.green("✔") } else { st.dim("✖") };
     let is_gb = cpu.score_label.starts_with("Geekbench");
 
-    let cpu_capped = report.cpu_budget_capped();
-    let suite_desc = if cpu_capped {
-        cpu.method.as_ref().map_or_else(|| "Capped".into(), |method| {
-            format!(
-                "Capped · {} SC / {} MC",
-                format_duration_ms(method.single_window_ms),
-                format_duration_ms(method.multi_window_ms)
-            )
-        })
-    } else {
-        let duration = format_duration_ms(cpu.duration_secs * 1000);
-        if is_gb {
-            format!("{duration} Official {} + 10s Jitter Probe", cpu.score_label)
-        } else {
-            format!("{duration} Seeded Deterministic Suite")
-        }
-    };
+    let suite_desc = cpu_window_title(report);
     write_section_header(
         out,
         width,
@@ -102,17 +86,18 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
     );
 
     let multi_capped = report.multi_core_capped();
-    let single_score = if cpu_capped && cpu.single_core_score <= 0.0 {
-        st.dim("N/A (capped)")
-    } else {
-        st.bold_cyan(&format!("{:.1}", cpu.single_core_score))
+    let single_capped = report.cpu_budget_capped() && cpu.single_core_score <= 0.0;
+    let score = |value, capped| {
+        let text = cpu_score_text(value, capped, 1);
+        if capped { st.dim(&text) } else { st.bold_cyan(&text) }
     };
+    let single_score = score(cpu.single_core_score, single_capped);
     let multi_score = if multi_capped {
-        st.dim("N/A (capped)")
+        score(cpu.multi_core_score, true)
     } else {
         format!(
             "{} ({}T)",
-            st.bold_cyan(&format!("{:.1}", cpu.multi_core_score)),
+            score(cpu.multi_core_score, false),
             cpu.threads_used
         )
     };
@@ -293,14 +278,7 @@ pub(crate) fn render_memory(out: &mut String, report: &ReportV1, ctx: &RenderCtx
     let Some(mem) = &report.memory else { return };
 
     write_section_header(out, width, compact, st, "▸ MEMORY BANDWIDTH & WORKING-SET LATENCY");
-    if let Some(reason) = &mem.skipped_reason {
-        let reason = if report.timings.stage_state("memory") == Some(StageState::BudgetCapped)
-            || mem.unavailable_reason == Some(UnavailReason::BudgetExceeded)
-        {
-            mem.budget_cap_reason()
-        } else {
-            reason
-        };
+    if let Some(reason) = memory_status(report) {
         write_kv_plain(out, width, compact, st, "Bandwidth", reason, |s| st.dim(s));
     } else {
         write_kv_segments(out, width, compact, st, "Throughput", &[

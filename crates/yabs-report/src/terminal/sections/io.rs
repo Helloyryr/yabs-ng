@@ -1,6 +1,6 @@
 use crate::format::{
     format_bw_mbps, format_iops, format_lat_ms, format_metric, format_retransmits,
-    net_direction, net_region, net_status,
+    net_direction, net_note, net_region, net_status,
 };
 use crate::terminal::primitives::{
     color_net_status, wrap_ansi_text, write_kv_plain, write_kv_segments, write_section_header,
@@ -193,6 +193,9 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
         let _ = writeln!(out);
         return;
     }
+    if let Some(note) = net_note(&report.network) {
+        write_kv_plain(out, width, compact, st, "Note         ", note, |text| st.dim(text));
+    }
     if throughput {
         if compact {
             render_net_compact_cards(out, width, st, true, &report.network.nodes);
@@ -240,11 +243,6 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
             }
         }
     } else {
-        if let Some(note) = &report.network.note {
-            write_kv_plain(out, width, compact, st, "Note         ", note, |s| {
-                st.dim(s)
-            });
-        }
         if compact {
             render_net_compact_cards(out, width, st, false, &report.network.nodes);
         } else {

@@ -1,9 +1,12 @@
 use crate::format::{
-    cpu_topology, escape_html, format_bw_mbps, format_bytes, format_duration_ms, format_iops, format_lat_ms,
-    format_metric, memory_bandwidth_scope, memory_latency, memory_region, net_direction, net_status, resolve_run_profile, short_hash, thp_backing, virt_controls, virt_environment,
+    cpu_score_text, cpu_topology, cpu_window_title, escape_html, execution_phases, format_bw_mbps,
+    format_bytes, format_duration_ms, format_iops, format_lat_ms, format_metric,
+    memory_bandwidth_scope, memory_latency, memory_region, memory_status, net_direction, net_note, net_region,
+    net_status, network_mode, official_result_link, profile_badge, resolve_run_profile, short_hash, thp_backing,
+    virt_controls, virt_environment,
 };
 use std::fmt::Write;
-use yabs_core::bench_model::{ReportV1, TelemetryPoint};
+use yabs_core::bench_model::{ReportV1, StageState, TelemetryPoint};
 use yabs_core::envelope::IsolationMode;
 use yabs_core::rating::{HealthStatus, SubScore, Tier};
 
@@ -22,26 +25,6 @@ pub fn render_html(report: &ReportV1) -> String {
         Tier::Flagship | Tier::Apex => "#f97316",
     };
 
-    let uploaded = cpu.engine.contains("--upload") || cpu.result_url.is_some();
-    let mode_badge = if report.network.offline_skipped {
-        if uploaded {
-            "Local-GB · GB-Upload"
-        } else {
-            "Offline-First · Zero-Upload"
-        }
-    } else if report.network.iperf3_used {
-        if uploaded {
-            "Net-iperf3 · GB-Upload"
-        } else {
-            "Net-iperf3 · Zero-Upload"
-        }
-    } else if report.network.has_throughput() {
-        "Net-HTTP(S)"
-    } else if uploaded {
-        "Net-RTT · GB-Upload"
-    } else {
-        "Net-RTT · Zero-Upload"
-    };
     let privacy_badge = if env.redacted {
         "Privacy: Redacted"
     } else {
@@ -55,11 +38,11 @@ pub fn render_html(report: &ReportV1) -> String {
     };
 
     let fmt_badge = |name: &str, sub: &SubScore| -> String {
-        let color = match sub.health {
-            HealthStatus::Pass => "#22c55e",
-            HealthStatus::Watch => "#f59e0b",
-            HealthStatus::Warn => "#ef4444",
-            HealthStatus::Skip => "#64748b",
+        let class = match sub.health {
+            HealthStatus::Pass => "status-pass",
+            HealthStatus::Watch => "status-watch",
+            HealthStatus::Warn => "status-warn",
+            HealthStatus::Skip => "",
         };
         let label = if sub.health == HealthStatus::Skip {
             format!("{name}: SKIP")
@@ -67,13 +50,13 @@ pub fn render_html(report: &ReportV1) -> String {
             format!("{name}: {} · {}", sub.grade.as_str(), sub.status_label())
         };
         format!(
-            "<span class=\"mono\" style=\"display:inline-block;margin:2px 6px 2px 0;padding:2px 8px;border:1px solid {color};border-radius:4px;color:{color};font-size:12px\">{}</span>",
+            "<span class=\"score-badge {class}\">{}</span>",
             escape_html(&label)
         )
     };
     let sc = &report.verdict.scorecard;
     let mut warnings_html = format!(
-        "<div style=\"margin:8px 0\">{}{}{}{}</div>",
+        "<div class=\"scorecard\">{}{}{}{}</div>",
         fmt_badge("CPU", &sc.cpu),
         fmt_badge("MEM", &sc.memory),
         fmt_badge("DISK", &sc.disk),
@@ -82,14 +65,17 @@ pub fn render_html(report: &ReportV1) -> String {
     if !report.verdict.warnings.is_empty() || !report.verdict.watches.is_empty() || !report.verdict.notes.is_empty() {
         warnings_html.push_str("<ul class=\"warn-list\">");
         for w in &report.verdict.warnings {
-            let _ = write!(warnings_html, "<li><strong>[WARN]</strong> {}</li>", escape_html(w));
+            let _ = write!(warnings_html, "<li class=\"status-warn\"><strong>[WARN]</strong> {}</li>", escape_html(w));
         }
         for w in &report.verdict.watches {
             let _ = write!(
                 warnings_html,
-                "<li style=\"color:#fbbf24\"><strong>[WATCH]</strong> {}</li>",
+                "<li class=\"status-watch\"><strong>[WATCH]</strong> {}</li>",
                 escape_html(w)
             );
+        }
+        for note in &report.verdict.notes {
+            let _ = write!(warnings_html, "<li class=\"status-note\"><strong>[NOTE]</strong> {}</li>", escape_html(note));
         }
         warnings_html.push_str("</ul>");
     }
@@ -110,7 +96,45 @@ pub fn render_html(report: &ReportV1) -> String {
         let _ = write!(disk_title, " · Fallback: native-direct-mt ({reason})");
     }
 
-    let profile_badge = resolve_run_profile(report);
+    let profile_badge = profile_badge(report, &resolve_run_profile(report), true);
+    let multi_capped = report.multi_core_capped();
+    let single_capped = report.cpu_budget_capped() && cpu.single_core_score <= 0.0;
+    let multi_label = if multi_capped {
+        cpu.score_label.clone()
+    } else {
+        format!("{}T · {}", cpu.threads_used, cpu.score_label)
+    };
+    let single_kpi = render_kpi(
+        &format!("Single-Core ({})", cpu.score_label),
+        &[("", cpu_score_text(cpu.single_core_score, single_capped, 1))],
+    );
+    let multi_kpi = render_kpi(
+        &format!("Multi-Core ({multi_label})"),
+        &[("", cpu_score_text(cpu.multi_core_score, multi_capped, 1))],
+    );
+    let steal_kpi = render_kpi(
+        "Avg / P95 CPU %Steal",
+        &[("Avg", pct(st.avg_steal_pct)), ("P95", pct(st.p95_steal_pct))],
+    );
+    let decay_kpi = render_kpi(
+        "Burst → Sustained Decay",
+        &[("", pct(cpu.burst_to_sustained_decay_pct))],
+    );
+    let floor_kpi = render_kpi(
+        "Throughput floor below P50",
+        &[("", pct(st.sustained_p95_floor_drop_pct))],
+    );
+    let result_link = cpu.result_url.as_deref().map_or_else(String::new, |url| {
+        format!("<p>Official Geekbench result · {}</p>", official_result_link(url))
+    });
+    let mut preflight_notes = String::new();
+    if !report.preflight.notes.is_empty() {
+        preflight_notes.push_str("<section class=\"card\"><h2>Preflight notes</h2><ul>");
+        for note in &report.preflight.notes {
+            let _ = write!(preflight_notes, "<li>{}</li>", escape_html(note));
+        }
+        preflight_notes.push_str("</ul></section>");
+    }
 
     REPORT_TEMPLATE
         .replace("{{TITLE_SUFFIX}}", &escape_html(&env.timestamp_utc))
@@ -119,7 +143,7 @@ pub fn render_html(report: &ReportV1) -> String {
         .replace("{{TIMESTAMP_UTC}}", &escape_html(&env.timestamp_utc))
         .replace("{{PRNG_SEED}}", &format!("{:#010x}", env.prng_seed))
         .replace("{{BINARY_SHA_SHORT}}", &escape_html(&short_hash(&env.binary_sha256)))
-        .replace("{{MODE_BADGE}}", mode_badge)
+        .replace("{{MODE_BADGE}}", network_mode(report))
         .replace("{{PRIVACY_BADGE}}", privacy_badge)
         .replace("{{ISOLATION_BADGE}}", &escape_html(&iso_badge))
         .replace("{{VERDICT_COLOR}}", tier_color)
@@ -131,16 +155,14 @@ pub fn render_html(report: &ReportV1) -> String {
         .replace("{{TIER_NAME}}", &escape_html(&report.verdict.tier_name))
         .replace("{{RECOMMENDED_USES}}", &escape_html(&report.verdict.recommended_uses))
         .replace("{{WARNINGS_HTML}}", &warnings_html)
-        .replace("{{SCORE_LABEL}}", &escape_html(&cpu.score_label))
-        .replace("{{SC_SCORE}}", &format_optional_number(Some(cpu.single_core_score), |v| format!("{v:.1}")))
-        .replace("{{MC_SCORE}}", &format_optional_number(Some(cpu.multi_core_score), |v| format!("{v:.1}")))
-        .replace("{{CPU_THREADS}}", &cpu.threads_used.to_string())
-        .replace(
-            "{{STEAL_SUMMARY}}",
-            &format!("{} / {}", pct(st.avg_steal_pct), pct(st.p95_steal_pct)),
-        )
-        .replace("{{DECAY_SUMMARY}}", &pct(cpu.burst_to_sustained_decay_pct))
-        .replace("{{FLOOR_SUMMARY}}", &pct(st.sustained_p95_floor_drop_pct))
+        .replace("{{PREFLIGHT_NOTES}}", &preflight_notes)
+        .replace("{{CPU_WINDOW_TITLE}}", &escape_html(&cpu_window_title(report)))
+        .replace("{{CPU_RESULT_LINK}}", &result_link)
+        .replace("{{SINGLE_KPI}}", &single_kpi)
+        .replace("{{MULTI_KPI}}", &multi_kpi)
+        .replace("{{STEAL_KPI}}", &steal_kpi)
+        .replace("{{DECAY_KPI}}", &decay_kpi)
+        .replace("{{FLOOR_KPI}}", &floor_kpi)
         .replace("{{SVG_TELEMETRY}}", &svg_telemetry)
         .replace("{{SVG_RADAR}}", &svg_radar)
         .replace("{{DISK_ENGINE}}", &escape_html(&disk_title))
@@ -148,6 +170,48 @@ pub fn render_html(report: &ReportV1) -> String {
         .replace("{{DISK_SECTION}}", &disk_section)
         .replace("{{NET_SECTION}}", &net_section)
         .replace("{{ENVELOPE_ROWS}}", &env_rows)
+}
+
+fn render_kpi(label: &str, readings: &[(&str, String)]) -> String {
+    let mut values = Vec::with_capacity(readings.len());
+    let mut reasons = Vec::new();
+    for (name, reading) in readings {
+        // Keep the formatter's reason vocabulary while separating it from the value.
+        if let Some(reason) = reading.strip_prefix("N/A (").and_then(|tail| tail.strip_suffix(')')) {
+            values.push("N/A");
+            reasons.push((*name, reason));
+        } else {
+            values.push(reading.as_str());
+        }
+    }
+    let detail = match reasons.as_slice() {
+        [] => String::new(),
+        [(_, first), rest @ ..]
+            if reasons.len() == readings.len() && rest.iter().all(|(_, reason)| reason == first) =>
+        {
+            escape_html(first)
+        }
+        reasons => reasons.iter()
+            .map(|(name, reason)| escape_html(&format!("{name}: {reason}")))
+            .collect::<Vec<_>>().join(" · "),
+    };
+    let value_style = if values.contains(&"N/A") {
+        " kpi-val--text"
+    } else if readings.len() > 1 {
+        " kpi-val--pair"
+    } else {
+        ""
+    };
+    let detail = if detail.is_empty() {
+        String::new()
+    } else {
+        format!("<span class=\"kpi-detail\"> · {detail}</span>")
+    };
+    format!(
+        "<div class=\"kpi-stat\"><div class=\"kpi-val{value_style}\">{}</div><div class=\"kpi-label\">{}{detail}</div></div>",
+        escape_html(&values.join(" / ")),
+        escape_html(label),
+    )
 }
 
 fn format_optional_number(value: Option<f64>, format: impl FnOnce(f64) -> String) -> String {
@@ -233,7 +297,7 @@ fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
             let y = y_steal(steal);
             let bottom = pad_t + plot_h;
             let height = (bottom - y).max(1.0);
-            let color = if steal > 5.0 { "#ef4444" } else { "#f59e0b" };
+            let color = if steal > 5.0 { "var(--status-warn)" } else { "var(--watch-border)" };
             let _ = write!(
                 steal_bars,
                 r#"<rect x="{:.1}" y="{:.1}" width="{bar_w:.1}" height="{height:.1}" fill="{color}" fill-opacity="0.38" rx="1.5"/>"#,
@@ -260,7 +324,7 @@ fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
          {steal_bars}\
          <path fill=\"none\" stroke=\"#60a5fa\" stroke-width=\"2.4\" d=\"{ops_path}\"/>\
          <text x=\"{pad_l}\" y=\"12\" fill=\"#60a5fa\" font-size=\"10\">{ops_label}</text>\
-         <text x=\"{r}\" y=\"12\" text-anchor=\"end\" fill=\"#f59e0b\" font-size=\"10\">{steal_label}</text>\
+         <text x=\"{r}\" y=\"12\" text-anchor=\"end\" fill=\"var(--status-watch)\" font-size=\"10\">{steal_label}</text>\
          <text x=\"{mid}\" y=\"{lbl_y}\" text-anchor=\"middle\" fill=\"#93a3c8\" font-size=\"10\">Elapsed Seconds (Samples: {raw_count})</text>\
          </svg>",
         b = pad_t + plot_h,
@@ -272,17 +336,15 @@ fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
 }
 
 fn render_radar_svg(report: &ReportV1) -> String {
+    let Some(scaling) = report.cpu.scaling().filter(|v| !report.multi_core_capped() && v.is_finite() && *v > 0.0) else {
+        return "<p>Capability profile requires a completed multi-worker CPU measurement.</p>".into();
+    };
     let cx = 200.0f64;
     let cy = 112.0f64;
     let radius = 78.0f64;
 
     let sc_norm = (report.cpu.single_core_score / 2800.0).clamp(0.08, 1.0);
-    let ideal_mc = report.cpu.single_core_score * (report.cpu.threads_used.max(1) as f64);
-    let mc_eff = if ideal_mc > 0.0 {
-        (report.cpu.multi_core_score / ideal_mc).clamp(0.1, 1.0)
-    } else {
-        0.5
-    };
+    let mc_eff = (scaling / report.cpu.threads_used as f64).clamp(0.1, 1.0);
     let cpu_health = report.verdict.scorecard.cpu.health;
     let stab_norm = match cpu_health {
         HealthStatus::Pass => 1.0,
@@ -350,23 +412,18 @@ fn render_memory_html(report: &ReportV1) -> String {
     let Some(mem) = &report.memory else {
         return String::new();
     };
-    if let Some(reason) = &mem.skipped_reason {
-        return format!(
-            "<section class=\"card\"><h2>Memory Bandwidth &amp; Cache Latency</h2><p class=\"mono\">Skipped: {}</p></section>",
-            escape_html(reason)
+    let mut body = String::from("<section class=\"card\"><h2>Memory bandwidth and working-set latency</h2>");
+    if let Some(reason) = memory_status(report) {
+        let _ = write!(body, "<p class=\"mono\">{}</p>", escape_html(reason));
+    } else {
+        let _ = write!(body,
+            "<p>{} threads · {} per array · {}</p><p>Read {:.2} GB/s · Write {:.2} GB/s · Copy {:.2} GB/s</p>",
+            mem.threads_used,
+            mem.method.as_ref().map_or_else(|| format!("{} MiB", mem.buffer_mb), |method| format_bytes(method.bytes_per_bandwidth_array)),
+            memory_bandwidth_scope(mem.l3_bypassed),
+            mem.seq_read_gbps, mem.seq_write_gbps, mem.seq_copy_gbps,
         );
     }
-    let mut body = format!(
-        r#"<section class="card"><h2>Memory bandwidth and working-set latency</h2>
-        <p>{} threads · {} per array · {}</p>
-        <p>Read {:.2} GB/s · Write {:.2} GB/s · Copy {:.2} GB/s</p>"#,
-        mem.threads_used,
-        mem.method.as_ref().map_or_else(|| format!("{} MiB", mem.buffer_mb), |method| format_bytes(method.bytes_per_bandwidth_array)),
-        memory_bandwidth_scope(mem.l3_bypassed),
-        mem.seq_read_gbps,
-        mem.seq_write_gbps,
-        mem.seq_copy_gbps,
-    );
     if let Some(method) = &mem.method {
         let _ = write!(body, "<p>Allocation budget {} · Array target {} · DRAM target {}</p>",
             format_bytes(method.allocation_budget_bytes),
@@ -456,7 +513,7 @@ fn render_net_html(report: &ReportV1) -> String {
             let _ = write!(
                 s,
                 "<tr><td>{}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
-                escape_html(&n.region),
+                escape_html(net_region(n)),
                 escape_html(&n.provider),
                 net_direction(n, n.send_mbps, n.send_failure),
                 net_direction(n, n.recv_mbps, n.recv_failure),
@@ -468,7 +525,7 @@ fn render_net_html(report: &ReportV1) -> String {
             let _ = write!(
                 s,
                 "<tr><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
-                escape_html(&n.region),
+                escape_html(net_region(n)),
                 escape_html(&n.provider),
                 escape_html(&n.host),
                 rtt,
@@ -477,6 +534,9 @@ fn render_net_html(report: &ReportV1) -> String {
         }
     }
     s.push_str("</tbody></table>");
+    if let Some(note) = net_note(&report.network) {
+        let _ = write!(s, "<p>{}</p>", escape_html(note));
+    }
     s
 }
 
@@ -485,28 +545,10 @@ fn render_envelope_rows(report: &ReportV1) -> String {
     let s = &report.system;
     let t = &report.timings;
     let timing_summary = if t.total_ms > 0 {
+        let [pre, cpu, mem, disk, net] = execution_phases(report);
         format!(
-            "Total {} (Preflight {}, CPU {}, Mem {}, Disk {}, Net {})",
+            "Total {} (Preflight {pre}, CPU {cpu}, Mem {mem}, Disk {disk}, Net {net})",
             format_duration_ms(t.total_ms),
-            format_duration_ms(t.preflight_ms),
-            format_duration_ms(t.cpu_ms),
-            if report.memory.as_ref().and_then(|m| m.skipped_reason.as_ref()).is_none()
-                && report.memory.is_some()
-            {
-                format_duration_ms(t.memory_ms)
-            } else {
-                "skipped".to_string()
-            },
-            if report.disk.skipped_reason.is_some() {
-                "skipped".to_string()
-            } else {
-                format_duration_ms(t.disk_ms)
-            },
-            if report.network.offline_skipped {
-                "skipped".to_string()
-            } else {
-                format_duration_ms(t.network_ms)
-            }
         )
     } else {
         "unavailable".to_string()
@@ -524,7 +566,6 @@ fn render_envelope_rows(report: &ReportV1) -> String {
             None => "N/A".into(),
         }),
         ("CPU topology", cpu_topology(s)),
-        ("CPU scaling", format_optional_number(report.cpu.scaling(), |v| format!("{v:.2}x"))),
         ("CPU variance", format!("Single CV {} · Multi CV {}",
             format_optional_number(report.cpu.sc_cv_pct, |v| format!("{v:.1}%")),
             format_optional_number(report.cpu.mc_cv_pct, |v| format!("{v:.1}%")))),
@@ -536,8 +577,9 @@ fn render_envelope_rows(report: &ReportV1) -> String {
         ("Observer Overhead", format_metric(e.observer_cpu_overhead_pct, true, |v| format!("{v:.4}%"))),
         (
             "Memory Bench",
-            match &report.memory {
-                Some(m) if m.skipped_reason.is_none() => format!(
+            match (&report.memory, memory_status(report)) {
+                (_, Some(reason)) => reason.into(),
+                (Some(m), None) => format!(
                     "R {:.2} / W {:.2} / C {:.2} GB/s | L1 {} / L2 {} / L3 {} / DRAM {}",
                     m.seq_read_gbps,
                     m.seq_write_gbps,
@@ -564,6 +606,12 @@ fn render_envelope_rows(report: &ReportV1) -> String {
             },
         ),
     ];
+    if let Some(ratio) = report.cpu.scaling().filter(|v| !report.multi_core_capped() && v.is_finite()) {
+        rows.push(("CPU scaling", format!("{ratio:.2}x")));
+    }
+    rows.extend(t.stages.iter().filter(|stage| stage.state == StageState::BudgetCapped).map(|stage| {
+        ("Wall-clock cap", format!("{} {} (capped)", stage.stage, format_duration_ms(stage.elapsed_ms)))
+    }));
     rows.extend([
         ("Report Schema", report.schema_version.clone()),
         ("Suite Revision", report.suite_revision.to_string()),
