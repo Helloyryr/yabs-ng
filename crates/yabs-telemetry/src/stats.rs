@@ -122,22 +122,6 @@ pub fn summarize(
     observer_cpu_overhead_pct: Metric<f64>,
     affinity_applied: bool,
 ) -> TelemetryReport {
-    summarize_with_freq_limit(
-        samples,
-        balloon_or_ksm_detected,
-        observer_cpu_overhead_pct,
-        affinity_applied,
-        None,
-    )
-}
-
-pub(crate) fn summarize_with_freq_limit(
-    samples: Vec<TelemetrySample>,
-    balloon_or_ksm_detected: bool,
-    observer_cpu_overhead_pct: Metric<f64>,
-    affinity_applied: bool,
-    scaling_max_mhz: Option<u32>,
-) -> TelemetryReport {
     let steals = observations(
         &samples,
         |s| s.steal_pct,
@@ -166,23 +150,21 @@ pub(crate) fn summarize_with_freq_limit(
             if values.len() < 2 {
                 return Metric::Unavailable(UnavailReason::InsufficientSamples);
             }
-            let quarter = values.len().div_ceil(4);
-            let baseline = scaling_max_mhz.unwrap_or_else(|| {
-                values[..quarter]
-                    .iter()
-                    .map(|&(mhz, _)| mhz)
-                    .max()
-                    .unwrap_or(0)
-            });
+            let baseline = values[..values.len().div_ceil(4)]
+                .iter()
+                .map(|&(mhz, _)| mhz)
+                .max()
+                .unwrap_or(0);
             if baseline == 0 {
                 return Metric::Unavailable(UnavailReason::InvalidData);
             }
-            let mut tail: Vec<_> = values[values.len() - quarter..]
+            // The final half retains a sustained dip even if the last slice recovers.
+            let mut tail: Vec<_> = values[values.len() / 2..]
                 .iter()
                 .map(|&(mhz, _)| f64::from(mhz))
                 .collect();
             tail.sort_by(f64::total_cmp);
-            let current = (tail[(tail.len() - 1) / 2] + tail[tail.len() / 2]) / 2.0;
+            let current = interpolated_quantile(&tail, 0.50);
             Metric::Measured((1.0 - current / f64::from(baseline)).max(0.0) * 100.0)
         },
     );
@@ -211,9 +193,12 @@ pub(crate) fn summarize_with_freq_limit(
             let (burst, sustained) = ops.split_at(burst_len);
             let early_avg = mean(burst);
             burst_ops_avg = Metric::Measured(early_avg);
-            if early_avg > 0.0 {
-                decay_pct = Metric::Measured((1.0 - mean(sustained) / early_avg).max(0.0) * 100.0);
-            }
+            let sustained_avg = mean(sustained);
+            decay_pct = if early_avg > 0.0 && early_avg >= sustained_avg {
+                Metric::Measured((1.0 - sustained_avg / early_avg) * 100.0)
+            } else {
+                Metric::Unavailable(UnavailReason::NotApplicable)
+            };
             sustained
         } else {
             &ops
@@ -302,6 +287,16 @@ mod tests {
             Metric::Measured(40.0)
         );
         assert_eq!(report.sustained_ops_p50, Metric::Measured(600.0));
+    }
+
+    #[test]
+    fn a_slower_early_phase_has_no_measurable_decay() {
+        let samples = (0..20)
+            .map(|i| sample(if i < 4 { 600 } else { 1000 }))
+            .collect();
+        let report = summarize(samples, false, Metric::default(), false);
+        assert_eq!(report.burst_ops_avg, Metric::Measured(600.0));
+        assert_eq!(report.summary.burst_to_sustained_decay_pct, Metric::Unavailable(UnavailReason::NotApplicable));
     }
 
     #[test]
@@ -412,8 +407,8 @@ mod frequency_regression {
     use super::*;
 
     #[test]
-    fn frequency_drop_uses_early_peak_and_tail_median() {
-        let rates = [3000, 2950, 2800, 2700, 2750, 2970, 2690, 2710];
+    fn debian_11_frequency_drop_uses_measured_peak_and_even_tail_median() {
+        let rates = [4100, 4078, 4099, 4099, 4099, 3699, 3599, 4099];
         let telemetry = rates
             .iter()
             .map(|&mhz| TelemetrySample {
@@ -427,6 +422,8 @@ mod frequency_regression {
             .freq_drop_pct
             .value()
             .unwrap();
-        assert!((actual - (1.0 - 2700.0 / 3000.0) * 100.0).abs() < 1e-10);
+        let expected = (1.0 - 3899.0 / 4100.0) * 100.0;
+        assert!((actual - expected).abs() < 1e-10);
+        println!("Debian 11: measured peak 4100 MHz, tail median 3899 MHz, drop {actual:.2}%");
     }
 }

@@ -25,6 +25,35 @@ pub struct ResolvedTools {
     _guard: Option<TempDirGuard>,
 }
 
+impl ResolvedTools {
+    pub fn executed(&self, started_programs: &[String]) -> Vec<ToolProvenance> {
+        [
+            ("fio", self.fio_bin.as_deref()),
+            ("iperf3", self.iperf3_bin.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(name, resolved_path)| {
+            if let Some(path) = resolved_path {
+                if started_programs.iter().any(|program| program == path) {
+                    return self.provenance.iter().find(|tool| tool.name == name).cloned();
+                }
+            }
+            // A worker can find a PATH fallback after preflight.
+            started_programs.iter().any(|program| program == name).then(|| {
+                let sha = which_program(name)
+                    .and_then(|path| compute_file_sha256(&path).ok())
+                    .unwrap_or_else(|| "unavailable".into());
+                ToolProvenance {
+                    name: name.into(),
+                    source: "local-path".into(),
+                    sha256: sha,
+                    verified: true,
+                }
+            })
+        })
+        .collect()
+    }
+}
 pub fn yabs_upstream_arch(rust_arch: &str) -> Option<&'static str> {
     match rust_arch {
         "x86_64" => Some("x64"),
@@ -176,5 +205,23 @@ mod tests {
         assert_eq!(yabs_upstream_arch("x86_64"), Some("x64"));
         assert_eq!(yabs_upstream_arch("aarch64"), Some("aarch64"));
         assert_eq!(yabs_upstream_arch("riscv64"), Some("riscv64"));
+    }
+
+    #[test]
+    fn provenance_requires_a_confirmed_launch() {
+        let resolved = ResolvedTools {
+            fio_bin: Some("/tools/fio".into()),
+            iperf3_bin: Some("/tools/iperf3".into()),
+            provenance: ["fio", "iperf3"].map(|name| ToolProvenance {
+                name: name.into(),
+                source: "fetched-ephemeral".into(),
+                sha256: "abc".into(),
+                verified: true,
+            }).to_vec(),
+            notes: Vec::new(),
+            _guard: None,
+        };
+        assert!(resolved.executed(&[]).is_empty());
+        assert_eq!(resolved.executed(&["/tools/iperf3".into()]), resolved.provenance[1..]);
     }
 }

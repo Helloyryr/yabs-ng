@@ -166,6 +166,7 @@ fn resolve_cgroup_v1_controller_dir(
 fn collect_cgroup_v2_snapshot(fs_root: &Path, dir: PathBuf) -> CgroupSnapshot {
     let cg_root = fs_root.join("sys/fs/cgroup");
     let mut cpu_quota_cores: Option<f64> = None;
+    let mut quota_dir = None;
     let mut unlimited_seen = false;
     let mut quota_unknown = false;
     let mut mem_limit_bytes: Option<u64> = None;
@@ -177,11 +178,22 @@ fn collect_cgroup_v2_snapshot(fs_root: &Path, dir: PathBuf) -> CgroupSnapshot {
     while let Some(curr) = cursor {
         match fs::read_to_string(curr.join("cpu.max")) {
             Ok(s) => match parse_cgroup_v2_quota(&s) {
-                Some(Some(q)) => cpu_quota_cores = Some(cpu_quota_cores.map_or(q, |prev| prev.min(q))),
+                Some(Some(q)) => {
+                    if cpu_quota_cores.is_none_or(|prev| q < prev) {
+                        cpu_quota_cores = Some(q);
+                        quota_dir = Some(curr.to_path_buf());
+                    }
+                }
                 Some(None) => unlimited_seen = true,
                 None => quota_unknown = true,
             },
-            Err(err) if curr == cg_root && err.kind() == std::io::ErrorKind::NotFound => {}
+            // The root and groups without a delegated CPU controller have no
+            // cpu.max. Keep walking, since a parent may still apply a quota.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound
+                && (curr == cg_root || cpu_controller_not_delegated(curr)) =>
+            {
+                unlimited_seen = true;
+            }
             _ => quota_unknown = true,
         }
         if let Ok(s) = fs::read_to_string(curr.join("memory.max")) {
@@ -217,7 +229,7 @@ fn collect_cgroup_v2_snapshot(fs_root: &Path, dir: PathBuf) -> CgroupSnapshot {
         .filter(|s| !s.is_empty());
 
     CgroupSnapshot {
-        v2_dir: Some(dir),
+        v2_dir: Some(quota_dir.unwrap_or(dir)),
         cpu_quota_cores,
         cpu_quota_unlimited: quota_unlimited(cpu_quota_cores, unlimited_seen, quota_unknown),
         mem_limit_bytes,
@@ -225,6 +237,14 @@ fn collect_cgroup_v2_snapshot(fs_root: &Path, dir: PathBuf) -> CgroupSnapshot {
         mem_headroom_bytes: if usage_hidden { None } else { mem_headroom_bytes },
         cpuset_effective,
     }
+}
+
+fn cpu_controller_not_delegated(dir: &Path) -> bool {
+    let delegation = dir
+        .parent()
+        .and_then(|parent| fs::read_to_string(parent.join("cgroup.subtree_control")).ok())
+        .or_else(|| fs::read_to_string(dir.join("cgroup.controllers")).ok());
+    delegation.is_some_and(|list| !list.split_whitespace().any(|controller| controller == "cpu"))
 }
 
 fn quota_unlimited(limit: Option<f64>, unlimited_seen: bool, unknown: bool) -> Option<bool> {
@@ -375,6 +395,44 @@ mod tests {
             parse_proc_self_cgroup_v2("0::/system.slice/docker.service\n"),
             Some("/system.slice/docker.service".to_string())
         );
+    }
+
+    #[test]
+    fn v2_leaf_without_cpu_controller_checks_ancestor_quotas() {
+        use yabs_core::metric::{Metric, UnavailReason};
+
+        let root = std::env::temp_dir().join(format!("yabs-cgroup-v2-fixture-{}", std::process::id()));
+        let mount = root.join("sys/fs/cgroup");
+        let parent = mount.join("system.slice");
+        let leaf = parent.join("guest.scope");
+        fs::create_dir_all(root.join("proc/self")).unwrap();
+        fs::create_dir_all(&leaf).unwrap();
+        fs::write(root.join("proc/self/cgroup"), "0::/system.slice/guest.scope\n").unwrap();
+        fs::write(mount.join("cgroup.controllers"), "cpu memory\n").unwrap();
+        fs::write(leaf.join("cgroup.controllers"), "memory\n").unwrap();
+        fs::write(leaf.join("cpu.stat"), "usage_usec 12345\n").unwrap();
+        fs::write(parent.join("cpu.max"), "max 100000\n").unwrap();
+
+        let cg = collect_cgroup_snapshot_from_root(&root);
+        assert_eq!(cg.cpu_quota_unlimited, Some(true));
+        assert_eq!(cg.cpu_quota_cores, None);
+        let layers = crate::virt::collect_with_cgroup(&root, &cg).layers.unwrap();
+        assert_eq!(layers.resource_controls.cgroup_throttled_period_pct, Metric::Unavailable(UnavailReason::NoCpuQuota));
+        fs::remove_file(leaf.join("cpu.stat")).unwrap();
+        assert_eq!(collect_cgroup_snapshot_from_root(&root).cpu_quota_unlimited, Some(true));
+
+        fs::write(parent.join("cpu.max"), "50000 100000\n").unwrap();
+        fs::write(parent.join("cpu.stat"), "nr_periods 10\nnr_throttled 2\nthrottled_usec 700\n").unwrap();
+        let cg = collect_cgroup_snapshot_from_root(&root);
+        assert_eq!(cg.cpu_quota_cores, Some(0.5));
+        assert_eq!(cg.cpu_quota_unlimited, Some(false));
+        assert_eq!(cg.v2_dir.as_deref(), Some(parent.as_path()));
+        let layers = crate::virt::collect_with_cgroup(&root, &cg).layers.unwrap();
+        assert_eq!(layers.resource_controls.cgroup_throttled_period_pct, Metric::Measured(20.0));
+
+        fs::write(parent.join("cpu.max"), "malformed\n").unwrap();
+        assert_eq!(collect_cgroup_snapshot_from_root(&root).cpu_quota_unlimited, None);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

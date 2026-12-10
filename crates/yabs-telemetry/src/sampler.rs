@@ -1,5 +1,5 @@
 use crate::reader::{CpuPressure, HotReaders};
-use crate::stats::{summarize_with_freq_limit, TelemetryReport, TelemetrySample};
+use crate::stats::{summarize, TelemetryReport, TelemetrySample};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -136,12 +136,11 @@ pub fn start_isolated_sampler(
             let wall_ns = wall_start.elapsed().as_nanos().max(1) as f64;
             let overhead_pct = cpu_ns_used.map(|ns| ns as f64 / wall_ns * 100.0);
 
-            let mut report = summarize_with_freq_limit(
+            let mut report = summarize(
                 samples,
                 cfg.balloon_or_ksm_detected,
                 overhead_pct,
                 affinity_applied,
-                readers.scaling_max_mhz,
             );
             report.summary.psi_cpu_some_pct = cpu_psi;
             report.summary.cpu_psi_basis = basis;

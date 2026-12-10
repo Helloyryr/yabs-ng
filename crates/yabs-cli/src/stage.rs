@@ -49,6 +49,7 @@ pub enum Work {
 pub struct Budget {
     deadline: Instant,
     pub stages: Vec<StageExecution>,
+    pub started_programs: Vec<String>,
 }
 
 impl Budget {
@@ -58,6 +59,7 @@ impl Budget {
         Self {
             deadline,
             stages: Vec::new(),
+            started_programs: Vec::new(),
         }
     }
 
@@ -87,7 +89,7 @@ impl Budget {
         } else if yabs_bench::cmd::is_aborted() {
             (None, StageState::Skipped)
         } else {
-            match supervise(work, start + allotted) {
+            match supervise(work, start + allotted, &mut self.started_programs) {
                 Ok(result) => result,
                 Err(err) => {
                     eprintln!("[yabs-ng] {name} worker: {err}");
@@ -135,11 +137,31 @@ struct Reply<T> {
     operation_limit_ms: Option<u64>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct ToolLaunch {
+    started_program: String,
+}
+
+fn read_reply<T: serde::de::DeserializeOwned>(
+    line: &[u8],
+    started_programs: &mut Vec<String>,
+) -> Option<Reply<T>> {
+    if let Ok(launch) = serde_json::from_slice::<ToolLaunch>(line) {
+        if !started_programs.contains(&launch.started_program) {
+            started_programs.push(launch.started_program);
+        }
+        None
+    } else {
+        serde_json::from_slice::<Reply<T>>(line).ok()
+    }
+}
+
 // Each stage has a separately killable process group. A blocked kernel I/O call
 // cannot keep the report collector waiting for a worker or a pipe to close.
 fn supervise<T: serde::de::DeserializeOwned>(
     work: Work,
     deadline: Instant,
+    started_programs: &mut Vec<String>,
 ) -> io::Result<(Option<T>, StageState)> {
     let budget_ms = deadline
         .saturating_duration_since(Instant::now())
@@ -147,13 +169,14 @@ fn supervise<T: serde::de::DeserializeOwned>(
     let request = serde_json::to_vec(&Request { budget_ms, work })?;
     let mut command = Command::new(std::env::current_exe()?);
     command.arg("__benchmark-worker");
-    supervise_child(command, request, deadline)
+    supervise_child(command, request, deadline, started_programs)
 }
 
 fn supervise_child<T: serde::de::DeserializeOwned>(
     mut command: Command,
     request: Vec<u8>,
     deadline: Instant,
+    started_programs: &mut Vec<String>,
 ) -> io::Result<(Option<T>, StageState)> {
     let mut child = command
         .stdin(Stdio::piped())
@@ -182,7 +205,7 @@ fn supervise_child<T: serde::de::DeserializeOwned>(
     let mut operation_deadline = None;
     loop {
         while let Ok(line) = receive.try_recv() {
-            if let Ok(message) = serde_json::from_slice::<Reply<T>>(&line) {
+            if let Some(message) = read_reply::<T>(&line, started_programs) {
                 operation_deadline = message
                     .operation_limit_ms
                     .map(|ms| Instant::now() + Duration::from_millis(ms));
@@ -208,7 +231,7 @@ fn supervise_child<T: serde::de::DeserializeOwned>(
                     .saturating_duration_since(Instant::now())
                     .min(Duration::from_millis(20)),
             ) {
-                if let Ok(message) = serde_json::from_slice::<Reply<T>>(&line) {
+                if let Some(message) = read_reply::<T>(&line, started_programs) {
                     reply = Some(message);
                 }
             }
@@ -238,6 +261,10 @@ fn reply_with_limit(result: impl Serialize, operation_limit_ms: Option<u64>) -> 
         result,
         operation_limit_ms,
     };
+    write_message(message)
+}
+
+fn write_message(message: impl Serialize) -> io::Result<()> {
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, &message)?;
     writeln!(out)?;
@@ -252,6 +279,11 @@ fn run_worker() -> io::Result<()> {
         200
     };
     yabs_bench::cmd::set_worker_budget(Duration::from_millis(budget_ms.saturating_sub(margin_ms)));
+    if matches!(work, Work::Disk { .. } | Work::Network(_)) {
+        yabs_bench::cmd::set_tool_launch_observer(|program| {
+            let _ = write_message(ToolLaunch { started_program: program.into() });
+        });
+    }
     match work {
         Work::Host {
             cwd,
@@ -347,12 +379,14 @@ mod tests {
         let mut command = Command::new("/bin/sh");
         command.args([
             "-c",
-            "printf '%s\\n' '{\"capped\":false,\"result\":4,\"operation_limit_ms\":75}'; sleep 4",
+            "printf '%s\\n' '{\"capped\":false,\"result\":4,\"operation_limit_ms\":75}' '{\"started_program\":\"/tmp/fio\"}'; sleep 4",
         ]);
         let start = Instant::now();
+        let mut programs = Vec::new();
         let (result, state) =
-            supervise_child::<u8>(command, Vec::new(), start + Duration::from_secs(2)).unwrap();
+            supervise_child::<u8>(command, Vec::new(), start + Duration::from_secs(2), &mut programs).unwrap();
         assert_eq!((result, state), (Some(4), StageState::BudgetCapped));
+        assert_eq!(programs, ["/tmp/fio"]);
         assert!(start.elapsed() < Duration::from_millis(850));
     }
 }

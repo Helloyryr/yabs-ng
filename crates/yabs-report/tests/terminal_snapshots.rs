@@ -939,7 +939,8 @@ fn audit_reports_sample_noise_and_psi_basis() {
     let audit = render_terminal_with_options(&report, &[], RenderOptions {
         view: TerminalView::Audit, ..RenderOptions::plain_default()
     });
-    assert!(audit.contains("±8.2% CV") && audit.contains("Confidence Noisy"));
+    assert!(audit.contains("Single CV 8.2%") && audit.contains("Confidence Noisy"));
+    assert!(!audit.contains("CPU Noise"));
     assert!(audit.contains("avg10 fallback"));
 }
 
@@ -998,7 +999,7 @@ fn audit_explains_phased_psi_quota_and_engine_selection() {
         assert_eq!(text.matches("Kernel mitigation ").count(), 2);
         assert_eq!(text.matches("Not affected ").count(), 1);
         assert_eq!(text.matches("N/A (no CPU quota)").count(), 2);
-        assert!(text.contains("CPU unlimited") && text.contains("MC PSI 38.1% (consistent with full load)"));
+        assert!(text.contains("no CPU quota") && text.contains("MC PSI 38.1% (consistent with full load)"));
         let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(unwrapped.contains("Fallback: native-direct-mt") && unwrapped.contains(fallback));
         assert!(text.contains("(during disk test)"));
@@ -1047,6 +1048,89 @@ fn audit_banner_names_a_cpu_only_run() {
         view: TerminalView::Audit, ..RenderOptions::plain_default()
     });
     assert!(audit.lines().nth(1).unwrap().contains("[Audit · CPU-Only]"), "{audit}");
+}
+
+#[test]
+fn warning_box_closes_every_row_with_ansi_and_multibyte_findings() {
+    let mut report = full_warn_fixture();
+    report.verdict.warnings = vec![
+        "Sustained throughput dipped — CPU contention was ±12.5% · repeat under isolation.\tCheck host quota.".into(),
+        format!("Counter traces: \x1b[35m{}\x1b[0m", "降频—±·".repeat(11)),
+    ];
+    report.verdict.watches = vec![
+        "CPU frequency recovered — short bursts · keep the ±4.9% estimate with its window.\nCompare like for like.".into(),
+        "The storage queue was busy — the sample still completed.".into(),
+    ];
+    let width = 79;
+    let rendered = render_terminal_with_options(&report, &[], RenderOptions {
+        width, color: true, ..RenderOptions::plain_default()
+    });
+    let verdict = rendered.split_once("FINAL VERDICT").unwrap().1;
+    let mut frame = String::new();
+    for line in verdict.lines().skip(1) {
+        assert_eq!(visible_width(line), width, "{line:?}");
+        assert!(line.starts_with("  \x1b[31m"), "{line:?}");
+        let mut plain = String::new();
+        let mut chars = line.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\x1b' {
+                assert_eq!(chars.next(), Some('['));
+                assert!(chars.by_ref().any(|c| c == 'm'));
+            } else {
+                assert!(!ch.is_control() && ch != '\u{fffd}');
+                plain.push(ch);
+            }
+        }
+        let bottom = plain.starts_with("  ╰");
+        assert!(
+            plain.starts_with("  ╭") && plain.ends_with('╮')
+                || bottom && plain.ends_with('╯')
+                || plain.starts_with("  │") && plain.ends_with('│'),
+            "{plain:?}"
+        );
+        frame.push_str(&plain);
+        frame.push('\n');
+        if bottom { break; }
+    }
+    assert!(frame.contains("Alert 2") && frame.contains("Watch 2") && frame.ends_with("╯\n"));
+    assert_snapshot("audit_red_verdict_79.txt", &frame);
+}
+
+#[test]
+fn audit_uses_visible_default_foreground_for_quiet_steal_samples() {
+    let mut report = full_warn_fixture();
+    for count in [24, 96] {
+        report.telemetry_series = vec![TelemetryPoint {
+            elapsed_ms: 0,
+            interval_us: 250_000,
+            steal_pct: Metric::Measured(0.0),
+            ops_score: Metric::default(),
+            avg_freq_mhz: Metric::default(),
+            cgroup_throttled_ms: Metric::default(),
+        }; count];
+        let rendered = render_terminal_with_options(&report, &[], RenderOptions {
+            color: true, ..RenderOptions::plain_default()
+        });
+        let line = rendered.lines().find(|line| line.contains("Host steal")).unwrap();
+        assert!(line.contains(&"▁".repeat(16)), "{line:?}");
+    }
+}
+
+#[test]
+fn audit_marks_noisy_or_early_contended_decay_unavailable() {
+    use yabs_core::bench_model::Confidence;
+    use yabs_core::metric::UnavailReason;
+    let mut report = full_warn_fixture();
+    for (confidence, decay) in [
+        (None, Metric::Unavailable(UnavailReason::NotApplicable)),
+        (Some(Confidence::Noisy), Metric::Measured(0.0)),
+    ] {
+        report.cpu.confidence = confidence;
+        report.cpu.burst_to_sustained_decay_pct = decay;
+        let audit = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+        assert!(audit.contains("Sustained decay N/A (early contention / noisy)"), "{audit}");
+        assert!(!audit.contains("CPU Noise"));
+    }
 }
 
 #[test]

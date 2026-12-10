@@ -10,7 +10,6 @@ pub struct HotReaders {
     psi_mem: Metric<File>,
     psi_io: Metric<File>,
     cpufreq_files: Vec<[Metric<File>; 2]>,
-    pub scaling_max_mhz: Option<u32>,
     buf: [u8; 4096],
 }
 
@@ -27,7 +26,6 @@ impl HotReaders {
             psi_mem: unsupported(),
             psi_io: unsupported(),
             cpufreq_files: vec![[unsupported(), unsupported()]],
-            scaling_max_mhz: None,
             buf: [0; 4096],
         }
     }
@@ -45,18 +43,6 @@ impl HotReaders {
                     .map(|name| io_metric(File::open(dir.join(name))))
             })
             .collect();
-        let limits: Option<Vec<u32>> = cpus
-            .iter()
-            .map(|&cpu| {
-                let value =
-                    std::fs::read_to_string(cpufreq_dir(cpu).join("scaling_max_freq")).ok()?;
-                value.trim().parse::<u32>().ok().filter(|khz| *khz >= 1000)
-            })
-            .collect();
-        let scaling_max_mhz = limits
-            .filter(|v| !v.is_empty())
-            .map(|v| (v.iter().map(|&n| u64::from(n)).sum::<u64>() / v.len() as u64 / 1000) as u32);
-
         Self {
             proc_stat: io_metric(File::open(root.join("proc/stat"))),
             cg_cpu_stat,
@@ -64,7 +50,6 @@ impl HotReaders {
             psi_mem: io_metric(File::open(root.join("proc/pressure/memory"))),
             psi_io: io_metric(File::open(root.join("proc/pressure/io"))),
             cpufreq_files,
-            scaling_max_mhz,
             buf: [0u8; 4096],
         }
     }
@@ -76,11 +61,16 @@ impl HotReaders {
     }
 
     pub fn sample_cgroup_throttled_us(&mut self) -> Metric<u64> {
-        read_metric(
-            &mut self.cg_cpu_stat,
-            &mut self.buf,
-            parse_cgroup_throttled_us,
-        )
+        read_metric(&mut self.cg_cpu_stat, &mut self.buf, |text| {
+            Some(match parse_cgroup_throttled_us(text) {
+                Some(us) => Metric::Measured(us),
+                None if text.lines().any(|line| {
+                    matches!(line.split_whitespace().next(), Some("throttled_usec" | "throttled_time"))
+                }) => Metric::Unavailable(UnavailReason::InvalidData),
+                None => Metric::Unavailable(UnavailReason::KernelUnexposed),
+            })
+        })
+        .and_then(|metric| metric)
     }
 
     pub fn sample_cpu_pressure(&mut self) -> Metric<CpuPressure> {
@@ -270,6 +260,10 @@ mod tests {
         assert_eq!(reader.sample_cgroup_throttled_us(), Metric::Measured(1500));
         assert!(matches!(reader.sample_cpu_pressure(), Metric::Unavailable(UnavailReason::KernelUnexposed)));
         assert_eq!(reader.sample_psi_mem_some_us(), Metric::Unavailable(UnavailReason::KernelUnexposed));
+        std::fs::write(controller.join("cpu.stat"), "usage_usec 50000\n").unwrap();
+        assert_eq!(reader.sample_cgroup_throttled_us(), Metric::Unavailable(UnavailReason::KernelUnexposed));
+        std::fs::write(controller.join("cpu.stat"), "throttled_usec malformed\n").unwrap();
+        assert_eq!(reader.sample_cgroup_throttled_us(), Metric::Unavailable(UnavailReason::InvalidData));
         drop(reader);
         std::fs::remove_dir_all(root).unwrap();
     }

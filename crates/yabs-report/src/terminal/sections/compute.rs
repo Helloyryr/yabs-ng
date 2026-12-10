@@ -5,7 +5,8 @@ use crate::terminal::primitives::{
 };
 use crate::terminal::RenderCtx;
 use std::fmt::Write;
-use yabs_core::bench_model::ReportV1;
+use yabs_core::bench_model::{Confidence, ReportV1};
+use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::rating::HealthStatus;
 
 pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
@@ -145,10 +146,14 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
         }
         write_kv_segments(out, width, compact, st, "Sustained    ", &values, sep);
     }
-    if let (Some(burst), Some(decay)) = (
-        cpu.burst_score.value(),
-        cpu.burst_to_sustained_decay_pct.value(),
-    ) {
+    if let Some(burst) = cpu.burst_score.value() {
+        let decay = if cpu.confidence == Some(Confidence::Noisy)
+            || cpu.burst_to_sustained_decay_pct == Metric::Unavailable(UnavailReason::NotApplicable)
+        {
+            "N/A (early contention / noisy)".into()
+        } else {
+            format_metric(cpu.burst_to_sustained_decay_pct, true, |decay| format!("{decay:.1}%"))
+        };
         write_kv_segments(
             out,
             width,
@@ -157,7 +162,7 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
             "CPU Trend    ",
             &[
                 format!("Early mean {burst:.1}"),
-                format!("Sustained decay {decay:.1}%"),
+                format!("Sustained decay {decay}"),
             ],
             sep,
         );
@@ -188,9 +193,6 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
                     yabs_core::bench_model::Confidence::Noisy => "Noisy",
                 })),
             ], sep);
-            if let Some(cv) = [cpu.sc_cv_pct, cpu.mc_cv_pct].into_iter().flatten().reduce(f64::max).filter(|v| *v >= 6.0) {
-                write_kv_plain(out, width, compact, st, "CPU Noise", &format!("±{cv:.1}% CV"), |text| st.yellow(text));
-            }
         }
     }
     if let Some(url) = &cpu.result_url {

@@ -5,6 +5,10 @@ use yabs_core::bench_model::{InterfaceMtu, LocalNetworkStack};
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::model::HostIdentity;
 
+#[cfg(target_os = "macos")]
+#[path = "network/darwin.rs"]
+mod darwin;
+
 pub fn observe(host: &HostIdentity) -> LocalNetworkStack {
     let outbound_ips = [host.primary_ip.as_ref(), host.secondary_ip.as_ref()]
         .into_iter()
@@ -49,11 +53,63 @@ fn unavailable<T>(error: io::Error) -> Metric<T> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn active_mtu() -> Metric<Vec<InterfaceMtu>> {
-    if !cfg!(target_os = "linux") {
-        return Metric::Unavailable(UnavailReason::UnsupportedPlatform);
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn select_egress_mtu(mut links: Vec<InterfaceMtu>, defaults: &[String]) -> Vec<InterfaceMtu> {
+    if links.iter().any(|link| defaults.contains(&link.interface)) {
+        links.retain(|link| defaults.contains(&link.interface));
+    } else {
+        links.retain(|link| {
+            link.interface != "lo"
+                && ![
+                    "docker", "br-", "veth", "virbr", "cni", "flannel", "cali", "podman", "tailscale",
+                    "wg",
+                ]
+                .iter()
+                .any(|prefix| link.interface.starts_with(prefix))
+        });
     }
+    links.sort_by(|a, b| a.interface.cmp(&b.interface));
+    links.dedup_by(|a, b| a.interface == b.interface);
+    links
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_default_interface(routes: &str, ipv6: bool) -> Option<String> {
+    // Linux's route tables list metrics in decimal for IPv4 and hex for IPv6.
+    routes
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let (interface, metric, flags) = if ipv6 {
+                if fields.len() < 10
+                    || fields[0] != "00000000000000000000000000000000"
+                    || fields[1] != "00"
+                    || fields[3] != "00"
+                {
+                    return None;
+                }
+                (fields[9], u32::from_str_radix(fields[5], 16).ok()?, fields[8])
+            } else {
+                if fields.len() < 8 || fields[1] != "00000000" || fields[7] != "00000000" {
+                    return None;
+                }
+                (fields[0], fields[6].parse().ok()?, fields[3])
+            };
+            const UP: u32 = 0x0001;
+            const REJECT: u32 = 0x0200;
+            let flags = u32::from_str_radix(flags, 16).ok()?;
+            (interface != "lo" && flags & (UP | REJECT) == UP).then_some((metric, interface))
+        })
+        .min()
+        .map(|(_, interface)| interface.to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn active_mtu() -> Metric<Vec<InterfaceMtu>> {
+    let defaults: Vec<_> = [("/proc/net/route", false), ("/proc/net/ipv6_route", true)]
+        .into_iter()
+        .filter_map(|(path, ipv6)| linux_default_interface(&std::fs::read_to_string(path).ok()?, ipv6))
+        .collect();
     let entries = match std::fs::read_dir("/sys/class/net") {
         Ok(entries) => entries,
         Err(error) => return unavailable(error),
@@ -79,8 +135,7 @@ fn active_mtu() -> Metric<Vec<InterfaceMtu>> {
             });
         }
     }
-    links.sort_by(|a, b| a.interface.cmp(&b.interface));
-    Metric::Measured(links)
+    Metric::Measured(select_egress_mtu(links, &defaults))
 }
 
 #[cfg(target_os = "macos")]
@@ -115,6 +170,39 @@ fn active_mtu() -> Metric<Vec<InterfaceMtu>> {
         }
         libc::freeifaddrs(first);
     }
-    links.sort_by(|a, b| a.interface.cmp(&b.interface));
-    Metric::Measured(links)
+    let defaults: Vec<_> = [libc::AF_INET, libc::AF_INET6]
+        .into_iter()
+        .filter_map(darwin::default_interface)
+        .collect();
+    Metric::Measured(select_egress_mtu(links, &defaults))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn active_mtu() -> Metric<Vec<InterfaceMtu>> {
+    Metric::Unavailable(UnavailReason::UnsupportedPlatform)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefers_the_live_default_route_for_each_address_family() {
+        let ipv4 = "Iface Destination Gateway Flags RefCnt Use Metric Mask\n\
+                    eth2 00000000 0100000A 0003 0 0 200 00000000\n\
+                    eth0 00000000 0100000A 0003 0 0 100 00000000\n\
+                    docker0 00000000 0100000A 0203 0 0 1 00000000\n\
+                    cni0 00000000 00000000 0001 0 0 0 0000FFFF";
+        let ipv6 = "\
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000064 00000000 00000000 00000003 eth1\n\
+00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000000 00000000 00200200 lo";
+        let defaults = [linux_default_interface(ipv4, false).unwrap(), linux_default_interface(ipv6, true).unwrap()];
+        let links = |names: &[&str]| names.iter().map(|name| InterfaceMtu { interface: (*name).into(), mtu: 1500 }).collect();
+        let selected = select_egress_mtu(links(&["docker0", "eth2", "eth1", "eth0", "eth0"]), &defaults);
+        assert_eq!(selected.iter().map(|link| link.interface.as_str()).collect::<Vec<_>>(), ["eth0", "eth1"]);
+        let fallback = select_egress_mtu(links(&["lo", "docker0", "br-deadbeef", "veth0", "virbr1", "cni0", "flannel.1",
+            "cali0", "podman0", "tailscale0", "wg0", "en0"]), &[]);
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].interface, "en0");
+    }
 }

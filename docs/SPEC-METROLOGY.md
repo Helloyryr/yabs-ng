@@ -38,6 +38,16 @@ which affect the median and reported spread. Report the actual CPU kernel,
 SHA backend, worker count, duration and spread. Native scores from
 optimization level 0 are ungraded.
 
+Configuration and terminal view are independent. The default Quick workload
+measures 2 s single-core and 6 s multicore, including with the Audit view.
+Full typically measures 6 s single-core and 24 s multicore. View selection
+alone preserves the profile's artifact policy.
+
+Frequency drop compares the measured peak in the first quarter of available
+frequency slices with the interpolated median of the final half. Sustained
+decay is unavailable when the early mean trails the sustained mean or the
+CPU benchmark reports noisy confidence.
+
 ## Memory
 
 The effective budget is the lesser of 25% of available RAM and 2 GiB, rounded

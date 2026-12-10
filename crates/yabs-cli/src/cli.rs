@@ -66,16 +66,16 @@ pub struct DiffArgs {
 
 #[derive(Debug, Args)]
 pub struct RunArgs {
-    /// Quick profile (default): ~10s CPU, 2s/block disk, 3-region net (when --net), zero file litter
+    /// Quick profile (default): 8s CPU, up to 256 MiB disk, no automatic reports
     #[arg(long, default_value_t = false, conflicts_with = "full")]
     pub quick: bool,
-    /// Full profile: 30s sustained CPU, 4s/block disk, all-region net, auto JSON/HTML/Markdown
+    /// Full profile: 30s CPU, up to 1024 MiB disk, networking, automatic reports
     #[arg(long, default_value_t = false, conflicts_with = "quick")]
     pub full: bool,
     /// Show the concise terminal report, including with --full
     #[arg(long, conflicts_with = "audit")]
     pub simple: bool,
-    /// Show the audit terminal report using the selected benchmark profile
+    /// Show the audit terminal report without changing the benchmark profile
     #[arg(long, conflicts_with = "simple")]
     pub audit: bool,
     /// Use ASCII characters and plain text in the terminal report
@@ -144,7 +144,7 @@ pub struct RunArgs {
     /// Deterministic PRNG seed (decimal or 0x hex)
     #[arg(long, default_value_t = 0x5941_4253, value_parser = parse_seed)]
     pub seed: u64,
-    /// Override multi-core sustained native CPU duration in seconds (default: 8s quick / 30s full)
+    /// Override multi-core native CPU duration in seconds (default: 6s quick / 24s full)
     #[arg(long)]
     pub cpu_secs: Option<u64>,
     /// Reserve a separate CPU core for the sampler when topology permits
@@ -259,6 +259,18 @@ pub fn format_run_profile(full: bool, gb: Option<u8>, custom_overrides: bool) ->
     }
 }
 
+/// Workload selection is independent of the terminal view.
+pub(crate) fn native_cpu_windows(full: bool, degraded: bool, seconds: Option<u64>) -> (u64, u64) {
+    let multi = seconds
+        .unwrap_or(if full && !degraded { 24 } else { 6 })
+        .clamp(2, if full { 56 } else { 6 });
+    ((multi / 3).clamp(2, 6), multi)
+}
+
+pub(crate) fn disk_target_mib(full: bool, degraded: bool, size: Option<u64>) -> u64 {
+    size.unwrap_or(if full && !degraded { 1024 } else { 256 }).max(4)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,12 +331,19 @@ mod tests {
 
     #[test]
     fn audit_view_is_independent_of_benchmark_profile() {
-        let parsed = Cli::try_parse_from(["yabs-ng", "run", "--audit"]).unwrap();
-        let Commands::Run(args) = parsed.command else {
-            panic!("expected Run command")
+        let plan = |flag| {
+            let parsed = Cli::try_parse_from(["yabs-ng", "run", flag]).unwrap();
+            let Commands::Run(args) = parsed.command else {
+                panic!("expected Run command")
+            };
+            (
+                native_cpu_windows(args.full, false, args.cpu_secs),
+                disk_target_mib(args.full, false, args.disk_mb),
+            )
         };
-        assert!(args.audit);
-        assert!(!args.full);
+        assert_eq!(plan("--audit"), plan("--quick"));
+        assert_eq!(plan("--audit"), ((2, 6), 256));
+        assert_eq!(plan("--full"), ((6, 24), 1024));
         assert!(Cli::try_parse_from(["yabs-ng", "run", "--simple", "--audit"]).is_err());
     }
 }

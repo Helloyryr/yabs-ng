@@ -1,4 +1,4 @@
-use crate::cli::{format_run_profile, RunArgs};
+use crate::cli::{disk_target_mib, format_run_profile, native_cpu_windows, RunArgs};
 use crate::commands::load_verified_manifest;
 use crate::output::{emit_run_outputs, OutputOptions};
 use crate::stage::{Budget, Work};
@@ -26,7 +26,7 @@ use yabs_telemetry::stats::summarize;
 
 pub fn execute_run(args: RunArgs) -> ExitCode {
     let RunArgs {
-        quick,
+        quick: _,
         full,
         simple,
         audit,
@@ -70,8 +70,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         fail_on_downgrade,
     } = args;
 
-    let deep = full || (audit && !quick);
-    let profile_name = format_run_profile(deep, gb, cpu_secs.is_some() || disk_mb.is_some());
+    let profile_name = format_run_profile(full, gb, cpu_secs.is_some() || disk_mb.is_some());
     let effective_net = !offline && (net || full);
     let offline_net = !effective_net;
     if offline_net && (fetch_tools || gb.is_some() || upload) {
@@ -123,7 +122,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     // Phase 1: Preflight & External Tool Resolution
     let run_t0 = Instant::now();
     let overall_secs = max_duration.unwrap_or_else(|| {
-        gb.map_or(if deep { 240 } else { 60 }, |_| {
+        gb.map_or(if full { 240 } else { 60 }, |_| {
             gb_timeout.saturating_add(240).min(86400)
         })
     });
@@ -144,7 +143,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         bool,
     )> = budget.execute(
         "preflight",
-        if deep { 10 } else { 4 },
+        if full { 10 } else { 4 },
         Work::Host {
             cwd: cwd.clone(),
             requested_dir: disk_dir,
@@ -213,19 +212,19 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         offline: offline_net,
         allow_unverified: allow_unverified_download,
         manifest: verified_manifest.as_ref(),
-        need_fio: !host_unavailable && !preflight.skip_disk && !force_native_disk,
+        need_fio: cfg!(target_os = "linux")
+            && full
+            && !preflight.degraded
+            && !host_unavailable
+            && !preflight.skip_disk
+            && !force_native_disk,
         need_iperf3: effective_net && !rtt_only,
     });
-    envelope
-        .external_tools
-        .extend(resolved_tools.provenance.clone());
     preflight.notes.extend(resolved_tools.notes.clone());
     let preflight_ms = preflight_t0.elapsed().as_millis() as u64;
 
-    let effective_cpu_secs = cpu_secs
-        .unwrap_or(if deep && !preflight.degraded { 24 } else { 6 })
-        .clamp(2, if deep { 56 } else { 6 });
-    let effective_single_secs = (effective_cpu_secs / 3).clamp(2, 6);
+    let (effective_single_secs, effective_cpu_secs) =
+        native_cpu_windows(full, preflight.degraded, cpu_secs);
 
     // Phase 2: CPU Benchmark
     let cpu_t0 = Instant::now();
@@ -301,11 +300,11 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         budget
             .execute(
                 "cpu",
-                if deep { 70 } else { 10 },
+                if full { 70 } else { 10 },
                 Work::Cpu {
                     config: CpuBenchConfig {
                         seed,
-                        full: deep,
+                        full,
                         single_core_secs: effective_single_secs,
                         multi_core_secs: effective_cpu_secs,
                     },
@@ -395,7 +394,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         progress("[3/5] Measuring memory bandwidth and working-set latency...");
         let result = budget.execute(
             "memory",
-            if deep { 45 } else { 6 },
+            if full { 45 } else { 6 },
             Work::Memory {
                 seed,
                 threads: placement.threads,
@@ -473,20 +472,14 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
                 config: DiskBenchConfig {
                     workdir: disk_workdir.clone(),
                     seed,
-                    file_size_mb: disk_mb
-                        .unwrap_or(if deep && !preflight.degraded {
-                            1024
-                        } else {
-                            256
-                        })
-                        .max(4),
+                    file_size_mb: disk_target_mib(full, preflight.degraded, disk_mb),
                     explicit_size: disk_mb.is_some(),
-                    audit: deep,
+                    audit: full,
                     available_mib: Some(disk_available_mib),
                     estimate: Some(estimate),
                     iodepth: preflight.disk_iodepth,
                     secs_per_block_size: 2,
-                    force_native: force_native_disk || !deep || preflight.degraded,
+                    force_native: force_native_disk || !full || preflight.degraded,
                     fio_bin: resolved_tools.fio_bin.clone(),
                 },
                 directory: workspace.path().to_owned(),
@@ -521,7 +514,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
 
     // Phase 5: Network
     let net_t0 = Instant::now();
-    let local_stack = (!host_unavailable && (deep || effective_net))
+    let local_stack = (!host_unavailable && (audit || full || effective_net))
         .then(|| yabs_pal::network::observe(&fp.host));
     let mut net_res = if effective_net {
         progress("[5/5] Running bounded network probes...");
@@ -554,6 +547,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     };
     net_res.local_stack = local_stack;
     let network_ms = net_t0.elapsed().as_millis() as u64;
+    envelope.external_tools.extend(resolved_tools.executed(&budget.started_programs));
 
     if let Some(sig) = yabs_bench::cmd::abort_signal() {
         if show_progress {

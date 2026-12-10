@@ -91,6 +91,8 @@ fn native_audit_cpu_only_reports_measured_slices() {
         .iter()
         .any(|stage| stage["stage"] == "disk" && stage["state"] == "skipped"));
     assert!(!stages.iter().any(|stage| stage["stage"] == "disk_probe"));
+    assert_eq!(report["envelope"]["run_profile"], "Custom");
+    assert_eq!(report["cpu"]["method"]["multi_warmup_ms"], 300);
     assert_eq!(
         report["cpu"]["sustained_p50_score"],
         serde_json::json!({"state": "measured", "value": report["cpu"]["multi_core_score"]})

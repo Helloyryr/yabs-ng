@@ -33,7 +33,7 @@ curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh 
 
 ### 二、完整版（深度审计，自动保存完整报告）
 
-**1. 完整深度审计（`--full`）** — 约 **1.5–3 分钟**（硬上限 4m + 网络 1m）｜30s CPU 稳态 + 内存大页/缓存 + 磁盘 + 5 区域双栈网络｜自动生成 **HTML/SVG、Markdown、JSON** 三件套
+**1. 完整深度审计（`--full`）** — 约 **1.5–3 分钟**（硬上限 4m + 网络 1m）｜CPU 默认测量 30s（单核 6s、多核 24s）+ 内存大页/缓存 + 磁盘 + 5 区域双栈网络｜自动生成 **HTML/SVG、Markdown、JSON** 三件套
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --full
@@ -215,7 +215,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 - **CPU 波动与持续性**：以 250ms 切片记录单/多核中位数、CV 与 IQR；`P95 floor` 为吞吐样本的 P05（至少 8 片起报），长窗口衰减需至少 18 个样本。全核满载时结合 `Idle PSI` / `SC PSI` / `%Steal` / 吞吐稳定性交叉判定，避免将健康的自致队列饱和误判为邻居超售。
 - **内存预算与大页**：主存延迟目标 `max(64 MiB, 4 × LLC)`，所有 `>= 2 MiB` 探测点按 2 MiB 对齐以匹配 PMD 大页；带宽与延迟缓冲严格受限于可用内存的 `25%`（上限 `2 GiB`），有效可用内存低于 `128 MiB` 时自动跳过带宽测试防 OOM。
 - **磁盘响应与自适应**：磁盘健康仅由独立的 `4 KiB QD1 / QD4` 随机读写 P99（每项 `>= 100` 次 I/O）判定（`> 5 ms` 关注，`> 20 ms` 降级）；大块高队列仅评估吞吐。正式压测前执行 500ms 预探测并按盘速与可用空间自动缩放测试文件，空间不足 `96 MiB` 时优雅跳过。
-- **硬时间预算与目录探测**：`--quick` / `--audit` 总预算上限分别为 `60s` / `240s`（`--max-duration` 可覆盖），磁盘阶段上限 `25s`，网络阶段上限 `60s`。工作目录按 `--work-dir` → `TMPDIR` → `/tmp` → `/var/tmp` → 当前目录依次探测。
+- **硬时间预算与目录探测**：`--quick` / `--full` 总预算上限分别为 `60s` / `240s`（`--max-duration` 可覆盖），磁盘阶段上限 `25s`，网络阶段上限 `60s`。`--audit` 使用所选档位的预算。工作目录按 `--work-dir` → `TMPDIR` → `/tmp` → `/var/tmp` → 当前目录依次探测。
 - **严格离线与隐私**：默认离线运行；传入 `--offline` 时硬拒绝 `--net`、`--fetch-tools`、`--upload` 与 `--gb`。默认自动脱敏主机名、IP（保留网段前缀）、UUID、序列号与容器 ID。
 
 </details>

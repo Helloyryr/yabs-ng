@@ -14,7 +14,9 @@ pub(crate) fn render_banner(out: &mut String, report: &ReportV1, ctx: &RenderCtx
     let st = ctx.st;
     let sep = ctx.sep.as_str();
     let mut audit_scope = String::new();
-    if ctx.full_audit {
+    if ctx.full_audit && ctx.run_profile == "Quick" {
+        audit_scope = "Audit · Quick".into();
+    } else if ctx.full_audit {
         let memory_measured = report.memory.as_ref().is_some_and(|memory| memory.skipped_reason.is_none());
         let disk_measured = !report.disk.blocks.is_empty() || !report.disk.latency_4k.is_empty();
         if !memory_measured || !disk_measured {
@@ -162,9 +164,9 @@ pub(crate) fn render_envelope(out: &mut String, report: &ReportV1, ctx: &RenderC
         IsolationMode::SharedLightweight { reason } => format!("SharedLightweight ({reason})"),
     };
     let quota_str = match env.cgroup_cpu_quota {
-        Some(q) => format!("{:.2} vCPU", q),
-        None if sys.virt.cpu_quota_unlimited() => "unlimited".to_string(),
-        None => "N/A (unverified quota)".to_string(),
+        Some(q) => format!("CPU {q:.2} vCPU"),
+        None if sys.virt.cpu_quota_unlimited() => "no CPU quota".to_string(),
+        None => "CPU N/A (unverified quota)".to_string(),
     };
     let mem_lim = match env.cgroup_mem_limit_bytes {
         Some(b) => format_bytes(b),
@@ -225,7 +227,7 @@ pub(crate) fn render_envelope(out: &mut String, report: &ReportV1, ctx: &RenderC
         st,
         "Cgroup Quota ",
         &[
-            format!("CPU {} (cpuset {})", quota_str, env.cpuset_effective),
+            format!("{quota_str} (cpuset {})", env.cpuset_effective),
             format!(
                 "Mem {} (Avail {})",
                 mem_lim,

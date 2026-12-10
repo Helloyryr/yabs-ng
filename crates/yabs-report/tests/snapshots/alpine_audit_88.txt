@@ -7,7 +7,7 @@
   Binary SHA256     : 088570f3111122223333444455556666777788889999aaaabbbbccccdddd572b
   Isolation         : StrictPinned (Harness CPU 3, Workload 3 cores) │ Overhead: 0.0412%
   Kernel / OS       : 6.8.0-151-generic (aarch64) │ alpine
-  Cgroup Quota      : CPU unlimited (cpuset 0-3) │ Mem 8.00 GiB (Avail 4.35 GiB)
+  Cgroup Quota      : no CPU quota (cpuset 0-3) │ Mem 8.00 GiB (Avail 4.35 GiB)
   Governor/NUMA     : schedutil │ NUMA [0]
   Mitigations       : 6 mitigated, 1 vuln [mmio_stale_data]
   Host              : [REDACTED_HOST] │ 80.96.45.0/24

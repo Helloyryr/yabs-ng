@@ -1,0 +1,19 @@
+  ╭───────────────────────────────────────────────────────────────────────────╮
+  │ SCORECARD : CPU [A · WATCH] │ MEM [B · WATCH] │ DISK [A · WATCH]          │
+  │             NET [B · WARN]                                                │
+  │ PROFILE   : High-End (Balanced) · [WARN] Net Congestion (Stability        │
+  │             Downgraded)                                                   │
+  │ Alert 1   : Sustained throughput dipped — CPU contention was ±12.5% ·     │
+  │             repeat under isolation. Check host quota.                     │
+  │ Alert 2   : Counter traces:                                               │
+  │             降频—±·降频—±·降频—±·降频—±·降频—±·降频—±·降频—±·降频—±·降频— │
+  │             ±·降频—±·降频—±·                                              │
+  │ Watch 1   : CPU frequency recovered — short bursts · keep the ±4.9%       │
+  │             estimate with its window. Compare like for like.              │
+  │ Watch 2   : The storage queue was busy — the sample still completed.      │
+  │ Note 1    : All-core turbo frequency ran 16.2% below peak with stable     │
+  │             throughput (normal turbo/power behavior)                      │
+  │ Advice    : High-concurrency APIs, CI/CD builds, and production services  │
+  │             (note: heavy TCP retransmissions/loss detected; verify WAN    │
+  │             peering before latency-sensitive network workloads)           │
+  ╰───────────────────────────────────────────────────────────────────────────╯

@@ -330,7 +330,14 @@ pub fn run_cpu_with_updates(
     summary.self_induced_cpu_psi = summary.assess_cpu_psi(multi_threads, multi.cv);
     let single_score = round1(single.median / NATIVE_OPS_PER_INDEX_PT);
     let multi_score = round1(multi.median / NATIVE_OPS_PER_INDEX_PT);
-    let max_cv = [single.cv, multi.cv].into_iter().flatten().reduce(f64::max);
+    let confidence = [single.cv, multi.cv]
+        .into_iter()
+        .flatten()
+        .reduce(f64::max)
+        .map(Confidence::from_cv);
+    if confidence == Some(Confidence::Noisy) && tel_report.burst_ops_avg.value().is_some() {
+        summary.burst_to_sustained_decay_pct = Metric::Unavailable(UnavailReason::NotApplicable);
+    }
     let result = CpuBenchResult {
         engine: format!(
             "{} (chacha8-sha256-l3-{})",
@@ -349,7 +356,7 @@ pub fn run_cpu_with_updates(
         mc_cv_pct: multi.cv,
         sc_iqr_pct: single.iqr,
         mc_iqr_pct: multi.iqr,
-        confidence: max_cv.map(Confidence::from_cv),
+        confidence,
         burst_score: tel_report
             .burst_ops_avg
             .map(|ops| round1(ops / NATIVE_OPS_PER_INDEX_PT)),

@@ -17,6 +17,12 @@ static ACTIVE_CHILD_PGID: AtomicI32 = AtomicI32::new(0);
 static WORKER_DEADLINE: OnceLock<Instant> = OnceLock::new();
 static RUN_DEADLINE: OnceLock<Instant> = OnceLock::new();
 static REQUESTED_TOOL_DIR: OnceLock<PathBuf> = OnceLock::new();
+static TOOL_LAUNCH_OBSERVER: OnceLock<fn(&str)> = OnceLock::new();
+
+/// Observe successful launches from supervised benchmark workers.
+pub fn set_tool_launch_observer(observer: fn(&str)) {
+    let _ = TOOL_LAUNCH_OBSERVER.set(observer);
+}
 
 pub fn set_requested_tool_dir(path: PathBuf) {
     let _ = REQUESTED_TOOL_DIR.set(path);
@@ -286,6 +292,9 @@ where
         cmd.process_group(0);
     }
     let mut child = cmd.spawn()?;
+    if let Some(observer) = TOOL_LAUNCH_OBSERVER.get() {
+        observer(program);
+    }
     let child_pgid = if isolated_stage { 0 } else { child.id() as i32 };
     ACTIVE_CHILD_PGID.store(child_pgid, Ordering::SeqCst);
     let _pgid_guard = ActivePgidGuard;

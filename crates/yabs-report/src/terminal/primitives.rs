@@ -369,15 +369,15 @@ pub(crate) fn write_box_row(
     let indent = " ".repeat(label_w);
     let vbar = border_style(&st, "│");
 
-    let wrapped = wrap_plain_text(plain_text, avail, avail);
+    // Normalize embedded line breaks and tabs before measuring the styled text.
+    let wrapped = wrap_ansi_text(&text_style(&compact_spaces(plain_text)), avail, avail);
     for (i, chunk) in wrapped.into_iter().enumerate() {
         let left = if i == 0 {
             label_styled
         } else {
             indent.as_str()
         };
-        let styled_chunk = text_style(&chunk);
-        let content = format!("{left}{styled_chunk}");
+        let content = format!("{left}{chunk}");
         let pad = inner_w.saturating_sub(visible_width(&content));
         let _ = writeln!(out, "  {vbar} {content}{} {vbar}", " ".repeat(pad));
     }
@@ -477,7 +477,7 @@ pub(crate) fn render_colored_sparkline(values: &[f32], max_width: usize, st: Sty
         } else if v > 1.5 {
             out.push_str(&st.yellow(&ch));
         } else {
-            out.push_str(&st.green(&ch));
+            out.push_str(&ch);
         }
     }
     out

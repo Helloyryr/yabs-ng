@@ -38,6 +38,8 @@ fi
 digest=${digest%% *}
 printf '%s  %s\n' "$digest" benchmark > "$tmp/local files/SHA256SUMS"
 test "$(bootstrap_exec --offline-bin "$binary" --quick)" = "run --quick"
+test "$(bootstrap_exec --offline-bin "$binary" --audit)" = "run --audit"
+test "$(bootstrap_exec --offline-bin "$binary" run --audit --full)" = "run --audit --full"
 test "$(bootstrap_exec --offline-bin "$binary" --sha256 "$digest" diff base target)" = "diff base target"
 
 bad=0000000000000000000000000000000000000000000000000000000000000000
