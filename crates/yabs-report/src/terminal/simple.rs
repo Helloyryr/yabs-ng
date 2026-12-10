@@ -1,7 +1,8 @@
 use super::primitives::{format_subscore_badge, render_kv_block, write_section_header};
 use super::RenderCtx;
 use crate::format::{
-    format_bw_mbps, format_lat_ms, format_net_mbps, memory_latency, virt_environment,
+    format_bw_mbps, format_lat_ms, memory_latency, net_direction, net_region, net_status,
+    virt_environment,
 };
 use crate::style::visible_width;
 use std::fmt::Write;
@@ -47,17 +48,16 @@ pub(super) fn render(
     if let Some(cv) = cpu.sc_cv_pct {
         single.push_str(&format!(" (±{cv:.1}%)"));
     }
-    let ratio = cpu.scaling_ratio.or_else(|| {
-        yabs_core::bench_model::CpuBenchResult::score_ratio(
-            cpu.single_core_score,
-            cpu.multi_core_score,
-        )
-    });
     let mut multi = if cpu.threads_used == 0 {
         "Multi N/A".into()
     } else {
-        let mut score = format!("Multi {:.0} ({}T", cpu.multi_core_score, cpu.threads_used);
-        if let Some(ratio) = ratio {
+        let phase = if cpu.threads_used == 1 && cpu.effective_score_scale().geekbench_label().is_none() {
+            "Sustained"
+        } else {
+            "Multi"
+        };
+        let mut score = format!("{phase} {:.0} ({}T", cpu.multi_core_score, cpu.threads_used);
+        if let Some(ratio) = cpu.scaling() {
             score.push_str(&format!(" · {ratio:.2}x"));
         }
         if let Some(cv) = cpu.mc_cv_pct.filter(|cv| *cv >= 6.0) {
@@ -89,7 +89,16 @@ pub(super) fn render(
         }
     }
     render_kv_block(out, &cpu_rows, 12, ctx.width);
-    write(out, "Contention", &[contention_summary(&report.stability)]);
+    let jitter = if matches!(verdict.scorecard.cpu.health, HealthStatus::Watch | HealthStatus::Warn) {
+        if report.stability.throughput_jitter(report.is_shared_low_core()) != HealthStatus::Pass {
+            report.stability.sustained_p95_floor_drop_pct.value().map(|pct| format!("{pct:.1}% floor drop"))
+        } else {
+            cpu.max_cv_pct().filter(|pct| *pct >= 6.0).map(|pct| format!("±{pct:.1}% CV"))
+        }
+    } else {
+        None
+    };
+    write(out, "Contention", &[contention_summary(&report.stability, jitter.as_deref())]);
     if let Some(mem) = &report.memory {
         if let Some(reason) = &mem.skipped_reason {
             write(out, "Memory", std::slice::from_ref(reason));
@@ -107,34 +116,9 @@ pub(super) fn render(
             write(out, "Memory", &metrics);
         }
     }
-    if let Some(reason) = &report.disk.skipped_reason {
-        if verdict.scorecard.disk.health != HealthStatus::Skip {
-            write(out, "Disk", std::slice::from_ref(reason));
-        }
-    } else {
-        let mut metrics = Vec::new();
-        if let Some(block) = report
-            .disk
-            .blocks
-            .iter()
-            .find(|point| point.block_size == "1M")
-        {
-            metrics.push(format!("1 MiB read {}", format_bw_mbps(block.read_bw_mbps)));
-            metrics.push(format!("write {}", format_bw_mbps(block.write_bw_mbps)));
-        }
-        if let Some(probe) = report
-            .disk
-            .latency_4k
-            .iter()
-            .find(|probe| probe.iodepth == 1)
-        {
-            metrics.push(format!("4 KiB QD1 P99 {}", format_lat_ms(probe.p99_ms)));
-        } else if !metrics.is_empty() && !report.disk.direct_io_effective {
-            metrics.push("Buffered I/O".into());
-        }
-        if !metrics.is_empty() {
-            write(out, "Disk", &metrics);
-        }
+    let disk = disk_summary(report);
+    if !disk.is_empty() {
+        write(out, "Disk", &disk);
     }
     if !report.network.offline_skipped {
         if report.network.unverified == Some(true) {
@@ -143,18 +127,16 @@ pub(super) fn render(
             }
         }
         for node in &report.network.nodes {
-            let mut metrics = vec![node.region.clone()];
+            let mut metrics = vec![net_region(node).to_owned()];
             if let Some(rtt) = node.rtt_ms {
                 metrics.push(format!("TCP {:.0} ms", rtt));
             }
-            if node.send_mbps.is_some() {
-                metrics.push(format!("Up {}", format_net_mbps(node.send_mbps)));
-            }
-            if node.recv_mbps.is_some() {
-                metrics.push(format!("Down {}", format_net_mbps(node.recv_mbps)));
+            if node.send_mbps.is_some() || node.recv_mbps.is_some() {
+                metrics.push(format!("Up {}", net_direction(node, node.send_mbps, node.send_failure)));
+                metrics.push(format!("Down {}", net_direction(node, node.recv_mbps, node.recv_failure)));
             }
             if metrics.len() == 1 || !node.reachable {
-                metrics.push(node.status.clone());
+                metrics.push(net_status(node).into());
             }
             write(out, "Network", &metrics);
         }
@@ -173,6 +155,9 @@ pub(super) fn render(
     .collect::<Vec<_>>();
     write(out, "Scorecard", &grades);
     write(out, "Profile", std::slice::from_ref(&verdict.final_title));
+    if let Some(url) = &cpu.result_url {
+        write(out, "Geekbench", std::slice::from_ref(url));
+    }
     for warning in verdict.warnings.iter().chain(&verdict.watches).take(2) {
         write(out, "Finding", std::slice::from_ref(warning));
     }
@@ -212,7 +197,41 @@ pub(super) fn render(
     );
 }
 
-fn contention_summary(tel: &StabilityTelemetry) -> String {
+fn disk_summary(report: &ReportV1) -> Vec<String> {
+    let disk = &report.disk;
+    if report.preflight.skip_disk || disk.skipped_reason.as_deref() == Some("skipped by --skip-disk") {
+        return Vec::new();
+    }
+    let largest = [("1M", "1 MiB"), ("512K", "512 KiB"), ("64K", "64 KiB"), ("4K", "4 KiB")]
+        .into_iter()
+        .find_map(|(size, label)| {
+            disk.blocks.iter().find(|block| block.block_size == size).map(|block| (block, label))
+        })
+        .or_else(|| disk.blocks.last().map(|block| (block, block.block_size.as_str())));
+    let mut metrics = Vec::new();
+    if let Some((block, label)) = largest {
+        metrics.push(format!("{label} read {}", format_bw_mbps(block.read_bw_mbps)));
+        metrics.push(format!("write {}", format_bw_mbps(block.write_bw_mbps)));
+    }
+    if let Some(probe) = disk.latency_4k.iter().min_by_key(|probe| probe.iodepth) {
+        metrics.push(format!("4 KiB QD{} P99 {}", probe.iodepth, format_lat_ms(probe.p99_ms)));
+    } else if !metrics.is_empty() && !disk.direct_io_effective {
+        metrics.push("Buffered I/O".into());
+    }
+    if metrics.is_empty() {
+        return if report.verdict.scorecard.disk.health == HealthStatus::Skip {
+            Vec::new()
+        } else {
+            disk.skipped_reason.iter().cloned().collect()
+        };
+    }
+    if report.disk_budget_capped() && largest.is_none_or(|(block, _)| block.block_size != "1M") {
+        metrics.push("Partial (time budget reached)".into());
+    }
+    metrics
+}
+
+fn contention_summary(tel: &StabilityTelemetry, jitter: Option<&str>) -> String {
     let signals = tel.cpu_contention();
     let severity = signals.first().map(|sample| sample.2);
     let self_induced = tel.self_induced_cpu_psi == Some(true);
@@ -244,7 +263,7 @@ fn contention_summary(tel: &StabilityTelemetry) -> String {
                 .find(|(label, _, _)| label.ends_with("CPU PSI"))
                 .map(|(_, value, _)| *value)
         });
-    let values = [
+    let mut values = [
         psi.map(|value| format!("{value:.1}% CPU PSI")),
         tel.avg_steal_pct
             .value()
@@ -253,6 +272,16 @@ fn contention_summary(tel: &StabilityTelemetry) -> String {
     .into_iter()
     .flatten()
     .collect::<Vec<_>>();
+    if let Some(jitter) = jitter {
+        if values.is_empty() {
+            values.extend(tel.cgroup_throttled_pct.value().map(|pct| format!("{pct:.1}% cgroup throttle")));
+        }
+        return if values.is_empty() {
+            format!("Jitter observed — {jitter}")
+        } else {
+            format!("Jitter observed — {jitter} ({})", values.join(" · "))
+        };
+    }
     if values.is_empty() {
         if let Some(throttle) = tel.cgroup_throttled_pct.value() {
             format!("None observed ({throttle:.1}% cgroup throttle)")

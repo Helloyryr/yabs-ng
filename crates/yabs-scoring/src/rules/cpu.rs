@@ -52,7 +52,17 @@ pub(super) fn evaluate(
             "High measurement variance (±{cv:.1}% CV) — noisy host or turbo fluctuation"
         ));
     }
-    if tel.max_steal_pct.value().is_some_and(|v| v > 10.0) {
+    let bursty_steal = tel.avg_steal_pct.value().is_some_and(|v| v < 2.0)
+        && (tel.p95_steal_pct.value().is_some_and(|v| v >= 5.0)
+            || tel.steal_over_5_time_pct.value().is_some_and(|v| v >= 5.0));
+    if bursty_steal {
+        cpu_watch = true;
+        watches.push(format!(
+            "Bursty host CPU steal (P95 {}, peak {})",
+            fmt_opt_pct(tel.p95_steal_pct.value()),
+            fmt_opt_pct(tel.max_steal_pct.value())
+        ));
+    } else if tel.max_steal_pct.value().is_some_and(|v| v > 10.0) {
         notes.push(format!(
             "Peak host CPU steal {}",
             fmt_opt_pct(tel.max_steal_pct.value())
@@ -131,24 +141,8 @@ pub(super) fn evaluate(
         }
     }
 
-    let jitter_confirmed = if ctx.is_shared_low_core {
-        tel.sustained_p95_floor_drop_pct
-            .value()
-            .is_some_and(|v| v > 35.0)
-            && (tel.sustained_jitter_bad_samples >= 2
-                || tel.avg_steal_pct.value().is_some_and(|v| v > 2.0)
-                || tel.cgroup_throttled_pct.value().is_some_and(|v| v > 2.0))
-    } else {
-        tel.sustained_p95_floor_drop_pct
-            .value()
-            .is_some_and(|v| v > 30.0)
-            && (tel.sustained_jitter_bad_samples >= 2
-                || tel
-                    .sustained_p95_floor_drop_pct
-                    .value()
-                    .is_some_and(|v| v > 45.0))
-    };
-    if jitter_confirmed {
+    let jitter = tel.throughput_jitter(ctx.is_shared_low_core);
+    if jitter == HealthStatus::Warn {
         flags.push("High Jitter");
         cpu_warn = true;
         let bad = tel.sustained_jitter_bad_samples.max(1);
@@ -157,12 +151,7 @@ pub(super) fn evaluate(
             "Sustained throughput floor was {} below P50 ({bad} degraded {unit})",
             fmt_opt_pct(tel.sustained_p95_floor_drop_pct.value())
         ));
-    } else if tel
-        .sustained_p95_floor_drop_pct
-        .value()
-        .is_some_and(|v| v > 20.0)
-        && (tel.sustained_jitter_bad_samples >= 1 || cpu_psi.is_some_and(|v| v > 15.0))
-    {
+    } else if jitter == HealthStatus::Watch {
         cpu_watch = true;
         watches.push(format!(
             "Occasional CPU throughput dips observed (P95 floor {} below P50)",

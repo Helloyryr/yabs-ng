@@ -9,8 +9,9 @@ use yabs_bench::cpu::{run_cpu_with_updates, CpuBenchConfig};
 use yabs_bench::disk::{run_disk_with_updates, DiskBenchConfig};
 use yabs_bench::mem::{run_memory_with_updates, MemBenchConfig};
 use yabs_bench::net::{run_network_with_updates, NetBenchConfig};
-use yabs_core::bench_model::{StageExecution, StageState};
+use yabs_core::bench_model::{DiskBenchResult, StageExecution, StageState};
 use yabs_core::envelope::IsolationMode;
+use yabs_core::metric::Metric;
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 
 #[derive(Serialize, Deserialize)]
@@ -255,6 +256,26 @@ fn reply(result: impl Serialize) -> io::Result<()> {
     reply_with_limit(result, None)
 }
 
+pub(crate) fn with_disk_pressure(run: impl FnOnce() -> DiskBenchResult) -> DiskBenchResult {
+    let mut reader = yabs_pal::telemetry::HotReaders::open(None, &[]);
+    settle_disk_pressure(|| reader.sample_psi_io_some_us(), run)
+}
+
+fn settle_disk_pressure(
+    mut sample: impl FnMut() -> Metric<u64>,
+    run: impl FnOnce() -> DiskBenchResult,
+) -> DiskBenchResult {
+    // The supervisor outlives a blocked worker and can read the counter at its deadline.
+    let start = sample();
+    let wall = Instant::now();
+    let mut disk = run();
+    let pressure = yabs_bench::disk::compute_psi_io_pct(start, sample(), wall.elapsed());
+    if pressure.value().is_some() || disk.psi_io_some_pct.value().is_none() {
+        disk.psi_io_some_pct = pressure;
+    }
+    disk
+}
+
 fn reply_with_limit(result: impl Serialize, operation_limit_ms: Option<u64>) -> io::Result<()> {
     let message = Reply {
         capped: yabs_bench::cmd::is_aborted(),
@@ -373,6 +394,38 @@ pub fn worker_main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disk_supervisor_settles_pressure_after_a_blocked_worker_is_capped() {
+        let mut disk = yabs_bench::disk::disk_unavailable(32, "1M still in progress".into());
+        disk.latency_4k.push(yabs_core::bench_model::DiskLatencyProbe {
+            iodepth: 1,
+            p50_ms: 2.0,
+            p99_ms: 138.2,
+            operations: 500,
+        });
+        let checkpoint = serde_json::json!({
+            "capped": false, "result": disk, "operation_limit_ms": 80
+        }).to_string();
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "printf '%s\\n' \"$1\"; exec sleep 4", "worker", &checkpoint]);
+        let mut totals = [Metric::Measured(1_000), Metric::Measured(21_000)].into_iter();
+        let mut state = StageState::Failed;
+        let result = settle_disk_pressure(
+            || totals.next().unwrap(),
+            || {
+                let (partial, observed) = supervise_child::<DiskBenchResult>(
+                    command, Vec::new(), Instant::now() + Duration::from_secs(2), &mut Vec::new()
+                ).unwrap();
+                state = observed;
+                partial.unwrap()
+            },
+        );
+        assert_eq!(state, StageState::BudgetCapped);
+        assert_eq!(result.test_file_size_mb, 32);
+        assert_eq!(result.latency_4k[0].p99_ms, 138.2);
+        assert!(result.psi_io_some_pct.value().is_some_and(|pct| pct > 0.0), "{result:?}");
+    }
 
     #[test]
     fn stalled_operation_keeps_the_checkpoint_and_obeys_its_deadline() {

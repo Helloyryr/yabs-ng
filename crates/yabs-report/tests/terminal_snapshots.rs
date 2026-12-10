@@ -351,6 +351,8 @@ fn quick_pass_fixture() -> ReportV1 {
                     send_mbps: None,
                     recv_mbps: None,
                     retransmits: None,
+                    send_failure: None,
+                    recv_failure: None,
                     send_retransmits: None,
                     recv_retransmits: None,
                     failover_used: false,
@@ -368,6 +370,8 @@ fn quick_pass_fixture() -> ReportV1 {
                     send_mbps: None,
                     recv_mbps: None,
                     retransmits: None,
+                    send_failure: None,
+                    recv_failure: None,
                     send_retransmits: None,
                     recv_retransmits: None,
                     failover_used: false,
@@ -385,6 +389,8 @@ fn quick_pass_fixture() -> ReportV1 {
                     send_mbps: None,
                     recv_mbps: None,
                     retransmits: None,
+                    send_failure: None,
+                    recv_failure: None,
                     send_retransmits: None,
                     recv_retransmits: None,
                     failover_used: false,
@@ -407,6 +413,9 @@ fn quick_pass_fixture() -> ReportV1 {
 fn full_warn_fixture() -> ReportV1 {
     let mut r = quick_pass_fixture();
     r.envelope.run_profile = "Full".to_string();
+    r.preflight.cpu_engine = "native_full".into();
+    r.preflight.degraded = false;
+    r.preflight.notes.clear();
     r.envelope.kernel_release = "6.8.0-151-generic".to_string();
     r.envelope.arch = "aarch64".to_string();
     r.envelope.isolation_mode = IsolationMode::StrictPinned {
@@ -582,6 +591,8 @@ fn full_warn_fixture() -> ReportV1 {
                 send_mbps: None,
                 recv_mbps: Some(672.0),
                 retransmits: Some(2138),
+                send_failure: None,
+                recv_failure: None,
                 send_retransmits: None,
                 recv_retransmits: Some(2138),
                 failover_used: false,
@@ -599,6 +610,8 @@ fn full_warn_fixture() -> ReportV1 {
                 send_mbps: Some(717.0),
                 recv_mbps: Some(335.0),
                 retransmits: Some(57_800),
+                send_failure: None,
+                recv_failure: None,
                 send_retransmits: Some(30_000),
                 recv_retransmits: Some(27_800),
                 failover_used: false,
@@ -616,6 +629,8 @@ fn full_warn_fixture() -> ReportV1 {
                 send_mbps: Some(323.0),
                 recv_mbps: Some(20.0),
                 retransmits: Some(8978),
+                send_failure: None,
+                recv_failure: None,
                 send_retransmits: Some(4500),
                 recv_retransmits: Some(4478),
                 failover_used: true,
@@ -1164,4 +1179,269 @@ fn healthy_simple_output_fits_contention_and_noisy_native_label_on_one_line_each
     let text = render(&report);
     assert!(text.split_whitespace().collect::<Vec<_>>().join(" ").contains("31.0% PSI consistent with full load"));
     assert!(text.contains("0.1% idle CPU PSI"));
+}
+
+#[test]
+fn dedirock_disk_cutoff_preserves_simple_partial_observations() {
+    use yabs_core::bench_model::{StageExecution, StageState};
+    let mut report = dedirock_quick_fixture();
+    report.disk.blocks.clear();
+    report.disk.latency_4k[0].p99_ms = 138.2;
+    report.disk.psi_io_some_pct = Metric::Measured(19.1);
+    report.verdict.scorecard.disk.grade = Grade::C;
+    report.verdict.scorecard.disk.health = HealthStatus::Warn;
+    report.verdict.final_title = "Entry-Level · [WARN] I/O Stalled (Stability Downgraded)".into();
+    report.verdict.warnings = vec!["Severe storage tail latency (low-queue 4K P99 138.2 ms, system I/O PSI 19.1%)".into()];
+    report.timings.disk_ms = 25_000;
+    report.timings.total_ms = 35_000;
+    report.timings.budget_capped = Some(true);
+    report.timings.stages.push(StageExecution {
+        stage: "disk".into(),
+        state: StageState::BudgetCapped,
+        elapsed_ms: 25000,
+    });
+    let simple = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    assert!(simple.lines().any(|line| line.contains("Disk") && line.contains("4 KiB QD1 P99 138.20 ms")), "{simple}");
+    assert!(simple.contains("Partial (time budget reached)"), "{simple}");
+    assert_snapshot("dedirock_disk_partial_88.txt", &simple);
+
+    report.disk.latency_4k[0].iodepth = 4;
+    report.disk.blocks.push(quick_pass_fixture().disk.blocks.remove(1));
+    report.disk.skipped_reason = Some("Disk wall-clock budget reached".into());
+    let simple = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    assert!(simple.contains("64 KiB read") && simple.contains("4 KiB QD4 P99 138.20 ms"), "{simple}");
+}
+
+fn v084_quick_fixture() -> ReportV1 {
+    let mut report = quick_pass_fixture();
+    report.tool_version = "0.8.4-dev".into();
+    report.envelope.tool_version = report.tool_version.clone();
+    report
+}
+
+fn dedirock_quick_fixture() -> ReportV1 {
+    let mut report = v084_quick_fixture();
+    report.system.distro = "Ubuntu 26.04 LTS".into();
+    report.system.cpu.model_name = "Intel(R) Xeon(R) CPU E5-2643 v4".into();
+    report.system.cpu.physical_cores = Some(1);
+    report.network.offline_skipped = true;
+    report.verdict.scorecard.network.health = HealthStatus::Skip;
+    report
+}
+
+#[test]
+fn dedirock_native_one_thread_jitter_is_reported_as_sustained() {
+    let mut report = dedirock_quick_fixture();
+    report.cpu.single_core_score = 426.0;
+    report.cpu.multi_core_score = 372.0;
+    report.cpu.threads_used = 1;
+    report.cpu.scaling_ratio = Some(0.87);
+    report.cpu.sc_cv_pct = Some(11.6);
+    report.cpu.mc_cv_pct = Some(26.3);
+    report.stability.psi_cpu_some_pct = Metric::Measured(1.8);
+    report.stability.avg_steal_pct = Metric::Measured(0.3);
+    report.stability.sustained_p95_floor_drop_pct = Metric::Measured(60.6);
+    report.stability.sustained_jitter_bad_samples = 7;
+    report.verdict.scorecard.cpu.health = HealthStatus::Warn;
+    report.verdict.scorecard.cpu.grade = Grade::D;
+    report.verdict.scorecard.disk.health = HealthStatus::Pass;
+    report.verdict.scorecard.disk.grade = Grade::B;
+    report.verdict.final_title = "Entry-Level · [WARN] High Jitter (Stability Downgraded)".into();
+    report.verdict.warnings = vec!["Sustained throughput floor was 60.6% below P50 (7 degraded samples)".into()];
+    report.verdict.recommended_uses = "Fault-tolerant / non-critical batch or background tasks only; avoid latency-sensitive databases or low-latency services due to active host contention or CPU jitter".into();
+    let simple = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    assert!(simple.contains("Sustained 372 (1T, ±26.3%)") && !simple.contains("0.87x"), "{simple}");
+    assert!(simple.contains("Jitter observed — 60.6% floor drop"), "{simple}");
+    assert!(!simple.contains("storage") && !simple.contains("None observed"));
+    let audit = render_terminal_with_options(&report, &[], RenderOptions {
+        view: TerminalView::Audit,
+        ..RenderOptions::plain_default()
+    });
+    assert!(!audit.contains("0.87x") && !audit.contains("scaling"));
+    assert_snapshot("dedirock_one_thread_jitter_88.txt", &simple);
+
+    report.stability.sustained_p95_floor_drop_pct = Metric::default();
+    report.verdict.scorecard.cpu.health = HealthStatus::Watch;
+    let simple = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    assert!(simple.contains("Jitter observed — ±26.3% CV"), "{simple}");
+}
+
+#[test]
+fn geekbench_one_thread_shows_version_and_complete_results_link() {
+    let mut report = v084_quick_fixture();
+    report.envelope.run_profile = "Quick·GB6".into();
+    report.cpu.engine = "Geekbench 6".into();
+    report.cpu.score_label = "Geekbench 6".into();
+    report.cpu.single_core_score = 307.0;
+    report.cpu.multi_core_score = 340.0;
+    report.cpu.scaling_ratio = Some(1.11);
+    report.cpu.result_url = Some("https://browser.geekbench.com/v6/cpu/12345678".into());
+    let simple = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    assert!(simple.lines().nth(1).unwrap().contains("[Geekbench 6]"), "{simple}");
+    assert!(simple.contains("Geekbench   : https://browser.geekbench.com/v6/cpu/12345678"));
+    assert!(simple.contains("Multi 340 (1T)") && !simple.contains("1.11x"));
+    assert_snapshot("geekbench6_one_thread_88.txt", &simple);
+    report.envelope.run_profile = "Full·GB7".into();
+    report.cpu.score_label = "Geekbench 7".into();
+    let audit = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    assert!(audit.lines().nth(1).unwrap().contains("[Audit · Geekbench 7]"), "{audit}");
+    assert!(!audit.contains("1.11x") && !audit.contains("scaling"));
+}
+
+#[test]
+fn network_reports_one_way_results_and_distinguishes_handshake_from_transfer() {
+    use yabs_core::bench_model::NetworkTransferFailure;
+
+    let mut report = v084_quick_fixture();
+    report.network.nodes = vec![
+        NetworkNodeProbe { region: "AP-East".into(), rtt_ms: Some(194.0), status: "NodeUnreachable".into(), ..Default::default() },
+        NetworkNodeProbe { region: "EU-West".into(), rtt_ms: Some(87.0), send_mbps: Some(430.0), reachable: true, recv_failure: Some(NetworkTransferFailure::Timeout), status: "partial".into(), ..Default::default() },
+        NetworkNodeProbe { region: "US-East".into(), rtt_ms: Some(55.0), recv_mbps: Some(440.0), reachable: true, send_failure: Some(NetworkTransferFailure::Busy), status: "partial".into(), ..Default::default() },
+        NetworkNodeProbe { region: "Global".into(), provider: "Cloudflare (anycast)".into(), rtt_ms: Some(9.0), recv_mbps: Some(780.0), reachable: true, engine: Some("https".into()), status: "ok (download-only)".into(), ..Default::default() },
+        NetworkNodeProbe { region: "US-West".into(), status: "NodeUnreachable".into(), ..Default::default() },
+    ];
+    let simple = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    assert!(simple.contains("TCP 194 ms") && simple.contains("transfer failed"), "{simple}");
+    assert!(simple.contains("Up 430 Mbps") && simple.contains("Down N/A (timeout)"), "{simple}");
+    assert!(simple.contains("Up N/A (busy)") && simple.contains("Down 440 Mbps"), "{simple}");
+    assert!(simple.contains("Global (Anycast)") && !simple.contains("NodeUnreachable"));
+    assert!(simple.contains("US-West │ unreachable"));
+    assert_snapshot("network_one_way_anycast_88.txt", &simple);
+    for text in [
+        yabs_report::markdown::render_markdown(&report),
+        render_terminal_with_options(&report, &[], RenderOptions {
+            width: 50,
+            view: TerminalView::Audit,
+            ..RenderOptions::plain_default()
+        }),
+    ] {
+        assert!(!text.contains("NodeUnreachable"), "{text}");
+        assert!(text.contains("transfer failed"), "{text}");
+        assert!(text.contains("N/A (busy)") && text.contains("N/A (timeout)"), "{text}");
+    }
+}
+
+#[test]
+fn full_preparation_cap_keeps_elapsed_disk_time_and_run_badge() {
+    use yabs_core::bench_model::{StageExecution, StageState};
+    let mut report = v084_full_fixture();
+    report.disk.blocks.clear();
+    report.disk.latency_4k.clear();
+    report.disk.skipped_reason = Some("Disk preparation did not complete".into());
+    report.verdict.watches = vec!["Disk benchmark timed out during preparation (wall-clock cap reached)".into()];
+    report.timings.disk_ms = 26_500;
+    report.timings.preflight_ms = 1_100;
+    report.timings.cpu_ms = 31_200;
+    report.timings.memory_ms = 5_900;
+    report.timings.network_ms = 2_300;
+    report.timings.total_ms = 67_000;
+    report.timings.budget_capped = Some(true);
+    report.timings.stages.push(StageExecution {
+        stage: "disk_probe".into(),
+        state: StageState::BudgetCapped,
+        elapsed_ms: 25_000,
+    });
+    report.timings.stages.push(StageExecution {
+        stage: "disk".into(),
+        state: StageState::BudgetCapped,
+        elapsed_ms: 1_500,
+    });
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["timings"]["disk_ms"], 26_500);
+    assert_eq!(json["timings"]["stages"][0]["state"], "budget_capped");
+    let audit = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    assert!(audit.lines().nth(1).unwrap().contains("[Full · Capped]"), "{audit}");
+    assert!(audit.contains("Disk 26.5s (capped)") && !audit.contains("Disk skip"), "{audit}");
+    assert!(audit.contains("Disk benchmark timed out during preparation") && !audit.contains("4K throughput workload"));
+    assert_snapshot("full_disk_preparation_cap_88.txt", &audit);
+}
+
+fn v084_full_fixture() -> ReportV1 {
+    let mut report = full_warn_fixture();
+    report.tool_version = "0.8.4-dev".into();
+    report.envelope.tool_version = report.tool_version.clone();
+    report
+}
+
+#[test]
+fn audit_hybrid_mode_uses_normalized_network_status_column() {
+    let mut report = v084_full_fixture();
+    report.network.nodes = [
+        ("HTTP", "https", "ok/v4", true, Some(222.0), Some(500.0)),
+        ("EU", "iperf3", "partial/v4", true, None, Some(530.0)),
+        ("US", "iperf3", "Busy", false, None, None),
+        ("AP", "iperf3", "NodeUnreachable", false, None, None),
+    ].into_iter().map(|(region, engine, status, reachable, send_mbps, recv_mbps)| NetworkNodeProbe {
+        region: region.into(), provider: "Test".into(), engine: Some(engine.into()), status: status.into(),
+        reachable, rtt_ms: (region != "AP").then_some(32.0), send_mbps, recv_mbps, ..Default::default()
+    }).collect();
+    let audit = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    assert!(audit.contains("Mode: Net-Hybrid"), "{audit}");
+    let network = audit.split_once("▸ NETWORK").unwrap().1.split_once("▸ FINAL VERDICT").unwrap().0;
+    assert!(network.contains("Status"), "{network}");
+    for status in ["ok", "partial", "busy", "unreachable"] {
+        assert!(network.lines().any(|line| line.ends_with(status)), "{network}");
+    }
+    assert!(!network.contains("Busy") && !network.contains("NodeUnreachable"));
+    assert_snapshot("full_hybrid_network_88.txt", network);
+}
+
+#[test]
+fn low_ram_notes_and_cache_regions_reflect_observed_geometry() {
+    use yabs_core::bench_model::MemoryRegion;
+    let mut report = v084_full_fixture();
+    report.system.memory.effective_available_bytes = Some(260_151_706);
+    report.cpu.duration_secs = 8;
+    report.disk.test_file_size_mb = 256;
+    report.preflight.cpu_engine = "native_lite".into();
+    report.preflight.degraded = true;
+    report.preflight.notes = vec!["Low available RAM (248.1 MiB): scaled --full workload to 8s CPU and 256 MiB disk".into()];
+    report.disk.adaptive_profile = Some(serde_json::from_value(serde_json::json!({
+        "requested_mib": 256, "actual_mib": 256, "low_ram_scaled_from_mib": 1024,
+        "estimated_write_mbps": {"state":"measured","value":882.1},
+        "estimated_read_iops": {"state":"measured","value":1000.0},
+        "speed_class": "standard", "adaptive_downscaled": true, "space_limited": false
+    })).unwrap());
+    let method = report.memory.as_mut().unwrap().method.as_mut().unwrap();
+    method.cache.l1d_bytes = Some(32 * 1024);
+    method.cache.l2_bytes = Some(256 * 1024);
+    method.cache.llc_bytes = Some(16 * 1024 * 1024);
+    let template = method.latency[0].clone();
+    method.latency = [
+        (128 * 1024, MemoryRegion::L2, 4.12, None),
+        (2 << 20, MemoryRegion::L2, 21.96, Some(21.96 / 4.12)),
+        (10 << 20, MemoryRegion::Llc, 28.21, None),
+    ].into_iter().map(|(working_set_bytes, region, latency_ns, transition)| {
+            let mut point = template.clone();
+            point.working_set_bytes = working_set_bytes;
+            point.region = Some(region);
+            point.latency_ns = latency_ns;
+            point.min_latency_ns = latency_ns - 0.05;
+            point.max_latency_ns = latency_ns + 0.05;
+            point.transition_ratio = transition;
+            point
+        }).collect();
+    report.verdict.scorecard.memory.grade = Grade::Na;
+    report.verdict.scorecard.memory.health = HealthStatus::Watch;
+    report.verdict.scorecard.cpu.health = HealthStatus::Pass;
+    report.verdict.scorecard.disk.health = HealthStatus::Pass;
+    report.verdict.scorecard.network.health = HealthStatus::Pass;
+    report.verdict.downgraded = false;
+    report.verdict.final_title = "Mid-Range · [WATCH] Partial verification (memory ungraded)".into();
+    report.verdict.warnings.clear();
+    report.verdict.watches.clear();
+    report.verdict.notes = vec!["Memory bandwidth is ungraded because cache bypass could not be verified".into()];
+    report.verdict.recommended_uses = "Web apps (review Notes above for unverified subsystems)".into();
+    let audit = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    assert!(audit.contains("Preflight note") && audit.contains("Low available RAM (248.1 MiB)"), "{audit}");
+    assert!(audit.contains("low-ram · 1024 → 256 MiB") && audit.contains("[Full · Low RAM]"), "{audit}");
+    assert!(audit.contains("MEM [- · WATCH]") && audit.contains("review Notes above for unverified subsystems"));
+    assert!(!audit.contains("Watch 1") && !audit.contains("review Watch items above"));
+    for label in ["L2 128 KiB", "LLC 2.0 MiB", "LLC 10.0 MiB"] {
+        assert!(audit.contains(label), "{audit}");
+    }
+    assert_snapshot("full_low_ram_cache_88.txt", &audit);
+    report.memory.as_mut().unwrap().method.as_mut().unwrap().cache.l2_bytes = None;
+    let unknown = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    assert!(unknown.contains("Working set 2.0 MiB"), "{unknown}");
 }

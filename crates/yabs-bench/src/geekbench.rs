@@ -300,7 +300,9 @@ pub fn run_geekbench_with_telemetry(
         multi_core_ops_per_sec: 0.0,
         single_core_score: parsed.single_core,
         multi_core_score: parsed.multi_core,
-        scaling_ratio: CpuBenchResult::score_ratio(parsed.single_core, parsed.multi_core),
+        scaling_ratio: (fp.cpu.available_cpus.len() > 1)
+            .then(|| CpuBenchResult::score_ratio(parsed.single_core, parsed.multi_core))
+            .flatten(),
         sc_cv_pct: None,
         mc_cv_pct: None,
         sc_iqr_pct: None,

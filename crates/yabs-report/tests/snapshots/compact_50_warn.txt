@@ -99,13 +99,13 @@ Seeded Deterministic Suite)
 
 ▸ NETWORK THROUGHPUT (Failover Probe + iperf3 -P 8
 Dual-Stack)
-  EU-West · Clouvider [partial/v4]
-    Send -- · Recv 672 Mbps
+  EU-West · Clouvider [partial]
+    Send N/A (failed) · Recv 672 Mbps
     Retr 2138 · RTT 8.5 ms
-  US-East · Leaseweb [ok/v4]
+  US-East · Leaseweb [ok]
     Send 717 Mbps · Recv 335 Mbps
     Retr 57.8k · RTT 78.5 ms
-  AP-East · Leaseweb [ok/v4 (fo)]
+  AP-East · Leaseweb [ok]
     Send 323 Mbps · Recv 20 Mbps
     Retr 8978 · RTT 191.2 ms
 

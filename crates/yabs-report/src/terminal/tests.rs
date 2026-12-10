@@ -171,6 +171,8 @@ fn narrow_compact_cards_never_overflow_terminal_width() {
         send_mbps: Some(440.0),
         recv_mbps: Some(279.0),
         retransmits: Some(17_600),
+        send_failure: None,
+        recv_failure: None,
         send_retransmits: Some(9_000),
         recv_retransmits: Some(8_600),
         failover_used: false,

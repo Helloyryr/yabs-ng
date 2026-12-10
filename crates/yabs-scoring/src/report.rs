@@ -1,6 +1,5 @@
 use crate::rules::{evaluate_context, RatingContext};
-use yabs_core::bench_model::{MemoryRegion, NetworkNodeProbe, ReportV1};
-use yabs_core::envelope::IsolationMode;
+use yabs_core::bench_model::{MemoryRegion, NetworkNodeProbe, NetworkTransferFailure, ReportV1};
 use yabs_core::model::HypervisorKind;
 use yabs_core::rating::Verdict;
 
@@ -27,6 +26,18 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
     let net_max_retransmits = net_res.nodes.iter().filter_map(|n| n.retransmits).max();
     let (net_failed_nodes, net_partial_nodes) =
         count_net_node_issues(&net_res.nodes, net_res.has_throughput());
+    let saw_http = net_res.used_http();
+    let mut net_partial_http_nodes = 0;
+    let mut net_partial_iperf3_nodes = 0;
+    for node in net_res.nodes.iter().filter(|node| partial_throughput(node)) {
+        if node.used_http() {
+            net_partial_http_nodes += 1;
+        } else if node.engine.as_deref() == Some("iperf3")
+            || (node.engine.is_none() && net_res.iperf3_used && !saw_http)
+        {
+            net_partial_iperf3_nodes += 1;
+        }
+    }
     let net_median_mbps = compute_median_f64(
         net_res
             .nodes
@@ -81,14 +92,10 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         scale: report.cpu.effective_score_scale(),
         single_score: report.cpu.single_core_score,
         unoptimized_cpu: report.cpu.unoptimized_native_workload(),
-        cpu_max_cv_pct: [report.cpu.sc_cv_pct, report.cpu.mc_cv_pct].into_iter().flatten().reduce(f64::max),
+        cpu_max_cv_pct: report.cpu.max_cv_pct(),
         telemetry: &report.stability,
         has_avx2: fp.arch != "x86_64" || fp.cpu.avx2_supported,
-        is_shared_low_core: fp.cpu.available_cpus.len() <= 7
-            && !matches!(
-                report.envelope.isolation_mode,
-                IsolationMode::StrictPinned { .. }
-            ),
+        is_shared_low_core: report.is_shared_low_core(),
         cpu_cores: fp.cpu.available_cpus.len().max(1),
         mem_avail_gib: fp.memory.effective_available_bytes.unwrap_or(0) as f64
             / (1024.0 * 1024.0 * 1024.0),
@@ -104,9 +111,12 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         disk_direct_io_effective: disk_res.direct_io_effective,
         disk_psi_io_pct: disk_res.psi_io_some_pct.value(),
         disk_skipped: report.preflight.skip_disk || disk_res.queue_depth == "skipped",
+        disk_preparation_capped: report.disk_budget_capped()
+            && disk_res.blocks.is_empty() && disk_res.latency_4k.is_empty(),
         net_offline: net_res.offline_skipped,
         net_throughput_used: net_res.has_throughput(),
         net_unverified: net_res.unverified == Some(true),
+        net_handshake_observed: net_res.nodes.iter().any(NetworkNodeProbe::has_tcp_rtt),
         net_peak_mbps,
         net_median_mbps,
         net_median_rtt_ms,
@@ -116,6 +126,8 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
             !node.reachable && matches!(node.status.as_str(), "NodeUnreachable" | "Busy" | "Timeout")
         }).count(),
         net_partial_nodes,
+        net_partial_http_nodes,
+        net_partial_iperf3_nodes,
         net_total_nodes: net_res.nodes.len(),
     })
 }
@@ -133,18 +145,22 @@ fn compute_median_f64(mut vals: Vec<f64>) -> Option<f64> {
     }
 }
 
-fn count_net_node_issues(nodes: &[NetworkNodeProbe], iperf3_used: bool) -> (usize, usize) {
+fn partial_throughput(node: &NetworkNodeProbe) -> bool {
+    node.reachable
+        && node.status != "ok (download-only)"
+        && node.send_failure != Some(NetworkTransferFailure::NotConfigured)
+        && node.recv_failure != Some(NetworkTransferFailure::NotConfigured)
+        && (node.send_mbps.is_some() ^ node.recv_mbps.is_some())
+}
+
+fn count_net_node_issues(nodes: &[NetworkNodeProbe], throughput_used: bool) -> (usize, usize) {
     let failed = nodes
         .iter()
-        .filter(|n| !n.reachable || (iperf3_used && n.send_mbps.is_none() && n.recv_mbps.is_none()
+        .filter(|n| !n.reachable || (throughput_used && n.send_mbps.is_none() && n.recv_mbps.is_none()
             && n.engine.as_deref() != Some("tcp_rtt")))
         .count();
-    let partial = if iperf3_used {
-        nodes
-            .iter()
-            .filter(|n| n.reachable && n.status != "ok (download-only)"
-                && (n.send_mbps.is_some() ^ n.recv_mbps.is_some()))
-            .count()
+    let partial = if throughput_used {
+        nodes.iter().filter(|n| partial_throughput(n)).count()
     } else {
         0
     };
@@ -169,6 +185,8 @@ mod tests {
             send_mbps: send,
             recv_mbps: recv,
             retransmits: None,
+            send_failure: None,
+            recv_failure: None,
             send_retransmits: None,
             recv_retransmits: None,
             failover_used: false,

@@ -2,7 +2,7 @@
 
 The canonical wire format is the JSON object written by `yabs-ng run --json-out`.
 The [Draft 7 schema](yabs-report-1.schema.json) covers reports in schema major 1.
-The current development build emits schema `1.4.0`, tool version `0.8.2-dev`
+The current development build emits schema `1.4.0`, tool version `0.8.4-dev`
 and suite revision `9`. Schema versions identify report formats, while suite
 revisions identify measurement methods. The project's 1.0 stability commitment
 will follow cross-platform validation.
@@ -30,6 +30,18 @@ The [fixtures](fixtures) exercise Linux grading and all three observation states
 Additional cloud names use the optional `system.virt.layers.additional_cloud` field. The closed v1 `cloud` enum and existing grade spellings remain stable.
 
 Suite revision 9 adds supervised stage budgets, adaptive disk sizing, and opt-in native HTTP(S) network measurements. Headroom limits, measurement state and network endpoint eligibility are recorded in the report.
+
+`disk.psi_io_some_pct` covers the actual supervised disk window, including a
+window ended by the wall-clock budget. Optional network node fields
+`send_failure` and `recv_failure` explain a missing throughput direction.
+They supplement `reachable`, `rtt_ms`, and the existing aggregate `status`;
+historical reports can omit both fields. CPU scaling is omitted from newly
+written single-thread runs.
+
+When low available RAM reduces the Full disk plan, the optional
+`disk.adaptive_profile.low_ram_scaled_from_mib` records the original Full
+target. The profile's `requested_mib` records the reduced target passed to
+the storage probe, and `actual_mib` records the selected working set.
 
 The 0.8.2 development contract declares two additional enum values. A known
 unlimited CPU quota yields the reason `no_cpu_quota` in both cgroup throttling

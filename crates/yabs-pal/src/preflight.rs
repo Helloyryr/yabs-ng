@@ -42,8 +42,8 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
             "1.5 GiB".into()
         };
         notes.push(format!(
-                "Low RAM ({eff_mem_mib} MiB < {threshold}) -> lite mode ({cpu_threads}T, {disk_mb} MiB disk)"
-            ));
+            "Low RAM ({eff_mem_mib} MiB < {threshold}) limits CPU workers to {cpu_threads}"
+        ));
         ("native_lite".to_string(), disk_mb, 16usize)
     } else {
         // 内存充裕（>= 1.5 GiB 或非 Linux 开发环境返回 0）：统一按 2048 MiB / QD=32 规划，不受 aarch64 歧视
@@ -68,7 +68,7 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
         } else if avail_disk_mib < required_with_headroom {
             let shrunk = avail_disk_mib.saturating_sub(128).min(avail_disk_mib / 2).min(disk_test_size_mb);
             notes.push(format!(
-                "Limited disk space ({avail_disk_mib} MiB) -> shrinking test file to {shrunk} MiB"
+                "Limited disk space ({avail_disk_mib} MiB available) may reduce the disk workload"
             ));
             disk_test_size_mb = shrunk;
         }
@@ -191,5 +191,9 @@ mod tests {
         assert_eq!(plan.disk_iodepth, 16);
         assert_eq!(plan.cpu_threads, 2);
         assert!(plan.degraded);
+        assert_eq!(
+            plan.notes,
+            ["Low RAM (1024 MiB < 1.5 GiB) limits CPU workers to 2"]
+        );
     }
 }

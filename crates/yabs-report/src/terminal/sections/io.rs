@@ -1,11 +1,12 @@
 use crate::format::{
-    format_bw_mbps, format_iops, format_lat_ms, format_metric, format_net_mbps, format_retransmits,
+    format_bw_mbps, format_iops, format_lat_ms, format_metric, format_retransmits,
+    net_direction, net_region, net_status,
 };
 use crate::terminal::primitives::{
     color_net_status, wrap_ansi_text, write_kv_plain, write_kv_segments, write_section_header,
 };
 use crate::terminal::table::{
-    render_disk_compact_cards, render_net_compact_cards, render_table, Align,
+    render_disk_compact_cards, render_net_compact_cards, render_table, table_fits, Align,
 };
 use crate::terminal::RenderCtx;
 use std::fmt::Write;
@@ -64,8 +65,10 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
         }
         write_kv_segments(out, width, compact, st, "Profile", &profile, sep);
         if let Some(adaptive) = &report.disk.adaptive_profile {
+            let (sizing, requested_mib) = adaptive.low_ram_scaled_from_mib
+                .map_or((adaptive.speed_class.as_str(), adaptive.requested_mib), |mib| ("low-ram", mib));
             let estimates = [
-                format!("{} · {} → {} MiB", adaptive.speed_class, adaptive.requested_mib, adaptive.actual_mib),
+                format!("{sizing} · {requested_mib} → {} MiB", adaptive.actual_mib),
                 format!("Probe write {}", format_metric(adaptive.estimated_write_mbps, true, |v| format!("{v:.1} MB/s"))),
                 format!("Probe read {}", format_metric(adaptive.estimated_read_iops, true, |v| format!("{v:.0} IOPS"))),
             ];
@@ -159,10 +162,11 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
             width,
             compact,
             st,
-            if report.network.nodes.iter().any(|node| matches!(node.engine.as_deref(), Some("http" | "https"))) {
-                "▸ NETWORK THROUGHPUT (HTTP(S) / iperf3)"
-            } else {
-                "▸ NETWORK THROUGHPUT (Failover Probe + iperf3 -P 8 Dual-Stack)"
+            match (report.network.used_http(), report.network.used_iperf3()) {
+                (true, true) => "▸ NETWORK THROUGHPUT (HTTP(S) / iperf3)",
+                (true, false) => "▸ NETWORK THROUGHPUT (HTTP(S))",
+                (false, true) => "▸ NETWORK THROUGHPUT (Failover Probe + iperf3 -P 8 Dual-Stack)",
+                (false, false) => "▸ NETWORK THROUGHPUT",
             },
         );
     } else {
@@ -208,22 +212,19 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
                         Some(v) if v >= 2_000 => st.yellow(&retr_raw),
                         _ => st.dim(&retr_raw),
                     };
-                    let status = color_net_status(st, &n.status);
+                    let status = color_net_status(st, net_status(n));
                     vec![
-                        st.bold(&n.region),
+                        st.bold(net_region(n)),
                         n.provider.clone(),
-                        st.cyan(&format_net_mbps(n.send_mbps)),
-                        st.cyan(&format_net_mbps(n.recv_mbps)),
+                        st.cyan(&net_direction(n, n.send_mbps, n.send_failure)),
+                        st.cyan(&net_direction(n, n.recv_mbps, n.recv_failure)),
                         retr,
                         rtt,
                         status,
                     ]
                 })
                 .collect();
-            render_table(
-                out,
-                st,
-                &[
+            let columns = [
                     ("Region", Align::Left, 7),
                     ("Provider", Align::Left, 8),
                     ("Send", Align::Right, 8),
@@ -231,10 +232,12 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
                     ("Retr", Align::Right, 5),
                     ("RTT", Align::Right, 8),
                     ("Status", Align::Left, 6),
-                ],
-                &rows,
-                Some(width),
-            );
+                ];
+            if table_fits(&columns, &rows, width) {
+                render_table(out, st, &columns, &rows, Some(width));
+            } else {
+                render_net_compact_cards(out, width, st, true, &report.network.nodes);
+            }
         }
     } else {
         if let Some(note) = &report.network.note {
@@ -255,27 +258,26 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
                         .map(|v| st.cyan(&format!("{v:.1} ms")))
                         .unwrap_or_else(|| st.dim("--"));
                     vec![
-                        st.bold(&n.region),
+                        st.bold(net_region(n)),
                         n.provider.clone(),
                         st.dim(&n.host),
                         rtt,
-                        color_net_status(st, &n.status),
+                        color_net_status(st, net_status(n)),
                     ]
                 })
                 .collect();
-            render_table(
-                out,
-                st,
-                &[
+            let columns = [
                     ("Region", Align::Left, 7),
                     ("Provider", Align::Left, 8),
                     ("Endpoint", Align::Left, 24),
                     ("TCP RTT", Align::Right, 8),
                     ("Status", Align::Left, 8),
-                ],
-                &rows,
-                Some(width),
-            );
+                ];
+            if table_fits(&columns, &rows, width) {
+                render_table(out, st, &columns, &rows, Some(width));
+            } else {
+                render_net_compact_cards(out, width, st, false, &report.network.nodes);
+            }
         }
     }
     let _ = writeln!(out);

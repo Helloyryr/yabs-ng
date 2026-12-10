@@ -213,6 +213,40 @@ fn advice_merges_parenthetical_notes_without_double_parens() {
 }
 
 #[test]
+fn ion_low_memory_advice_refers_to_the_note_that_exists() {
+    let telemetry = StabilityTelemetry::default();
+    let mut ctx = base_ctx(&telemetry);
+    ctx.mem_avail_gib = 248.1 / 1024.0;
+    ctx.mem_copy_gbps = None;
+    ctx.mem_dram_lat_ns = None;
+    ctx.mem_measurement_incomplete = true;
+    ctx.net_offline = false;
+    ctx.net_total_nodes = 1;
+    ctx.net_median_rtt_ms = Some(30.0);
+    let verdict = evaluate_context(&ctx);
+    assert_eq!(verdict.scorecard.memory.health, HealthStatus::Watch);
+    assert!(verdict.watches.is_empty() && !verdict.notes.is_empty());
+    assert!(verdict.recommended_uses.contains("review Notes above for unverified subsystems"));
+    assert!(!verdict.recommended_uses.contains("review Watch items above"));
+}
+
+#[test]
+fn bursty_steal_is_a_watch_even_when_the_average_is_low() {
+    for (p95, time_over_five) in [(8.0, 2.0), (4.0, 5.0)] {
+        let telemetry = StabilityTelemetry {
+            avg_steal_pct: Metric::Measured(1.1),
+            p95_steal_pct: Metric::Measured(p95),
+            max_steal_pct: Metric::Measured(12.0),
+            steal_over_5_time_pct: Metric::Measured(time_over_five),
+            ..Default::default()
+        };
+        let verdict = evaluate_context(&base_ctx(&telemetry));
+        assert_eq!(verdict.scorecard.cpu.health, HealthStatus::Watch);
+        assert!(verdict.watches.iter().any(|line| line == &format!("Bursty host CPU steal (P95 {p95:.1}%, peak 12.0%)")));
+    }
+}
+
+#[test]
 fn short_window_flags_throughput_dip_without_claiming_sustained_decay() {
     let telemetry = StabilityTelemetry {
         psi_cpu_some_pct: Metric::Measured(9.8),

@@ -93,34 +93,19 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
         sep,
     );
 
-    write_kv_segments(
-        out,
-        width,
-        compact,
-        st,
-        "Score        ",
-        &[
-            format!(
-                "Single-Core {}",
-                st.bold_cyan(&format!("{:.1}", cpu.single_core_score))
-            ),
-            format!(
-                "Multi-Core {} ({}T) {}",
-                st.bold_cyan(&format!("{:.1}", cpu.multi_core_score)),
-                cpu.threads_used,
-                st.dim(&format!("[{}]", cpu.score_label))
-            ),
-            if cpu.single_core_score > 0.0 {
-                format!(
-                    "{:.2}x scaling",
-                    cpu.multi_core_score / cpu.single_core_score
-                )
-            } else {
-                "Scaling N/A".to_string()
-            },
-        ],
-        sep,
-    );
+    let mut scores = vec![
+        format!("Single-Core {}", st.bold_cyan(&format!("{:.1}", cpu.single_core_score))),
+        format!(
+            "Multi-Core {} ({}T) {}",
+            st.bold_cyan(&format!("{:.1}", cpu.multi_core_score)),
+            cpu.threads_used,
+            st.dim(&format!("[{}]", cpu.score_label))
+        ),
+    ];
+    if cpu.threads_used > 1 {
+        scores.push(cpu.scaling().map_or_else(|| "Scaling N/A".into(), |ratio| format!("{ratio:.2}x scaling")));
+    }
+    write_kv_segments(out, width, compact, st, "Score", &scores, sep);
 
     let probe_tag = if is_gb {
         format!(" {}", st.dim("[10s probe]"))
@@ -326,7 +311,7 @@ pub(crate) fn render_memory(out: &mut String, report: &ReportV1, ctx: &RenderCtx
                 if accepted { "accepted" } else { "rejected" }.into()
             });
             let mut segments = vec![
-                format!("{} {} ({:.2} ns)", memory_region(point.region), format_bytes(point.working_set_bytes), point.latency_ns),
+                format!("{} {} ({:.2} ns)", memory_region(method.latency_region(point)), format_bytes(point.working_set_bytes), point.latency_ns),
                 format!("Range {:.2}–{:.2} ns", point.min_latency_ns, point.max_latency_ns),
             ];
             if !macos {

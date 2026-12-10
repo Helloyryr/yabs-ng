@@ -26,8 +26,10 @@ fn base_ctx<'a>(tel: &'a StabilityTelemetry) -> RatingContext<'a> {
         disk_psi_io_pct: Some(1.0),
 
         disk_skipped: false,
+        disk_preparation_capped: false,
         net_offline: true,
         net_unverified: false,
+        net_handshake_observed: false,
         net_throughput_used: false,
         net_peak_mbps: None,
         net_median_mbps: None,
@@ -36,6 +38,8 @@ fn base_ctx<'a>(tel: &'a StabilityTelemetry) -> RatingContext<'a> {
         net_failed_nodes: 0,
         net_endpoint_failures: 0,
         net_partial_nodes: 0,
+        net_partial_http_nodes: 0,
+        net_partial_iperf3_nodes: 0,
         net_total_nodes: 0,
     }
 }

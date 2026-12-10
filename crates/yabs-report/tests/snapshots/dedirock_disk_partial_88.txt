@@ -1,0 +1,22 @@
+╭──────────────────────────────────────────────────────────────────────────────────────╮
+│  YABS-NG v0.8.4-dev [Quick] · Performance Instrument           2026-12-07 02:00 UTC  │
+│  Mode: Offline-First (No-Upload) │ Privacy: Redacted                                 │
+╰──────────────────────────────────────────────────────────────────────────────────────╯
+
+▸ PERFORMANCE SUMMARY
+  System      : Ubuntu 26.04 LTS │ x86_64 │ KVM
+  CPU         : Intel(R) Xeon(R) CPU E5-2643 v4 (1 vCPU, 1P/1L)
+                Single 1335 │ Sustained 1307 (1T) [Native · AVX2]
+  Contention  : None observed (0.2% CPU PSI · 0.0% host steal)
+  Memory      : Copy 13.12 GB/s │ Cache coverage unverified │ DRAM working set 84.50 ns
+  Disk        : 4 KiB QD1 P99 138.20 ms │ Partial (time budget reached)
+
+▸ VERDICT
+  Scorecard   : CPU [B · PASS] │ MEM [B · PASS] │ DISK [C · WARN]
+  Profile     : Entry-Level · [WARN] I/O Stalled (Stability Downgraded)
+  Finding     : Severe storage tail latency (low-queue 4K P99 138.2 ms, system I/O
+                PSI 19.1%)
+  Best For    : Web apps (WordPress/Node/Go), small-to-medium databases, Docker
+                microservices, staging
+  Elapsed     : 35.0s (net skipped)
+  Tip         : Run with --audit for full telemetry & reproducibility envelope.

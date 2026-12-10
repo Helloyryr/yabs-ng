@@ -99,7 +99,9 @@ pub fn render_terminal_with_options(
         } else {
             "Offline-First (No-Upload)"
         }
-    } else if report.network.iperf3_used {
+    } else if report.network.used_iperf3() && report.network.used_http() {
+        if uploaded { "Net-Hybrid (GB-Upload)" } else { "Net-Hybrid" }
+    } else if report.network.used_iperf3() {
         if uploaded {
             "Net-iperf3 (GB-Upload)"
         } else {

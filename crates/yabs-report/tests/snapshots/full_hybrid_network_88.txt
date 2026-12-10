@@ -1,0 +1,8 @@
+ THROUGHPUT (HTTP(S) / iperf3)
+  Region  │ Provider    │          Send │      Recv │   Retr │       RTT │ Status
+  ────────┼─────────────┼───────────────┼───────────┼────────┼───────────┼──────────────
+  HTTP    │ Test        │      222 Mbps │  500 Mbps │     -- │   32.0 ms │ ok
+  EU      │ Test        │  N/A (failed) │  530 Mbps │     -- │   32.0 ms │ partial
+  US      │ Test        │            -- │        -- │     -- │   32.0 ms │ busy
+  AP      │ Test        │            -- │        -- │     -- │        -- │ unreachable
+

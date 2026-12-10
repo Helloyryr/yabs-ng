@@ -191,7 +191,7 @@ fn run_selected_engine(
             .or_else(|| if command_exists("fio") { Some("fio") } else { None });
         if let Some(cmd) = fio_cmd {
             let path = workdir.join("fio.bin");
-            if let Some(fio_res) = run_fio_benchmark(cfg, cmd, &path) {
+            if let Some(fio_res) = run_fio_benchmark(cfg, cmd, &path, update) {
                 return fio_res;
             }
             let _ = fs::remove_file(path);
@@ -234,6 +234,7 @@ fn run_fio_benchmark(
     cfg: &DiskBenchConfig,
     fio_cmd: &str,
     test_path: &Path,
+    update: &mut impl FnMut(DiskBenchResult, Option<u64>),
 ) -> Option<DiskBenchResult> {
     let file_size_mb = cfg.file_size_mb.max(4);
     let runtime_s = cfg.secs_per_block_size.max(2);
@@ -250,20 +251,33 @@ fn run_fio_benchmark(
     let seed_arg = format!("--randseed={}", cfg.seed & 0xffff_ffff);
     let eng_arg = format!("--ioengine={ioengine}");
 
-    let specs = [("4K", "4k"), ("64K", "64k"), ("512K", "512k"), ("1M", "1m")];
-    let mut blocks = Vec::new();
+    let job_depth = |label| {
+        if async_qd { (throughput_qd(cfg.iodepth, label) / 2).max(1) } else { 1 }
+    };
+    let effective_iodepth = job_depth("4K") * 2;
+    let mut report = DiskBenchResult {
+        adaptive_profile: None,
+        unavailable_reason: None,
+        engine: "fio (YABS-compat, incompressible)".into(),
+        engine_fallback_reason: None,
+        queue_depth: format!("{ioengine}, 4K QD={effective_iodepth}"),
+        effective_iodepth,
+        engine_tier: tier,
+        test_file_size_mb: file_size_mb,
+        direct_io_requested: true,
+        direct_io_effective: true,
+        psi_io_some_pct: Metric::default(),
+        skipped_reason: None,
+        blocks: Vec::new(),
+        latency_4k: Vec::new(),
+    };
 
     let mut psi_reader = HotReaders::open(None, &[]);
     let psi_start = psi_reader.sample_psi_io_some_us();
     let wall_start = Instant::now();
 
-    for (label, bs_val) in specs {
-        let requested_qd = throughput_qd(cfg.iodepth, label);
-        let per_job_qd = if async_qd {
-            (requested_qd / 2).max(1)
-        } else {
-            1
-        };
+    for (label, bs_val) in [("4K", "4k"), ("64K", "64k"), ("512K", "512k"), ("1M", "1m")] {
+        let per_job_qd = job_depth(label);
         let depth_arg = format!("--iodepth={per_job_qd}");
         let bs_arg = format!("--bs={bs_val}");
         let args = [
@@ -287,46 +301,40 @@ fn run_fio_benchmark(
             "--output-format=json",
         ];
 
-        let out = run_with_timeout(fio_cmd, &args, Duration::from_secs(runtime_s + 15)).ok()?;
-        if !out.success {
+        let block = run_with_timeout(fio_cmd, &args, Duration::from_secs(runtime_s + 15))
+            .ok()
+            .filter(|out| out.success)
+            .and_then(|out| parse_fio_json(label, &out.stdout));
+        let Some(mut block) = block else {
+            if crate::cmd::is_aborted() && !report.blocks.is_empty() {
+                break;
+            }
             return None;
-        }
-        let mut block = parse_fio_json(label, &out.stdout)?;
+        };
         block.effective_iodepth = Some(per_job_qd * 2);
         block.engine_tier = Some(tier);
         block.access_pattern = Some(DiskAccessPattern::Random);
-        blocks.push(block);
+        report.blocks.push(block);
+        update(report.clone(), None);
     }
 
-    let latency_4k = match open_direct_rw(test_path) {
-        Ok((file, true)) => measure_low_queue_latency(&file, file.metadata().ok()?.len(), cfg.seed),
-        _ => Vec::new(),
-    };
-    let psi_io_pct = compute_psi_io_pct(
+    if !crate::cmd::is_aborted() {
+        if let Ok((file, true)) = open_direct_rw(test_path) {
+            if let Ok(metadata) = file.metadata() {
+                report.latency_4k = measure_low_queue_latency(&file, metadata.len(), cfg.seed, |probes| {
+                    let mut partial = report.clone();
+                    partial.latency_4k = probes.to_vec();
+                    update(partial, None);
+                });
+            }
+        }
+    }
+    report.psi_io_some_pct = compute_psi_io_pct(
         psi_start,
         psi_reader.sample_psi_io_some_us(),
         wall_start.elapsed(),
     );
-    let effective_iodepth = blocks
-        .iter()
-        .find(|block| block.block_size == "4K")?
-        .effective_iodepth?;
-    Some(DiskBenchResult {
-        adaptive_profile: None,
-        unavailable_reason: None,
-        engine: "fio (YABS-compat, incompressible)".to_string(),
-        engine_fallback_reason: None,
-        queue_depth: format!("{ioengine}, 4K QD={effective_iodepth}"),
-        effective_iodepth,
-        engine_tier: tier,
-        test_file_size_mb: file_size_mb,
-        direct_io_requested: true,
-        direct_io_effective: true,
-        psi_io_some_pct: psi_io_pct,
-        skipped_reason: None,
-        blocks,
-        latency_4k,
-    })
+    Some(report)
 }
 
 pub fn parse_fio_json(label: &str, raw_json: &str) -> Option<DiskBlockResult> {
@@ -391,7 +399,8 @@ fn extract_fio_lat_ms(section: &Value, pct_key: &str) -> Option<f64> {
         .map(|us| us / 1_000.0)
 }
 
-fn compute_psi_io_pct(start: Metric<u64>, end: Metric<u64>, duration: Duration) -> Metric<f64> {
+/// Convert the delta of the kernel's cumulative I/O PSI counter to a wall-time percentage.
+pub fn compute_psi_io_pct(start: Metric<u64>, end: Metric<u64>, duration: Duration) -> Metric<f64> {
     end.and_then(|end| {
         start.and_then(|start| {
             end.checked_sub(start)
@@ -469,7 +478,10 @@ fn run_native_disk_benchmark(
 
     let mut blocks = Vec::new();
     let latency_4k = if direct_effective {
-        measure_low_queue_latency(&file, file_bytes, cfg.seed)
+        measure_low_queue_latency(&file, file_bytes, cfg.seed, |probes| {
+            update(native_report(file_size_mb, direct_effective, Vec::new(), probes.to_vec(),
+                engine_fallback_reason.clone(), Metric::default()), None);
+        })
     } else {
         Vec::new()
     };
@@ -582,17 +594,21 @@ fn throughput_qd(planned: usize, label: &str) -> usize {
     planned.clamp(1, maximum)
 }
 
-fn measure_low_queue_latency(file: &File, bytes: u64, seed: u64) -> Vec<DiskLatencyProbe> {
-    if crate::cmd::is_aborted() {
-        return Vec::new();
-    }
+fn measure_low_queue_latency(
+    file: &File,
+    bytes: u64,
+    seed: u64,
+    mut checkpoint: impl FnMut(&[DiskLatencyProbe]),
+) -> Vec<DiskLatencyProbe> {
     let mut rng = ChaCha8Rng::new(seed, 0xD15C_4000);
     let mut pool = vec![0; 16 * 1024];
     rng.fill_bytes(&mut pool);
-    [1, 4]
-        .into_iter()
-        .filter_map(|iodepth| {
-            let (result, operations) = run_mt_mixed_random_rw(
+    let mut probes = Vec::new();
+    for iodepth in [1, 4] {
+        if crate::cmd::is_aborted() {
+            break;
+        }
+        let Some((result, operations)) = run_mt_mixed_random_rw(
                 file,
                 bytes,
                 ("4K", 4096),
@@ -600,19 +616,21 @@ fn measure_low_queue_latency(file: &File, bytes: u64, seed: u64) -> Vec<DiskLate
                 &pool,
                 iodepth,
                 Duration::from_secs(if iodepth == 1 { 2 } else { 1 }),
-            )?;
-            // Below 100 operations the nearest-rank P99 collapses to a maximum.
-            if operations < 100 {
-                return None;
-            }
-            Some(DiskLatencyProbe {
+        ) else {
+            continue;
+        };
+        // Below 100 operations the nearest-rank P99 collapses to a maximum.
+        if operations >= 100 {
+            probes.push(DiskLatencyProbe {
                 iodepth,
                 p50_ms: result.latency_p50_ms,
                 p99_ms: result.latency_p99_ms,
                 operations,
-            })
-        })
-        .collect()
+            });
+            checkpoint(&probes);
+        }
+    }
+    probes
 }
 
 fn create_incompressible_file(

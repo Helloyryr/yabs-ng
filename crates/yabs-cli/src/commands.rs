@@ -158,8 +158,10 @@ pub fn run_demo_verdict() -> ExitCode {
         disk_direct_io_effective: true,
         disk_psi_io_pct: Some(0.4),
         disk_skipped: false,
+        disk_preparation_capped: false,
         net_offline: true,
         net_unverified: false,
+        net_handshake_observed: true,
         net_throughput_used: false,
         net_peak_mbps: None,
         net_median_mbps: None,
@@ -168,6 +170,8 @@ pub fn run_demo_verdict() -> ExitCode {
         net_failed_nodes: 0,
         net_endpoint_failures: 0,
         net_partial_nodes: 0,
+        net_partial_http_nodes: 0,
+        net_partial_iperf3_nodes: 0,
         net_total_nodes: 0,
     });
     println!("{}", serde_json::to_string_pretty(&verdict).unwrap());

@@ -1,0 +1,25 @@
+╭──────────────────────────────────────────────────────────────────────────────────────╮
+│  YABS-NG v0.8.4-dev [Quick] · Performance Instrument           2026-12-07 02:00 UTC  │
+│  Mode: Net-HTTP(S)               │ Privacy: Redacted                                 │
+╰──────────────────────────────────────────────────────────────────────────────────────╯
+
+▸ PERFORMANCE SUMMARY
+  System      : Debian GNU/Linux 13 (trixie) │ x86_64 │ KVM
+  CPU         : Intel Xeon Processor (Skylake, IBRS) (1 vCPU)
+                Single 1335 │ Sustained 1307 (1T) [Native · AVX2]
+  Contention  : None observed (0.2% CPU PSI · 0.0% host steal)
+  Memory      : Copy 13.12 GB/s │ Cache coverage unverified │ DRAM working set 84.50 ns
+  Disk        : 1 MiB read 2.07 GB/s │ write 2.07 GB/s │ 4 KiB QD1 P99 0.71 ms
+  Network     : AP-East │ TCP 194 ms │ transfer failed
+  Network     : EU-West │ TCP 87 ms │ Up 430 Mbps │ Down N/A (timeout)
+  Network     : US-East │ TCP 55 ms │ Up N/A (busy) │ Down 440 Mbps
+  Network     : Global (Anycast) │ TCP 9 ms │ Up N/A (not configured) │ Down 780 Mbps
+  Network     : US-West │ unreachable
+
+▸ VERDICT
+  Scorecard   : CPU [B · PASS] │ MEM [B · PASS] │ DISK [S · PASS] │ NET [RTT · PASS]
+  Profile     : Mid-Range (Balanced) · [PASS] No instability observed
+  Best For    : Web apps (WordPress/Node/Go), small-to-medium databases, Docker
+                microservices, staging
+  Elapsed     : 22.4s
+  Tip         : Run with --audit for full telemetry & reproducibility envelope.

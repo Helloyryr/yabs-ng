@@ -1,7 +1,7 @@
 use crate::cli::{disk_target_mib, format_run_profile, native_cpu_windows, RunArgs};
 use crate::commands::load_verified_manifest;
 use crate::output::{emit_run_outputs, OutputOptions};
-use crate::stage::{Budget, Work};
+use crate::stage::{with_disk_pressure, Budget, Work};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -19,7 +19,7 @@ use yabs_core::bench_model::{
 };
 use yabs_core::envelope::{IsolationMode, MeasurementEnvelope};
 use yabs_core::metric::{Metric, UnavailReason};
-use yabs_core::model::SystemFingerprint;
+use yabs_core::model::{PreflightPlan, SystemFingerprint};
 use yabs_report::terminal::TerminalView;
 use yabs_scoring::evaluate;
 use yabs_telemetry::stats::summarize;
@@ -221,10 +221,21 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         need_iperf3: effective_net && !rtt_only,
     });
     preflight.notes.extend(resolved_tools.notes.clone());
-    let preflight_ms = preflight_t0.elapsed().as_millis() as u64;
-
     let (effective_single_secs, effective_cpu_secs) =
         native_cpu_windows(full, preflight.degraded, cpu_secs);
+    let planned_disk_mib = disk_target_mib(full, preflight.degraded, disk_mb);
+    let low_ram_full = full && preflight.cpu_engine == "native_lite";
+    let low_ram_scaled_from_mib = (low_ram_full && disk_mb.is_none() && !preflight.skip_disk)
+        .then_some(disk_target_mib(true, false, None));
+    if low_ram_full {
+        note_low_ram_reduction(
+            &mut preflight,
+            fp.memory.effective_available_bytes,
+            (gb.is_none() && cpu_secs.is_none()).then_some(effective_single_secs + effective_cpu_secs),
+            low_ram_scaled_from_mib.map(|_| planned_disk_mib),
+        );
+    }
+    let preflight_ms = preflight_t0.elapsed().as_millis() as u64;
 
     // Phase 2: CPU Benchmark
     let cpu_t0 = Instant::now();
@@ -454,46 +465,50 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         result.unavailable_reason = Some(UnavailReason::BudgetExceeded);
         result
     } else if let Ok(workspace) = DiskWorkdir::new(&disk_workdir) {
-        progress("[4/5] Probing storage and running adaptive disk I/O...");
-        let estimate = budget
-            .execute_window(
-                "disk_probe",
-                Duration::from_millis(500),
-                Work::DiskProbe {
+        with_disk_pressure(|| {
+            progress("[4/5] Probing storage and running adaptive disk I/O...");
+            let estimate = budget
+                .execute_window(
+                    "disk_probe",
+                    Duration::from_millis(500),
+                    Work::DiskProbe {
+                        directory: workspace.path().to_owned(),
+                        seed,
+                    },
+                )
+                .unwrap_or_default();
+            let result: Option<DiskBenchResult> = budget.execute_window(
+                "disk",
+                Duration::from_secs(25).saturating_sub(disk_t0.elapsed()),
+                Work::Disk {
+                    config: DiskBenchConfig {
+                        workdir: disk_workdir.clone(),
+                        seed,
+                        file_size_mb: planned_disk_mib,
+                        explicit_size: disk_mb.is_some(),
+                        audit: full,
+                        available_mib: Some(disk_available_mib),
+                        estimate: Some(estimate),
+                        iodepth: preflight.disk_iodepth,
+                        secs_per_block_size: 2,
+                        force_native: force_native_disk || !full || preflight.degraded,
+                        fio_bin: resolved_tools.fio_bin.clone(),
+                    },
                     directory: workspace.path().to_owned(),
-                    seed,
                 },
-            )
-            .unwrap_or_default();
-        let result: Option<DiskBenchResult> = budget.execute_window(
-            "disk",
-            Duration::from_secs(25).saturating_sub(disk_t0.elapsed()),
-            Work::Disk {
-                config: DiskBenchConfig {
-                    workdir: disk_workdir.clone(),
-                    seed,
-                    file_size_mb: disk_target_mib(full, preflight.degraded, disk_mb),
-                    explicit_size: disk_mb.is_some(),
-                    audit: full,
-                    available_mib: Some(disk_available_mib),
-                    estimate: Some(estimate),
-                    iodepth: preflight.disk_iodepth,
-                    secs_per_block_size: 2,
-                    force_native: force_native_disk || !full || preflight.degraded,
-                    fio_bin: resolved_tools.fio_bin.clone(),
-                },
-                directory: workspace.path().to_owned(),
-            },
-        );
-        if result.as_ref().is_some_and(|disk| {
-            disk.unavailable_reason == Some(UnavailReason::InsufficientDiskSpace)
-        }) {
-            budget.mark_last_skipped();
-        }
-        result.unwrap_or_else(|| {
-            let mut result = disk_unavailable(0, stage_failure(&budget, "Disk"));
+            );
+            if result.as_ref().is_some_and(|disk| {
+                disk.unavailable_reason == Some(UnavailReason::InsufficientDiskSpace)
+            }) {
+                budget.mark_last_skipped();
+            }
+            let mut result = result.unwrap_or_else(|| disk_unavailable(0, stage_failure(&budget, "Disk")));
             if budget.last_state() == Some(StageState::BudgetCapped) {
                 result.unavailable_reason = Some(UnavailReason::BudgetExceeded);
+            }
+            if let Some(profile) = &mut result.adaptive_profile {
+                profile.low_ram_scaled_from_mib = low_ram_scaled_from_mib;
+                profile.adaptive_downscaled |= low_ram_scaled_from_mib.is_some();
             }
             result
         })
@@ -620,6 +635,26 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     )
 }
 
+fn note_low_ram_reduction(
+    preflight: &mut PreflightPlan,
+    available_bytes: Option<u64>,
+    cpu_secs: Option<u64>,
+    disk_mib: Option<u64>,
+) {
+    let Some(available) = available_bytes else { return };
+    let targets: Vec<_> = [
+        cpu_secs.map(|secs| format!("{secs}s CPU")),
+        disk_mib.map(|mib| format!("{mib} MiB disk")),
+    ].into_iter().flatten().collect();
+    if !targets.is_empty() {
+        let mib = available as f64 / (1024.0 * 1024.0);
+        preflight.notes.push(format!(
+            "Low available RAM ({mib:.1} MiB): scaled --full workload to {}",
+            targets.join(" and "),
+        ));
+    }
+}
+
 fn stage_failure(budget: &Budget, subsystem: &str) -> String {
     if budget.last_state() == Some(StageState::BudgetCapped) {
         format!("{subsystem} wall-clock budget reached")
@@ -635,4 +670,28 @@ fn unmeasured_cpu() -> (CpuBenchResult, yabs_telemetry::stats::TelemetryReport) 
         ..Default::default()
     };
     (cpu, summarize(Vec::new(), false, Metric::default(), false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ion_full_preflight_discloses_the_reduced_targets() {
+        let mut system = SystemFingerprint::default();
+        system.memory.effective_available_bytes = Some(260_151_706);
+        system.storage.workdir_avail_bytes = 20 << 30;
+        let mut preflight = yabs_pal::preflight::build_preflight_plan(&system);
+        assert_eq!(preflight.cpu_engine, "native_lite");
+        let (single, multi) = native_cpu_windows(true, preflight.degraded, None);
+        let disk = disk_target_mib(true, preflight.degraded, None);
+        note_low_ram_reduction(
+            &mut preflight,
+            system.memory.effective_available_bytes,
+            Some(single + multi),
+            Some(disk),
+        );
+        assert!(preflight.notes.iter().any(|note| note ==
+            "Low available RAM (248.1 MiB): scaled --full workload to 8s CPU and 256 MiB disk"));
+    }
 }

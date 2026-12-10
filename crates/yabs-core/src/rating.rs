@@ -15,6 +15,17 @@ pub enum ScoreScale {
     NativeIndex,
 }
 
+impl ScoreScale {
+    pub fn geekbench_label(self) -> Option<&'static str> {
+        match self {
+            Self::Geekbench5 => Some("Geekbench 5"),
+            Self::Geekbench6 => Some("Geekbench 6"),
+            Self::Geekbench7 => Some("Geekbench 7"),
+            Self::NativeIndex => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Tier {
     #[default]
@@ -109,10 +120,14 @@ pub struct SubScore {
 }
 
 pub const UNVERIFIED_NETWORK: &str = "Public test endpoints unreachable";
+pub const UNVERIFIED_NETWORK_TRANSFER: &str = "Test endpoints accepted TCP connections without yielding throughput";
 
 impl SubScore {
     pub fn status_label(&self) -> &'static str {
-        if self.health == HealthStatus::Watch && self.grade == Grade::Na && self.detail == UNVERIFIED_NETWORK {
+        if self.health == HealthStatus::Watch
+            && self.grade == Grade::Na
+            && matches!(self.detail.as_str(), UNVERIFIED_NETWORK | UNVERIFIED_NETWORK_TRANSFER)
+        {
             "UNVERIFIED"
         } else {
             self.health.as_str()
@@ -180,6 +195,30 @@ pub enum CpuPsiBasis {
 }
 
 impl StabilityTelemetry {
+    /// Health evidence from the sustained throughput floor.
+    pub fn throughput_jitter(&self, shared_low_core: bool) -> HealthStatus {
+        let Some(drop) = self.sustained_p95_floor_drop_pct.value() else {
+            return HealthStatus::Pass;
+        };
+        let repeated = self.sustained_jitter_bad_samples >= 2;
+        let warned = if shared_low_core {
+            drop > 35.0 && (repeated
+                || self.avg_steal_pct.value().is_some_and(|v| v > 2.0)
+                || self.cgroup_throttled_pct.value().is_some_and(|v| v > 2.0))
+        } else {
+            drop > 30.0 && (repeated || drop > 45.0)
+        };
+        if warned {
+            HealthStatus::Warn
+        } else if drop > 20.0
+            && (self.sustained_jitter_bad_samples >= 1 || self.psi_cpu_some_pct.value().is_some_and(|v| v > 15.0))
+        {
+            HealthStatus::Watch
+        } else {
+            HealthStatus::Pass
+        }
+    }
+
     /// Whether observed queueing is consistent with a stable, saturated workload.
     /// `None` means the measured phases cannot establish that conclusion.
     pub fn assess_cpu_psi(&self, threads: usize, mc_cv_pct: Option<f64>) -> Option<bool> {

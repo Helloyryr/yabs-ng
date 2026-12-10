@@ -1,0 +1,9 @@
+{
+  "cpu_psi_pct": 1.8,
+  "host_steal_pct": 0.3,
+  "sustained_floor_drop_pct": 60.6,
+  "degraded_slices": 7,
+  "multi_cv_pct": 26.3,
+  "healthy_disk_p99_ms": 2.0,
+  "stalled_disk_p99_ms": 138.2
+}

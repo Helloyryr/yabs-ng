@@ -28,8 +28,10 @@ pub struct RatingContext<'a> {
     pub disk_direct_io_effective: bool,
     pub disk_psi_io_pct: Option<f64>,
     pub disk_skipped: bool,
+    pub disk_preparation_capped: bool,
     pub net_offline: bool,
     pub net_unverified: bool,
+    pub net_handshake_observed: bool,
     pub net_throughput_used: bool,
     pub net_peak_mbps: Option<f64>,
     pub net_median_mbps: Option<f64>,
@@ -38,6 +40,8 @@ pub struct RatingContext<'a> {
     pub net_failed_nodes: usize,
     pub net_endpoint_failures: usize,
     pub net_partial_nodes: usize,
+    pub net_partial_http_nodes: usize,
+    pub net_partial_iperf3_nodes: usize,
     pub net_total_nodes: usize,
 }
 

@@ -58,17 +58,17 @@ pub fn classify_archetype(
 pub fn build_advice(
     archetype: &str,
     tier: Tier,
-    host_or_io_warn: bool,
+    downgrade_reason: Option<&str>,
     net_warn: bool,
     disk_weak: bool,
     has_avx2: bool,
-    has_watches: bool,
+    review: Option<&str>,
 ) -> String {
-    if host_or_io_warn {
+    if let Some(reason) = downgrade_reason {
         if archetype == "Storage / Archival" {
-            return "Best kept for cold backups, object archiving, or non-urgent bulk storage; avoid latency-sensitive apps or databases due to active host/I/O contention".to_string();
+            return format!("Best kept for cold backups, object archiving, or non-urgent bulk storage; avoid latency-sensitive apps or databases due to {reason}");
         }
-        return "Fault-tolerant / non-critical batch or background tasks only; avoid latency-sensitive databases or low-latency services due to active host/storage contention".to_string();
+        return format!("Fault-tolerant / non-critical batch or background tasks only; avoid latency-sensitive databases or low-latency services due to {reason}");
     }
 
     let base = match archetype {
@@ -94,7 +94,7 @@ pub fn build_advice(
     if net_warn {
         append_advice_note(
             base,
-            "note: heavy TCP retransmissions/loss detected; verify WAN peering before latency-sensitive network workloads",
+            "note: network congestion / packet loss observed, verify WAN peering before latency-sensitive network workloads",
         )
     } else if disk_weak && matches!(tier, Tier::MidRange | Tier::HighEnd | Tier::Flagship | Tier::Apex) {
         append_advice_note(base, "note: 4K random I/O is modest; avoid write-heavy databases")
@@ -103,11 +103,8 @@ pub fn build_advice(
             base,
             "note: CPU lacks AVX2, limiting modern media/ML/crypto acceleration",
         )
-    } else if has_watches {
-        append_advice_note(
-            base,
-            "review Watch items above before deploying latency-critical production workloads",
-        )
+    } else if let Some(review) = review {
+        append_advice_note(base, review)
     } else {
         base.to_string()
     }

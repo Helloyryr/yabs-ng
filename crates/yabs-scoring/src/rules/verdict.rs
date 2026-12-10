@@ -54,10 +54,30 @@ pub(super) fn assemble(
     };
     let final_title = format!("{short_label} · {outcome}");
 
-    let host_or_io_warn = [&scorecard.cpu, &scorecard.memory, &scorecard.disk]
-        .into_iter()
-        .any(|sub| sub.health == HealthStatus::Warn);
+    let mut reasons = Vec::new();
+    match (
+        scorecard.cpu.health == HealthStatus::Warn,
+        scorecard.disk.health == HealthStatus::Warn,
+        scorecard.memory.health == HealthStatus::Warn,
+    ) {
+        (true, true, _) => reasons.push("active host and storage contention"),
+        (true, false, _) => reasons.push("active host contention or CPU jitter"),
+        (false, true, _) => reasons.push("active storage contention / I/O stalls"),
+        (false, false, true) => reasons.push("memory pressure or unstable memory performance"),
+        _ => {}
+    }
     let net_warn = scorecard.network.health == HealthStatus::Warn;
+    if net_warn && !reasons.is_empty() {
+        reasons.push("network congestion / packet loss");
+    }
+    let downgrade_reason = (!reasons.is_empty()).then(|| reasons.join(" and "));
+    let review = if !watches.is_empty() {
+        Some("review Watch items above before deploying latency-critical production workloads")
+    } else if has_watches && !notes.is_empty() {
+        Some("review Notes above for unverified subsystems")
+    } else {
+        None
+    };
     let disk_weak = if !ctx.disk_direct_io_effective {
         false
     } else {
@@ -75,11 +95,11 @@ pub(super) fn assemble(
     let recommended_uses = build_advice(
         &archetype,
         tier,
-        host_or_io_warn,
+        downgrade_reason.as_deref(),
         net_warn,
         disk_weak,
         ctx.has_avx2,
-        has_watches,
+        review,
     );
 
     Verdict {

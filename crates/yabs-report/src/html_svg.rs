@@ -1,6 +1,6 @@
 use crate::format::{
     cpu_topology, escape_html, format_bw_mbps, format_bytes, format_duration_ms, format_iops, format_lat_ms,
-    format_metric, format_net_mbps, memory_bandwidth_scope, memory_latency, memory_region, resolve_run_profile, short_hash, thp_backing, virt_controls, virt_environment,
+    format_metric, memory_bandwidth_scope, memory_latency, memory_region, net_direction, net_status, resolve_run_profile, short_hash, thp_backing, virt_controls, virt_environment,
 };
 use std::fmt::Write;
 use yabs_core::bench_model::{ReportV1, TelemetryPoint};
@@ -377,7 +377,7 @@ fn render_memory_html(report: &ReportV1) -> String {
             let advice = format_metric(sample.thp_advice, true, |applied| if applied { "accepted" } else { "rejected" }.into());
             let change = sample.transition_ratio.map_or_else(|| "—".into(), |ratio| format!("{ratio:.2}x"));
             let _ = write!(body, "<tr><td>{}</td><td>{}</td><td>{:.2} ns ({:.2}–{:.2})</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-                memory_region(sample.region), format_bytes(sample.working_set_bytes), sample.latency_ns, sample.min_latency_ns, sample.max_latency_ns, advice, thp_backing(sample), change);
+                memory_region(method.latency_region(sample)), format_bytes(sample.working_set_bytes), sample.latency_ns, sample.min_latency_ns, sample.max_latency_ns, advice, thp_backing(sample), change);
         }
         body.push_str("</tbody></table>");
     } else {
@@ -458,11 +458,11 @@ fn render_net_html(report: &ReportV1) -> String {
                 "<tr><td>{}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
                 escape_html(&n.region),
                 escape_html(&n.provider),
-                format_net_mbps(n.send_mbps),
-                format_net_mbps(n.recv_mbps),
+                net_direction(n, n.send_mbps, n.send_failure),
+                net_direction(n, n.recv_mbps, n.recv_failure),
                 retr,
                 rtt,
-                escape_html(&n.status)
+                escape_html(net_status(n))
             );
         } else {
             let _ = write!(
@@ -472,7 +472,7 @@ fn render_net_html(report: &ReportV1) -> String {
                 escape_html(&n.provider),
                 escape_html(&n.host),
                 rtt,
-                escape_html(&n.status)
+                escape_html(net_status(n))
             );
         }
     }
@@ -524,9 +524,7 @@ fn render_envelope_rows(report: &ReportV1) -> String {
             None => "N/A".into(),
         }),
         ("CPU topology", cpu_topology(s)),
-        ("CPU scaling", format_optional_number(report.cpu.scaling_ratio.or_else(|| {
-            yabs_core::bench_model::CpuBenchResult::score_ratio(report.cpu.single_core_score, report.cpu.multi_core_score)
-        }), |v| format!("{v:.2}x"))),
+        ("CPU scaling", format_optional_number(report.cpu.scaling(), |v| format!("{v:.2}x"))),
         ("CPU variance", format!("Single CV {} · Multi CV {}",
             format_optional_number(report.cpu.sc_cv_pct, |v| format!("{v:.1}%")),
             format_optional_number(report.cpu.mc_cv_pct, |v| format!("{v:.1}%")))),

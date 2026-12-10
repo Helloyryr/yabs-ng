@@ -351,7 +351,9 @@ pub fn run_cpu_with_updates(
         multi_core_ops_per_sec: round1(multi.median),
         single_core_score: single_score,
         multi_core_score: multi_score,
-        scaling_ratio: CpuBenchResult::score_ratio(single_score, multi_score),
+        scaling_ratio: (multi_threads > 1)
+            .then(|| CpuBenchResult::score_ratio(single_score, multi_score))
+            .flatten(),
         sc_cv_pct: single.cv,
         mc_cv_pct: multi.cv,
         sc_iqr_pct: single.iqr,

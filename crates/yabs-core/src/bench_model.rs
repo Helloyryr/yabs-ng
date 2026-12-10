@@ -1,5 +1,5 @@
-use crate::envelope::MeasurementEnvelope;
-use crate::metric::{deserialize_legacy_metric, Metric};
+use crate::envelope::{IsolationMode, MeasurementEnvelope};
+use crate::metric::{deserialize_legacy_metric, Metric, UnavailReason};
 use crate::model::{PreflightPlan, SystemFingerprint};
 use crate::rating::{ScoreScale, StabilityTelemetry, Verdict};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,17 @@ pub struct StageTimings {
     pub budget_capped: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stages: Vec<StageExecution>,
+}
+
+impl StageTimings {
+    pub fn stage_state(&self, name: &str) -> Option<StageState> {
+        self.stages.iter().rev().find(|stage| stage.stage == name).map(|stage| stage.state)
+    }
+
+    pub fn has_budget_cap(&self) -> bool {
+        self.budget_capped == Some(true)
+            || self.stages.iter().any(|stage| stage.state == StageState::BudgetCapped)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -135,6 +146,17 @@ impl Confidence {
 }
 
 impl CpuBenchResult {
+    pub fn scaling(&self) -> Option<f64> {
+        if self.threads_used <= 1 {
+            return None;
+        }
+        self.scaling_ratio.or_else(|| Self::score_ratio(self.single_core_score, self.multi_core_score))
+    }
+
+    pub fn max_cv_pct(&self) -> Option<f64> {
+        [self.sc_cv_pct, self.mc_cv_pct].into_iter().flatten().reduce(f64::max)
+    }
+
     pub fn effective_score_scale(&self) -> ScoreScale {
         self.score_scale.unwrap_or(match self.score_label.as_str() {
             "Geekbench 5" => ScoreScale::Geekbench5,
@@ -205,6 +227,20 @@ pub struct CacheGeometry {
     pub llc_level: Option<u8>,
 }
 
+impl CacheGeometry {
+    pub fn cache_region(&self, bytes: u64) -> Option<MemoryRegion> {
+        if self.l1d_bytes.is_some_and(|limit| bytes <= limit) {
+            Some(MemoryRegion::L1)
+        } else if matches!((self.l1d_bytes, self.l2_bytes), (Some(l1), Some(l2)) if bytes > l1 && bytes <= l2) {
+            Some(MemoryRegion::L2)
+        } else if matches!((self.l2_bytes, self.llc_bytes), (Some(l2), Some(llc)) if bytes > l2 && bytes <= llc) {
+            Some(MemoryRegion::Llc)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryRegion {
@@ -250,6 +286,18 @@ pub struct MemoryMethod {
     pub latency_cpu: Option<usize>,
     pub cache: CacheGeometry,
     pub latency: Vec<MemoryLatencySample>,
+}
+
+impl MemoryMethod {
+    pub fn latency_region(&self, point: &MemoryLatencySample) -> Option<MemoryRegion> {
+        if point.region == Some(MemoryRegion::Dram) {
+            return point.region;
+        }
+        // Historical reports could label 2 MiB as L2 without measured coverage.
+        self.cache.cache_region(point.working_set_bytes).or_else(|| {
+            point.region.filter(|region| *region != MemoryRegion::L2)
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -331,6 +379,8 @@ pub struct DiskBenchResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiskAdaptiveProfile {
     pub requested_mib: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_ram_scaled_from_mib: Option<u64>,
     pub actual_mib: u64,
     pub estimated_write_mbps: Metric<f64>,
     pub estimated_read_iops: Metric<f64>,
@@ -349,6 +399,10 @@ pub struct NetworkNodeProbe {
     pub rtt_ms: Option<f64>,
     pub send_mbps: Option<f64>,
     pub recv_mbps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_failure: Option<NetworkTransferFailure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recv_failure: Option<NetworkTransferFailure>,
     pub retransmits: Option<u64>,
     #[serde(default)]
     pub send_retransmits: Option<u64>,
@@ -360,6 +414,26 @@ pub struct NetworkNodeProbe {
     pub rtt: Option<TcpRttStats>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
+}
+
+impl NetworkNodeProbe {
+    pub fn used_http(&self) -> bool {
+        matches!(self.engine.as_deref(), Some("http" | "https"))
+    }
+
+    pub fn has_tcp_rtt(&self) -> bool {
+        self.rtt_ms.is_some() || self.rtt.is_some()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkTransferFailure {
+    Failed,
+    Busy,
+    Timeout,
+    Unavailable,
+    NotConfigured,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -400,6 +474,14 @@ pub struct NetworkBenchResult {
 }
 
 impl NetworkBenchResult {
+    pub fn used_iperf3(&self) -> bool {
+        self.iperf3_used || self.nodes.iter().any(|node| node.engine.as_deref() == Some("iperf3"))
+    }
+
+    pub fn used_http(&self) -> bool {
+        self.nodes.iter().any(NetworkNodeProbe::used_http)
+    }
+
     pub fn has_throughput(&self) -> bool {
         self.iperf3_used || self.nodes.iter().any(|node| node.send_mbps.is_some() || node.recv_mbps.is_some())
     }
@@ -433,6 +515,18 @@ pub struct ReportV1 {
 pub type FullRunReport = ReportV1;
 
 impl ReportV1 {
+    pub fn disk_budget_capped(&self) -> bool {
+        self.disk.unavailable_reason == Some(UnavailReason::BudgetExceeded)
+            || ["disk_probe", "disk"].into_iter().any(|phase| {
+                self.timings.stage_state(phase) == Some(StageState::BudgetCapped)
+            })
+    }
+
+    pub fn is_shared_low_core(&self) -> bool {
+        self.system.cpu.available_cpus.len() <= 7
+            && !matches!(self.envelope.isolation_mode, IsolationMode::StrictPinned { .. })
+    }
+
     /// Empty versions are historical unversioned reports. A reader can replay
     /// their known fields, but suite compatibility is checked separately.
     pub fn supports_schema_version(version: &str) -> bool {

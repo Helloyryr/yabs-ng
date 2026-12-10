@@ -19,7 +19,7 @@
 curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh
 ```
 
-**2. 快速体检 + 网络测速** — 约 **45–75 秒**｜加测 3 区域双栈延迟、抖动与吞吐｜零落盘
+**2. 快速体检 + 网络测速** — 内置 HTTP(S) 使用 Cloudflare 全球 Anycast 端点并采集 TCP 延迟、抖动和流式吞吐。可用的 `iperf3` 会额外启用 3 个区域的测速｜零落盘
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --net
@@ -33,7 +33,7 @@ curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh 
 
 ### 二、完整版（深度审计，自动保存完整报告）
 
-**1. 完整深度审计（`--full`）** — 约 **1.5–3 分钟**（硬上限 4m + 网络 1m）｜CPU 默认测量 30s（单核 6s、多核 24s）+ 内存大页/缓存 + 磁盘 + 5 区域双栈网络｜自动生成 **HTML/SVG、Markdown、JSON** 三件套
+**1. 完整深度审计（`--full`）** — 约 **1.5–3 分钟**（硬上限 4m + 网络 1m）｜CPU 默认测量 30s（单核 6s、多核 24s）+ 内存大页/缓存 + 磁盘 + 全球 Anycast（可用 `iperf3` 时额外测 5 个区域）｜自动生成 **HTML/SVG、Markdown、JSON** 三件套
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --full
@@ -89,7 +89,7 @@ yabs-ng run --max-duration 45 --disk-size 128
    - **延迟与吞吐彻底解耦**：单独运行 `4 KiB QD1 / QD4` 随机读写测真实存储响应（仅以此触发尾延迟告警），同时测 `4K / 64K / 512K / 1M` 各档 IOPS 与顺序/随机带宽；正式测试前先做 500ms 预探测，遇到慢盘或低空间自动缩容，杜绝卡死。
 5. **双栈零腐烂网络测速（`Network`，仅 `--net` / `--full` 启用）**
    - 离线也可采集本地 TCP 拥塞算法（`bbr` / `cubic`）、qdisc、MTU 与双栈路由。
-   - 内置纯 Rust HTTP(S)/TCP 测速引擎，**系统无需另装 `iperf3`**（本机装有 `iperf3` 时自动启用双向重传统计）；支持 `--net-manifest <本地JSON或HTTPS>` 外挂节点清单，单节点超时秒级熔断；若公网节点全挂会诚实标为 `UNVERIFIED`，绝不给用户机器打冤枉 `F` 分。
+   - 默认内置 HTTP(S) 清单只有 Cloudflare，报告标为 `Global (Anycast)`。本机已安装 `iperf3`，或使用 `--fetch-tools` 成功获取后，会额外启用区域测速并记录重传。可用 `--net-manifest <本地JSON或HTTPS>` 指定自己的 HTTP(S)、TCP 或 iperf3 节点。公网节点全部不可用时，网络验收状态为 `UNVERIFIED`。
 6. **综合评级与落地建议（`VERDICT`）**
    - 给出 `CPU / MEM / DISK / NET` 四维等级（`S+ Apex`、`S Flagship`、`A High-End`、`B Upper Mid-Range`、`C Mid-Range`、`D Entry-Level`、`F Constrained`）及健康态（`PASS` / `WATCH` / `WARN` / `SKIP`）。
    - 只要检测到活跃超售争抢、高测量方差或存储严重尾延迟，立即动态降级并给出明确的生产部署建议。
@@ -113,26 +113,26 @@ sh run.sh --offline-bin /path/to/yabs-ng --sha256 <DIGEST> --quick
 # 省略 --sha256 时自动校验同目录下 SHA256SUMS 中对应条目
 ```
 
-### 2. 发行版原生包安装（以 `v0.8.2` 为例）
+### 2. 发行版原生包安装（以 `v0.8.3` 为例）
 
 前往 [GitHub Releases](https://github.com/Helloyryr/yabs-ng/releases/latest) 获取对应架构（`amd64` / `arm64` / `riscv64`）的安装包：
 
 ```bash
 # Ubuntu 22.04–26.04 / Debian 11–13
-curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng_0.8.2_amd64.deb
-sudo dpkg -i yabs-ng_0.8.2_amd64.deb
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.3/yabs-ng_0.8.3_amd64.deb
+sudo dpkg -i yabs-ng_0.8.3_amd64.deb
 
 # Rocky / Alma / RHEL 8–10 / CentOS Stream / Fedora / openSUSE / Oracle / Amazon Linux
-curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng-0.8.2-1.x86_64.rpm
-sudo rpm -ivh --nosignature yabs-ng-0.8.2-1.x86_64.rpm
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.3/yabs-ng-0.8.3-1.x86_64.rpm
+sudo rpm -ivh --nosignature yabs-ng-0.8.3-1.x86_64.rpm
 
 # Alpine Linux (musl / BusyBox)
-curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng_0.8.2_x86_64.apk
-sudo apk add --allow-untrusted ./yabs-ng_0.8.2_x86_64.apk
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.3/yabs-ng_0.8.3_x86_64.apk
+sudo apk add --allow-untrusted ./yabs-ng_0.8.3_x86_64.apk
 
 # Arch Linux
-curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.2/yabs-ng_0.8.2-1-x86_64.pkg.tar.zst
-sudo pacman -U --noconfirm ./yabs-ng_0.8.2-1-x86_64.pkg.tar.zst
+curl -fsSLO https://github.com/Helloyryr/yabs-ng/releases/download/v0.8.3/yabs-ng_0.8.3-1-x86_64.pkg.tar.zst
+sudo pacman -U --noconfirm ./yabs-ng_0.8.3-1-x86_64.pkg.tar.zst
 ```
 
 ### 3. macOS 本地构建与运行（支持 Apple Silicon）
@@ -197,7 +197,7 @@ yabs-ng verify --file <path> --sha256 <hex>
 
 ### 发布产物校验（Sigstore Cosign）
 
-当前发布版本为 `v0.8.2`（`0.8.x` 为多环境真实世界实测校准期，当前报告格式为 Schema `1.4.0`、测量套件修订号 `Suite revision 9`）。
+当前发布版本为 `v0.8.3`（`0.8.x` 为多环境真实世界实测校准期，当前报告格式为 Schema `1.4.0`、测量套件修订号 `Suite revision 9`）。
 
 ```bash
 cosign verify-blob \

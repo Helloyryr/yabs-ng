@@ -117,6 +117,84 @@ fn failed_disk_work_is_distinct_from_a_planned_skip() {
 }
 
 #[test]
+fn dedirock_jitter_and_storage_findings_drive_separate_advice() {
+    use yabs_core::metric::Metric;
+    use yabs_core::rating::StabilityTelemetry;
+
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/dedirock-jitter.json")).unwrap();
+    let number = |key: &str| fixture[key].as_f64().unwrap();
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    report.system.cpu.available_cpus = vec![0];
+    report.cpu.threads_used = 1;
+    report.cpu.single_core_score = 426.0;
+    report.memory = None;
+    report.network.offline_skipped = true;
+    for (cpu_warn, disk_warn, reason) in [
+        (true, false, "due to active host contention or CPU jitter"),
+        (false, true, "due to active storage contention / I/O stalls"),
+        (true, true, "due to active host and storage contention"),
+    ] {
+        report.stability = StabilityTelemetry {
+            psi_cpu_some_pct: Metric::Measured(number("cpu_psi_pct")),
+            avg_steal_pct: Metric::Measured(number("host_steal_pct")),
+            sustained_p95_floor_drop_pct: Metric::Measured(if cpu_warn { number("sustained_floor_drop_pct") } else { 0.0 }),
+            sustained_jitter_bad_samples: if cpu_warn { fixture["degraded_slices"].as_u64().unwrap() as usize } else { 0 },
+            ..Default::default()
+        };
+        report.cpu.mc_cv_pct = cpu_warn.then(|| number("multi_cv_pct"));
+        for probe in &mut report.disk.latency_4k {
+            probe.p99_ms = number(if disk_warn { "stalled_disk_p99_ms" } else { "healthy_disk_p99_ms" });
+        }
+        let verdict = evaluate(&report);
+        assert_eq!(verdict.scorecard.cpu.health == HealthStatus::Warn, cpu_warn);
+        assert_eq!(verdict.scorecard.disk.health == HealthStatus::Warn, disk_warn);
+        assert!(verdict.recommended_uses.ends_with(reason), "{verdict:?}");
+        if !disk_warn {
+            assert!(!verdict.recommended_uses.contains("storage"));
+        }
+    }
+}
+
+#[test]
+fn capped_disk_preparation_does_not_claim_a_throughput_workload() {
+    use yabs_core::bench_model::{StageExecution, StageState};
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    report.disk.blocks.clear();
+    report.disk.latency_4k.clear();
+    report.timings.disk_ms = 26_500;
+    report.timings.stages.push(StageExecution {
+        stage: "disk_probe".into(), state: StageState::BudgetCapped, elapsed_ms: 25_000,
+    });
+    let verdict = evaluate(&report);
+    assert_eq!(verdict.scorecard.disk.health, HealthStatus::Watch);
+    assert!(verdict.watches.iter().any(|line| line == "Disk benchmark timed out during preparation (wall-clock cap reached)"), "{verdict:?}");
+    assert!(verdict.watches.iter().all(|line| !line.contains("4K throughput workload")));
+}
+
+#[test]
+fn http_partial_watch_names_http_instead_of_iperf() {
+    use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe};
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    report.network = NetworkBenchResult {
+        nodes: vec![NetworkNodeProbe {
+            region: "Global".into(), provider: "Cloudflare (anycast)".into(),
+            reachable: true, status: "partial".into(), engine: Some("https".into()),
+            recv_mbps: Some(412.0), ..Default::default()
+        }], ..Default::default()
+    };
+    let verdict = evaluate(&report);
+    assert!(verdict.watches.iter().any(|line| line == "1 of 1 endpoints completed single-direction HTTP(S) transfer only"), "{verdict:?}");
+    assert!(!verdict.watches.iter().any(|line| line.contains("iperf3") || line.contains("regional endpoints")));
+    let mut mirror = report.network.nodes[0].clone();
+    mirror.engine = Some("iperf3".into());
+    report.network.nodes.push(mirror);
+    report.network.iperf3_used = true;
+    let verdict = evaluate(&report);
+    assert!(verdict.watches.iter().any(|line| line == "1 of 2 endpoints completed single-direction iperf3 only"));
+}
+
+#[test]
 fn cpu_contention_and_noise_golden_cases() {
     use yabs_core::metric::Metric;
     let cases: Vec<serde_json::Value> =

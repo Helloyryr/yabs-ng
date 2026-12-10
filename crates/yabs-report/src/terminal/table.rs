@@ -1,5 +1,5 @@
 use std::fmt::Write;
-use crate::format::{format_bw_mbps, format_iops, format_lat_ms, format_net_mbps, format_retransmits};
+use crate::format::{format_bw_mbps, format_iops, format_lat_ms, format_retransmits, net_direction, net_region, net_status};
 use crate::style::{visible_width, Styler};
 use crate::terminal::primitives::{color_net_status, format_subscore_badge, wrap_ansi_text};
 use yabs_core::bench_model::{DiskBlockResult, NetworkNodeProbe};
@@ -12,13 +12,10 @@ pub(crate) enum Align {
     Right,
 }
 
-pub(crate) fn render_table(
-    out: &mut String,
-    st: Styler,
+fn column_widths(
     headers: &[(&str, Align, usize)],
     rows: &[Vec<String>],
-    target_width: Option<usize>,
-) {
+) -> Vec<usize> {
     let mut col_w: Vec<usize> = headers
         .iter()
         .map(|(title, _, min_w)| visible_width(title).max(*min_w))
@@ -31,6 +28,21 @@ pub(crate) fn render_table(
             }
         }
     }
+    col_w
+}
+
+pub(crate) fn table_fits(headers: &[(&str, Align, usize)], rows: &[Vec<String>], width: usize) -> bool {
+    2 + column_widths(headers, rows).iter().sum::<usize>() + headers.len().saturating_sub(1) * 3 <= width
+}
+
+pub(crate) fn render_table(
+    out: &mut String,
+    st: Styler,
+    headers: &[(&str, Align, usize)],
+    rows: &[Vec<String>],
+    target_width: Option<usize>,
+) {
+    let mut col_w = column_widths(headers, rows);
 
     if let Some(tw) = target_width {
         let inner_target = tw.saturating_sub(2);
@@ -79,7 +91,7 @@ pub(crate) fn render_table(
             }
         }
     }
-    let _ = writeln!(out, "{hdr_line}");
+    let _ = writeln!(out, "{}", hdr_line.trim_end());
 
     let mut div_raw = String::from("  ");
     for (j, &w) in col_w.iter().enumerate() {
@@ -111,7 +123,7 @@ pub(crate) fn render_table(
                 }
             }
         }
-        let _ = writeln!(out, "{line}");
+        let _ = writeln!(out, "{}", line.trim_end());
     }
 }
 
@@ -156,10 +168,10 @@ pub(crate) fn render_net_compact_cards(
     for n in nodes {
         let hdr = format!(
             "{} {} {} [{}]",
-            st.bold(&n.region),
+            st.bold(net_region(n)),
             st.dim("·"),
             n.provider,
-            color_net_status(st, &n.status)
+            color_net_status(st, net_status(n))
         );
         for wrapped in wrap_ansi_text(&hdr, width.saturating_sub(2).max(16), avail) {
             let _ = writeln!(out, "  {wrapped}");
@@ -177,9 +189,9 @@ pub(crate) fn render_net_compact_cards(
             };
             let bw = format!(
                 "Send {} {} Recv {}",
-                st.cyan(&format_net_mbps(n.send_mbps)),
+                st.cyan(&net_direction(n, n.send_mbps, n.send_failure)),
                 st.dim("·"),
-                st.cyan(&format_net_mbps(n.recv_mbps))
+                st.cyan(&net_direction(n, n.recv_mbps, n.recv_failure))
             );
             let meta = format!("Retr {retr} {} RTT {rtt}", st.dim("·"));
             for body in [bw, meta] {

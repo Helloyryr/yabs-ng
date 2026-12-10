@@ -16,11 +16,17 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
             detail: "skipped".to_string(),
         }
     } else if ctx.disk_4k_iops.is_none() {
-        watches.push("Disk benchmark did not complete the 4K throughput workload".to_string());
+        let detail = if ctx.disk_preparation_capped {
+            watches.push("Disk benchmark timed out during preparation (wall-clock cap reached)".into());
+            "preparation timed out"
+        } else {
+            watches.push("Disk benchmark did not complete the 4K throughput workload".into());
+            "4K throughput unavailable"
+        };
         SubScore {
             grade: Grade::Na,
             health: HealthStatus::Watch,
-            detail: "4K throughput unavailable".to_string(),
+            detail: detail.into(),
         }
     } else if !ctx.disk_direct_io_effective {
         watches.push(

@@ -2,6 +2,26 @@ use super::*;
 use yabs_core::rating::{Grade, HealthStatus};
 
 #[test]
+fn racknerd_cpu_and_network_advice_leaves_healthy_disk_out() {
+    let telemetry = StabilityTelemetry {
+        psi_cpu_some_pct: Metric::Measured(15.3),
+        ..Default::default()
+    };
+    let mut ctx = base_ctx(&telemetry);
+    ctx.net_offline = false;
+    ctx.net_throughput_used = true;
+    ctx.net_total_nodes = 6;
+    ctx.net_median_mbps = Some(450.0);
+    ctx.net_max_retransmits = Some(45_075);
+    let verdict = evaluate_context(&ctx);
+    assert_eq!(verdict.scorecard.cpu.health, HealthStatus::Warn);
+    assert_eq!(verdict.scorecard.disk.health, HealthStatus::Pass);
+    assert_eq!(verdict.scorecard.network.health, HealthStatus::Warn);
+    assert!(verdict.recommended_uses.contains("host") && verdict.recommended_uses.contains("network congestion"), "{verdict:?}");
+    assert!(!verdict.recommended_uses.contains("storage"));
+}
+
+#[test]
 fn unavailable_endpoints_do_not_downgrade_the_host() {
     let tel = StabilityTelemetry::default();
     let mut ctx = base_ctx(&tel);
@@ -13,6 +33,11 @@ fn unavailable_endpoints_do_not_downgrade_the_host() {
     assert!(!verdict.downgraded);
     assert_eq!(verdict.scorecard.network.grade, Grade::Na);
     assert_eq!(verdict.scorecard.network.status_label(), "UNVERIFIED");
+
+    ctx.net_handshake_observed = true;
+    let verdict = evaluate_context(&ctx);
+    assert_eq!(verdict.scorecard.network.status_label(), "UNVERIFIED");
+    assert!(verdict.watches.iter().any(|finding| finding.contains("accepted TCP connections")));
 }
 
 #[test]

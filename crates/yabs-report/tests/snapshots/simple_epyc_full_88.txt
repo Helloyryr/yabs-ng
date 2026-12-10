@@ -10,7 +10,7 @@
   Contention  : Active — 18.4% CPU queue wait (PSI), 1.2% host steal
   Memory      : Copy 36.80 GB/s │ DRAM working set 142.50 ns
   Disk        : 1 MiB read 2.07 GB/s │ write 2.07 GB/s │ 4 KiB QD1 P99 0.71 ms
-  Network     : EU-West │ TCP 8 ms │ Down 672 Mbps
+  Network     : EU-West │ TCP 8 ms │ Up N/A (failed) │ Down 672 Mbps
   Network     : US-East │ TCP 78 ms │ Up 717 Mbps │ Down 335 Mbps
   Network     : AP-East │ TCP 191 ms │ Up 323 Mbps │ Down 20 Mbps
 

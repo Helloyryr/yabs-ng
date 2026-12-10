@@ -1,3 +1,4 @@
+use yabs_core::bench_model::{NetworkNodeProbe, NetworkTransferFailure};
 use yabs_core::metric::{Metric, UnavailReason};
 pub fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
@@ -68,6 +69,55 @@ pub fn format_net_mbps(mbps: Option<f64>) -> String {
         Some(v) => format!("{:.0} Mbps", v),
         None => "--".to_string(),
     }
+}
+
+pub(crate) fn net_region(node: &NetworkNodeProbe) -> &str {
+    if node.region == "Global" && node.provider.eq_ignore_ascii_case("Cloudflare (anycast)") {
+        "Global (Anycast)"
+    } else {
+        &node.region
+    }
+}
+
+pub(crate) fn net_status(node: &NetworkNodeProbe) -> &'static str {
+    let has_rtt = node.has_tcp_rtt();
+    match node.status.as_str() {
+        status if status.starts_with("ok") || status.starts_with("rtt") => "ok",
+        status if status.starts_with("partial") => "partial",
+        "Busy" | "busy" => "busy",
+        "Timeout" | "timeout" => "timeout",
+        _ if has_rtt => "transfer failed",
+        _ => "unreachable",
+    }
+}
+
+pub(crate) fn net_direction(
+    node: &NetworkNodeProbe,
+    mbps: Option<f64>,
+    failure: Option<NetworkTransferFailure>,
+) -> String {
+    use NetworkTransferFailure::{Busy, Failed, NotConfigured, Timeout, Unavailable};
+    if mbps.is_some() {
+        return format_net_mbps(mbps);
+    }
+    // Older reports have only an aggregate status and two optional measurements.
+    let failure = failure.or_else(|| {
+        (node.send_mbps.is_some() || node.recv_mbps.is_some()).then_some(match node.status.as_str() {
+            "Busy" => Busy,
+            "Timeout" => Timeout,
+            "ok (download-only)" => NotConfigured,
+            _ => Failed,
+        })
+    });
+    match failure {
+        Some(Busy) => "N/A (busy)",
+        Some(Timeout) => "N/A (timeout)",
+        Some(Failed) => "N/A (failed)",
+        Some(Unavailable) => "N/A (unavailable)",
+        Some(NotConfigured) => "N/A (not configured)",
+        None => "--",
+    }
+    .into()
 }
 
 /// 紧凑格式化重传数，>= 10,000 自动切换为 k 单位（如 23.6k），防止网络表格溢出

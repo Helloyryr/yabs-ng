@@ -1,0 +1,22 @@
+╭──────────────────────────────────────────────────────────────────────────────────────╮
+│  YABS-NG v0.8.4-dev [Quick] · Performance Instrument           2026-12-07 02:00 UTC  │
+│  Mode: Offline-First (No-Upload) │ Privacy: Redacted                                 │
+╰──────────────────────────────────────────────────────────────────────────────────────╯
+
+▸ PERFORMANCE SUMMARY
+  System      : Ubuntu 26.04 LTS │ x86_64 │ KVM
+  CPU         : Intel(R) Xeon(R) CPU E5-2643 v4 (1 vCPU, 1P/1L)
+                Single 426 (±11.6%) │ Sustained 372 (1T, ±26.3%) [Native · AVX2]
+  Contention  : Jitter observed — 60.6% floor drop (1.8% CPU PSI · 0.3% host steal)
+  Memory      : Copy 13.12 GB/s │ Cache coverage unverified │ DRAM working set 84.50 ns
+  Disk        : 1 MiB read 2.07 GB/s │ write 2.07 GB/s │ 4 KiB QD1 P99 0.71 ms
+
+▸ VERDICT
+  Scorecard   : CPU [D · WARN] │ MEM [B · PASS] │ DISK [B · PASS]
+  Profile     : Entry-Level · [WARN] High Jitter (Stability Downgraded)
+  Finding     : Sustained throughput floor was 60.6% below P50 (7 degraded samples)
+  Best For    : Fault-tolerant / non-critical batch or background tasks only; avoid
+                latency-sensitive databases or low-latency services due to active host
+                contention or CPU jitter
+  Elapsed     : 22.4s (net skipped)
+  Tip         : Run with --audit for full telemetry & reproducibility envelope.

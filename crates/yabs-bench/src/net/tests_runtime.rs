@@ -107,4 +107,54 @@ fn all_busy_endpoints_mark_network_unverified_despite_handshake_success() {
     assert_eq!(report.unverified, Some(true));
     assert_eq!(report.nodes[0].status, "Busy");
     assert!(report.nodes[0].rtt.is_some());
+    assert_eq!(report.note.as_deref(), Some(UNVERIFIED_NETWORK_TRANSFER));
+}
+
+#[test]
+fn iperf_keeps_the_failure_for_the_missing_direction() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = crate::cmd::TempDirGuard::new("yabs-test-iperf").unwrap();
+    let program = directory.path().join("iperf3");
+    std::fs::write(
+        &program,
+        r#"#!/bin/sh
+for arg in "$@"; do
+    if [ "$arg" = -R ]; then
+        printf '%s\n' '{"error":"server busy"}'
+        exit 1
+    fi
+done
+printf '%s\n' '{"end":{"sum_sent":{"bits_per_second":430000000}}}'
+"#,
+    ).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (address, server) = mock_server(200, false);
+    let report = run_network_benchmark(&NetBenchConfig {
+        offline: false,
+        reduced: true,
+        rtt_only: false,
+        ip_family: IpFamily::Ipv4Only,
+        probe_timeout_ms: 300,
+        iperf_secs: 1,
+        iperf3_bin: Some(program.to_string_lossy().into()),
+        manifest: Some(ManifestSource::Inline(manifest::Manifest {
+            version: 1,
+            nodes: vec![Node {
+                region: "Mock".into(),
+                provider: "Local".into(),
+                protocol: Protocol::Iperf3,
+                host: Some(address.ip().to_string()),
+                port: Some(address.port()),
+                url: None,
+                upload_url: None,
+                ipv4: Some(true),
+                ipv6: Some(false),
+            }],
+        })),
+    });
+    server.join().unwrap();
+    let node = &report.nodes[0];
+    assert_eq!((node.send_mbps, node.recv_mbps), (Some(430.0), None));
+    let json = serde_json::to_value(node).unwrap();
+    assert_eq!(json["recv_failure"], "busy");
 }

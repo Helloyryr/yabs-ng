@@ -14,7 +14,16 @@ pub(crate) fn render_banner(out: &mut String, report: &ReportV1, ctx: &RenderCtx
     let st = ctx.st;
     let sep = ctx.sep.as_str();
     let mut audit_scope = String::new();
-    if ctx.full_audit && ctx.run_profile == "Quick" {
+    if ctx.run_profile.starts_with("Full") && (report.timings.has_budget_cap() || report.disk_budget_capped()) {
+        audit_scope = "Full · Capped".into();
+    } else if let Some(geekbench) = report.cpu.effective_score_scale().geekbench_label() {
+        audit_scope = if ctx.full_audit { format!("Audit · {geekbench}") } else { geekbench.into() };
+    } else if ctx.full_audit && ctx.run_profile.starts_with("Full")
+        && report.preflight.cpu_engine == "native_lite"
+        && !report.disk.blocks.is_empty()
+    {
+        audit_scope = "Full · Low RAM".into();
+    } else if ctx.full_audit && ctx.run_profile == "Quick" {
         audit_scope = "Audit · Quick".into();
     } else if ctx.full_audit {
         let memory_measured = report.memory.as_ref().is_some_and(|memory| memory.skipped_reason.is_none());
@@ -182,6 +191,9 @@ pub(crate) fn render_envelope(out: &mut String, report: &ReportV1, ctx: &RenderC
         &env.binary_sha256,
         |s| st.dim(s),
     );
+    for note in &report.preflight.notes {
+        write_kv_plain(out, width, compact, st, "Preflight note", note, |value| st.dim(value));
+    }
     write_kv_segments(
         out,
         width,

@@ -6,7 +6,7 @@
 ▸ PERFORMANCE SUMMARY
   System      : Debian GNU/Linux 13 (trixie) │ x86_64 │ KVM
   CPU         : Intel(R) Xeon(R) 6975P-C (1 vCPU)
-                Single 1335 (±8.2%) │ Multi 1307 (1T · 0.98x) [Native · AVX2]
+                Single 1335 (±8.2%) │ Sustained 1307 (1T) [Native · AVX2]
   Contention  : None observed (0.2% CPU PSI · 0.0% host steal)
 
 ▸ VERDICT

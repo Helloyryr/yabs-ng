@@ -388,6 +388,7 @@
           "required": ["requested_mib", "actual_mib", "estimated_write_mbps", "estimated_read_iops", "speed_class", "adaptive_downscaled", "space_limited"],
           "properties": {
             "requested_mib": { "$ref": "#/definitions/count" },
+            "low_ram_scaled_from_mib": { "$ref": "#/definitions/count" },
             "actual_mib": { "$ref": "#/definitions/count" },
             "estimated_write_mbps": { "$ref": "#/definitions/metric" },
             "estimated_read_iops": { "$ref": "#/definitions/metric" },
@@ -487,6 +488,8 @@
               "rtt_ms": { "$ref": "#/definitions/optional_nonnegative" },
               "send_mbps": { "$ref": "#/definitions/optional_nonnegative" },
               "recv_mbps": { "$ref": "#/definitions/optional_nonnegative" },
+              "send_failure": { "enum": ["failed", "busy", "timeout", "unavailable", "not_configured"] },
+              "recv_failure": { "enum": ["failed", "busy", "timeout", "unavailable", "not_configured"] },
               "retransmits": { "$ref": "#/definitions/optional_count" },
               "send_retransmits": { "$ref": "#/definitions/optional_count" },
               "recv_retransmits": { "$ref": "#/definitions/optional_count" },

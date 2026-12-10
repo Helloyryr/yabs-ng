@@ -89,17 +89,9 @@ fn latency_working_sets(
         }
     }
     let region_for = |bytes| {
-        if cache.l1d_bytes.is_some_and(|limit| bytes <= limit) {
-            Some(MemoryRegion::L1)
-        } else if matches!((cache.l1d_bytes, cache.l2_bytes), (Some(l1), Some(l2)) if bytes > l1 && bytes <= l2) {
-            Some(MemoryRegion::L2)
-        } else if matches!((cache.l2_bytes, cache.llc_bytes), (Some(l2), Some(llc)) if bytes > l2 && bytes <= llc) {
-            Some(MemoryRegion::Llc)
-        } else if cache.llc_bytes.is_some() && bytes >= target {
-            Some(MemoryRegion::Dram)
-        } else {
-            None
-        }
+        cache.cache_region(bytes).or_else(||
+            (cache.llc_bytes.is_some() && bytes >= target).then_some(MemoryRegion::Dram)
+        )
     };
     let mut work: Vec<_> = sizes.into_iter().filter_map(|bytes| {
         let bytes = bytes / 64 * 64;
@@ -429,7 +421,11 @@ pub fn run_memory_with_updates(
         let worker = thread::Builder::new().spawn_scoped(scope, || {
             let cpu = requested_cpu
                 .filter(|&cpu| yabs_pal::affinity::pin_current_thread_to_cpu(cpu).unwrap_or(false));
-            let geometry = cache::latency_cache_geometry(cpu);
+            let cache_cpu = cpu.or(match cfg.available_cpus {
+                [only] => Some(*only),
+                _ => None,
+            });
+            let geometry = cache::latency_cache_geometry(cache_cpu);
             let measurements: Vec<_> = latency_working_sets(&geometry, budget, pmd_size)
                 .into_iter()
                 .map_while(|(bytes, region)| measure_latency(bytes, region, cfg.seed, pmd_size))
@@ -525,6 +521,22 @@ mod tests {
             llc_bytes: Some(96 * MIB as u64),
             llc_level: Some(3),
         }
+    }
+
+    #[test]
+    fn ivy_bridge_pointer_chase_only_labels_measured_l2_capacity() {
+        let cache = CacheGeometry {
+            l1d_bytes: Some(32 * 1024),
+            l2_bytes: Some(256 * 1024),
+            llc_bytes: Some(16 * MIB as u64),
+            llc_level: Some(3),
+        };
+        let points = latency_working_sets(&cache, 64 * MIB, None);
+        assert!(points.contains(&(128 * 1024, Some(MemoryRegion::L2))));
+        assert!(points.contains(&(2 * MIB, Some(MemoryRegion::Llc))));
+        assert_eq!(cache.cache_region(10 * MIB as u64), Some(MemoryRegion::Llc));
+        let unknown = CacheGeometry { l2_bytes: None, ..cache };
+        assert_eq!(unknown.cache_region(2 * MIB as u64), None);
     }
 
     #[test]

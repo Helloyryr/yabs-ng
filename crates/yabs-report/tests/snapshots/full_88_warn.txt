@@ -53,11 +53,11 @@
   1M Rand / QD4   │ 2.07 GB/s (1.9k)      │ 2.07 GB/s (1.9k)      │  3.57 ms │ 354.42 ms
 
 ▸ NETWORK THROUGHPUT (Failover Probe + iperf3 -P 8 Dual-Stack)
-  Region  │ Provider      │       Send │       Recv │   Retr │       RTT │ Status       
-  ────────┼───────────────┼────────────┼────────────┼────────┼───────────┼──────────────
-  EU-West │ Clouvider     │         -- │   672 Mbps │   2138 │    8.5 ms │ partial/v4   
-  US-East │ Leaseweb      │   717 Mbps │   335 Mbps │  57.8k │   78.5 ms │ ok/v4        
-  AP-East │ Leaseweb      │   323 Mbps │    20 Mbps │   8978 │  191.2 ms │ ok/v4 (fo)   
+  Region  │ Provider      │           Send │      Recv │   Retr │       RTT │ Status
+  ────────┼───────────────┼────────────────┼───────────┼────────┼───────────┼───────────
+  EU-West │ Clouvider     │   N/A (failed) │  672 Mbps │   2138 │    8.5 ms │ partial
+  US-East │ Leaseweb      │       717 Mbps │  335 Mbps │  57.8k │   78.5 ms │ ok
+  AP-East │ Leaseweb      │       323 Mbps │   20 Mbps │   8978 │  191.2 ms │ ok
 
 ▸ FINAL VERDICT
   ╭────────────────────────────────────────────────────────────────────────────────────╮

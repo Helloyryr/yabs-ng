@@ -4,7 +4,8 @@ use serde_json::Value;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe, TcpRttStats};
+use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe, NetworkTransferFailure, TcpRttStats};
+use yabs_core::rating::{UNVERIFIED_NETWORK, UNVERIFIED_NETWORK_TRANSFER};
 
 mod http;
 mod manifest;
@@ -44,6 +45,14 @@ impl NodeFailure {
             Self::Busy => "Busy",
             Self::NodeUnreachable => "NodeUnreachable",
             Self::Timeout => "Timeout",
+        }
+    }
+
+    fn transfer_failure(self) -> NetworkTransferFailure {
+        match self {
+            Self::Busy => NetworkTransferFailure::Busy,
+            Self::Timeout => NetworkTransferFailure::Timeout,
+            Self::NodeUnreachable => NetworkTransferFailure::Failed,
         }
     }
 }
@@ -134,7 +143,11 @@ pub fn run_network_with_updates(
     }
     if !result.nodes.iter().any(|node| node.reachable) {
         result.unverified = Some(true);
-        result.note = Some("Public test endpoints unreachable".into());
+        result.note = Some(if result.nodes.iter().any(NetworkNodeProbe::has_tcp_rtt) {
+            UNVERIFIED_NETWORK_TRANSFER.into()
+        } else {
+            UNVERIFIED_NETWORK.into()
+        });
     }
     result
 }
@@ -218,11 +231,16 @@ fn measure_node(
                 );
                 if let Ok(value) = download {
                     result.recv_mbps = Some(value);
+                } else if let Err(error) = download {
+                    result.recv_failure = Some(error.transfer_failure());
                 }
                 if let Some(url) = &node.upload_url {
-                    if let Ok(value) = http::upload(url, cap(), family) {
-                        result.send_mbps = Some(value);
+                    match http::upload(url, cap(), family) {
+                        Ok(value) => result.send_mbps = Some(value),
+                        Err(error) => result.send_failure = Some(error.transfer_failure()),
                     }
+                } else {
+                    result.send_failure = Some(NetworkTransferFailure::NotConfigured);
                 }
                 if result.send_mbps.is_none() && result.recv_mbps.is_none() {
                     return Err(download.err().unwrap_or(NodeFailure::NodeUnreachable));
@@ -238,26 +256,23 @@ fn measure_node(
                 Ok(())
             }
             Protocol::Iperf3 => {
-                let program = iperf.ok_or(NodeFailure::NodeUnreachable)?;
+                let Some(program) = iperf else {
+                    result.send_failure = Some(NetworkTransferFailure::Unavailable);
+                    result.recv_failure = Some(NetworkTransferFailure::Unavailable);
+                    return Err(NodeFailure::NodeUnreachable);
+                };
                 let mut last_error = NodeFailure::NodeUnreachable;
                 for reverse in [false, true] {
                     let timeout = time_left(node_deadline).min(Duration::from_secs(5));
-                    if timeout < Duration::from_millis(200) {
-                        last_error = NodeFailure::Timeout;
-                        break;
-                    }
                     let secs = cfg
                         .iperf_secs
                         .clamp(1, timeout.as_secs().saturating_sub(1).max(1));
-                    match run_iperf3_single(
-                        program,
-                        &address.ip().to_string(),
-                        port,
-                        secs,
-                        reverse,
-                        address.is_ipv6(),
-                        timeout,
-                    ) {
+                    let transfer = if timeout < Duration::from_millis(200) {
+                        Err(NodeFailure::Timeout)
+                    } else {
+                        run_iperf3_single(program, &address.ip().to_string(), port, secs, reverse, address.is_ipv6(), timeout)
+                    };
+                    match transfer {
                         Ok((mbps, retransmits)) if reverse => {
                             result.recv_mbps = Some(mbps);
                             result.recv_retransmits = retransmits;
@@ -267,13 +282,12 @@ fn measure_node(
                             result.send_retransmits = retransmits;
                         }
                         Err(error) => {
-                            last_error = if error.to_ascii_lowercase().contains("busy") {
-                                NodeFailure::Busy
-                            } else if error.contains("timeout") {
-                                NodeFailure::Timeout
+                            last_error = error;
+                            if reverse {
+                                result.recv_failure = Some(error.transfer_failure());
                             } else {
-                                NodeFailure::NodeUnreachable
-                            };
+                                result.send_failure = Some(error.transfer_failure());
+                            }
                         }
                     }
                 }
@@ -443,16 +457,25 @@ fn run_iperf3_single(
     reverse: bool,
     use_ipv6: bool,
     timeout: Duration,
-) -> Result<(f64, Option<u64>), String> {
+) -> Result<(f64, Option<u64>), NodeFailure> {
     let port_s = port.to_string();
     let secs_s = secs.to_string();
     let args = build_iperf3_args(host, &port_s, &secs_s, reverse, use_ipv6);
 
-    let out = run_with_timeout(iperf3_cmd, &args, timeout).map_err(|e| e.to_string())?;
+    let out = run_with_timeout(iperf3_cmd, &args, timeout).map_err(|_| NodeFailure::NodeUnreachable)?;
     if out.timed_out {
-        return Err("timeout".to_string());
+        return Err(NodeFailure::Timeout);
     }
-    parse_iperf3_json(&out.stdout)
+    parse_iperf3_json(&out.stdout).map_err(|error| {
+        let detail = format!("{error} {}", out.stderr).to_ascii_lowercase();
+        if detail.contains("busy") {
+            NodeFailure::Busy
+        } else if detail.contains("timeout") || detail.contains("timed out") {
+            NodeFailure::Timeout
+        } else {
+            NodeFailure::NodeUnreachable
+        }
+    })
 }
 
 /// 纯函数解析 `iperf3 -J` JSON 输出，返回 (Mbps, retransmits)
@@ -493,6 +516,23 @@ pub fn parse_iperf3_json(raw_json: &str) -> Result<(f64, Option<u64>), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_http_is_one_anycast_endpoint_and_iperf_adds_regional_groups() {
+        let built_in = default_nodes(true, false);
+        assert_eq!(built_in.len(), 1);
+        assert_eq!(built_in[0].region, "Global");
+        assert_eq!(built_in[0].provider, "Cloudflare (anycast)");
+        assert_eq!(built_in[0].protocol, Protocol::Https);
+        for (reduced, expected_regions) in [(true, 3), (false, 5)] {
+            let routes = default_nodes(reduced, true);
+            assert_eq!(
+                routes.iter().filter(|node| node.protocol == Protocol::Iperf3)
+                    .map(|node| &node.region).collect::<std::collections::BTreeSet<_>>().len(),
+                expected_regions
+            );
+        }
+    }
 
     #[test]
     fn offline_mode_never_probes_network() {

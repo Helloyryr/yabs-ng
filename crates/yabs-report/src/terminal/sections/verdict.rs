@@ -3,7 +3,7 @@ use crate::format::{format_duration_ms};
 use crate::style::{Styler};
 use crate::terminal::primitives::{format_subscore_badge, wrap_plain_text, write_box_row, write_box_segments, write_kv_plain, write_kv_segments, write_section_header};
 use crate::terminal::table::{render_verdict_compact};
-use yabs_core::bench_model::{ReportV1};
+use yabs_core::bench_model::{ReportV1, StageState};
 use crate::terminal::RenderCtx;
 
 pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, artifacts: &[(&str, String)], ctx: &RenderCtx) {
@@ -122,20 +122,21 @@ pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, art
     }
     if report.timings.total_ms > 0 {
         let t = &report.timings;
-        let mem_plain = match &report.memory {
-            Some(m) if m.skipped_reason.is_none() => format_duration_ms(t.memory_ms),
-            _ => "skip".to_string(),
+        let phase = |name, millis, legacy_skip| {
+            let state = t.stage_state(name);
+            let elapsed = format_duration_ms(millis);
+            if state == Some(StageState::BudgetCapped) || (name == "disk" && report.disk_budget_capped()) {
+                format!("{elapsed} (capped)")
+            } else if state == Some(StageState::Skipped) || (state.is_none() && legacy_skip) {
+                "skip".into()
+            } else {
+                elapsed
+            }
         };
-        let disk_plain = if report.disk.skipped_reason.is_some() {
-            "skip".to_string()
-        } else {
-            format_duration_ms(t.disk_ms)
-        };
-        let net_plain = if report.network.offline_skipped {
-            "skip".to_string()
-        } else {
-            format_duration_ms(t.network_ms)
-        };
+        let cpu_plain = phase("cpu", t.cpu_ms, false);
+        let mem_plain = phase("memory", t.memory_ms, report.memory.as_ref().is_none_or(|m| m.skipped_reason.is_some()));
+        let disk_plain = phase("disk", t.disk_ms, report.disk.skipped_reason.is_some());
+        let net_plain = phase("network", t.network_ms, report.network.offline_skipped);
 
         if full_audit {
             let _ = writeln!(out);
@@ -143,7 +144,7 @@ pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, art
             let timing_segs = vec![
                 format!("Total {}", st.bold(&format_duration_ms(t.total_ms))),
                 format!("Pre {}", st.dim(&format_duration_ms(t.preflight_ms))),
-                format!("CPU {}", st.cyan(&format_duration_ms(t.cpu_ms))),
+                format!("CPU {}", st.cyan(&cpu_plain)),
                 format!("Mem {}", if mem_plain == "skip" { st.dim("skip") } else { st.cyan(&mem_plain) }),
                 format!("Disk {}", if disk_plain == "skip" { st.dim("skip") } else { st.cyan(&disk_plain) }),
                 format!("Net {}", if net_plain == "skip" { st.dim("skip") } else { st.cyan(&net_plain) }),
@@ -159,9 +160,8 @@ pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, art
             );
         } else {
             let footer = format!(
-                "Elapsed {} (CPU {} · Mem {mem_plain} · Disk {disk_plain} · Net {net_plain}) · pass --full for audit",
+                "Elapsed {} (CPU {cpu_plain} · Mem {mem_plain} · Disk {disk_plain} · Net {net_plain}) · pass --full for audit",
                 format_duration_ms(t.total_ms),
-                format_duration_ms(t.cpu_ms),
             );
             for line in wrap_plain_text(&footer, width.saturating_sub(2), width.saturating_sub(4)) {
                 let _ = writeln!(out, "  {}", st.dim(&line));

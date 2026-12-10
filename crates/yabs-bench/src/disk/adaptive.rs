@@ -56,6 +56,7 @@ pub(super) fn select_profile(
     };
     DiskAdaptiveProfile {
         requested_mib,
+        low_ram_scaled_from_mib: None,
         actual_mib,
         estimated_write_mbps: estimate
             .write_mbps

@@ -1,6 +1,6 @@
 use super::{Findings, RatingContext};
 use crate::thresholds::{net_iperf3_grade, NET_RETR_WARN, NET_RETR_WATCH, NET_RTT_WATCH_MS};
-use yabs_core::rating::{Grade, HealthStatus, SubScore, UNVERIFIED_NETWORK};
+use yabs_core::rating::{Grade, HealthStatus, SubScore, UNVERIFIED_NETWORK, UNVERIFIED_NETWORK_TRANSFER};
 
 pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubScore {
     let Findings {
@@ -10,8 +10,9 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
         ..
     } = findings;
     if !ctx.net_offline && (ctx.net_unverified || (ctx.net_total_nodes > 0 && ctx.net_failed_nodes == ctx.net_total_nodes)) {
-        watches.push(UNVERIFIED_NETWORK.into());
-        return SubScore { grade: Grade::Na, health: HealthStatus::Watch, detail: UNVERIFIED_NETWORK.into() };
+        let detail = if ctx.net_handshake_observed { UNVERIFIED_NETWORK_TRANSFER } else { UNVERIFIED_NETWORK };
+        watches.push(detail.into());
+        return SubScore { grade: Grade::Na, health: HealthStatus::Watch, detail: detail.into() };
     }
     if ctx.net_offline || ctx.net_total_nodes == 0 {
         SubScore {
@@ -28,7 +29,7 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
 
         if partial_failed {
             watches.push(format!(
-                "{} of {} regional endpoints failed TCP health probe",
+                "{} of {} endpoints failed the TCP health probe",
                 ctx.net_failed_nodes, ctx.net_total_nodes
             ));
         } else if high_rtt {
@@ -85,27 +86,32 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
                 net_warn = true;
             }
             warnings.push(format!(
-                "{} of {} regional network endpoints failed or circuit-broke",
+                "{} of {} endpoints failed or were skipped by the circuit breaker",
                 ctx.net_failed_nodes, ctx.net_total_nodes
             ));
         } else if has_incomplete_region {
             if !net_warn {
                 net_watch = true;
             }
-            if ctx.net_failed_nodes > 0 && ctx.net_partial_nodes > 0 {
+            if ctx.net_failed_nodes > 0 {
                 watches.push(format!(
-                    "{} regional endpoint(s) busy/unreachable and {} partial direction only",
-                    ctx.net_failed_nodes, ctx.net_partial_nodes
-                ));
-            } else if ctx.net_failed_nodes > 0 {
-                watches.push(format!(
-                    "{} of {} regional network endpoints were unreachable or iperf3 busy",
+                    "{} of {} endpoints did not complete the network test",
                     ctx.net_failed_nodes, ctx.net_total_nodes
                 ));
-            } else {
+            }
+        }
+        for (count, transport) in [
+            (ctx.net_partial_http_nodes, "HTTP(S) transfer"),
+            (ctx.net_partial_iperf3_nodes, "iperf3"),
+            (
+                ctx.net_partial_nodes.saturating_sub(ctx.net_partial_http_nodes + ctx.net_partial_iperf3_nodes),
+                "transfer",
+            ),
+        ] {
+            if count > 0 {
                 watches.push(format!(
-                    "{} of {} regional endpoints completed single-direction iperf3 only",
-                    ctx.net_partial_nodes, ctx.net_total_nodes
+                    "{count} of {} endpoints completed single-direction {transport} only",
+                    ctx.net_total_nodes
                 ));
             }
         }
