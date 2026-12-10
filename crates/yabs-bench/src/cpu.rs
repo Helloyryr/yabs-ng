@@ -15,7 +15,7 @@ use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 use yabs_core::rating::{CpuPsiBasis, ScoreScale};
 use yabs_telemetry::sampler::{start_isolated_sampler, CpuPsiWindow, SamplerConfig, SAMPLE_INTERVAL};
-use yabs_telemetry::stats::TelemetryReport;
+use yabs_telemetry::stats::{interpolated_quantile, TelemetryReport};
 
 /// Native Index scale divisor shared by every architecture (honestly reported as "Native Index", never "GB6-eq")
 pub const NATIVE_OPS_PER_INDEX_PT: f64 = 24.0;
@@ -488,12 +488,10 @@ fn run_single_core_window(
 }
 
 fn multi_slice_rates(report: &TelemetryReport) -> Vec<f64> {
-    let min_slice_us = SAMPLE_INTERVAL.as_micros() as u64 * 9 / 10;
     report
         .samples
         .iter()
-        .filter(|sample| sample.interval_us >= min_slice_us)
-        .filter_map(|sample| sample.ops_per_sec().value())
+        .filter_map(|sample| sample.scored_ops_per_sec().value())
         .collect()
 }
 
@@ -511,11 +509,7 @@ impl SliceStats {
         }
         let mut sorted = values.to_vec();
         sorted.sort_by(f64::total_cmp);
-        let quantile = |q: f64| {
-            let index = q * (sorted.len() - 1) as f64;
-            let lower = sorted[index.floor() as usize];
-            lower + (sorted[index.ceil() as usize] - lower) * index.fract()
-        };
+        let quantile = |q| interpolated_quantile(&sorted, q);
         let median = quantile(0.5);
         if sorted.len() < 4 || median == 0.0 {
             return Self {
@@ -567,16 +561,21 @@ mod tests {
             multi_slice_rates(&report),
             [1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 7000.0, 8000.0]
         );
+        assert_eq!(report.sustained_ops_p50, Metric::Measured(4500.0));
 
         // A delayed tick can leave a short following interval even in a 2 s window.
         report.samples[6].elapsed_ms += 26;
         report.samples[6].interval_us += 26_000;
         report.samples[6].ops_delta = Metric::Measured(1932);
         report.samples[7].interval_us -= 26_000;
+        let report = summarize(report.samples, false, Metric::default(), false);
         assert_eq!(
             multi_slice_rates(&report),
             [1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 7000.0]
         );
+        assert_eq!(report.samples.len(), 8);
+        assert_eq!(report.sustained_ops_p50, Metric::Measured(4000.0));
+        assert_eq!(report.sustained_ops_p05, Metric::default());
     }
 
     #[test]

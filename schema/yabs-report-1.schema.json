@@ -192,7 +192,7 @@
         "cpu_threads": { "type": "integer", "minimum": 1 },
         "disk_test_size_mb": { "$ref": "#/definitions/count" },
         "disk_iodepth": { "$ref": "#/definitions/count" },
-        "skip_disk": { "type": "boolean" },
+        "skip_disk": { "type": "boolean", "description": "Whether the disk workload was ruled out before execution, including an explicit --skip-disk." },
         "degraded": { "type": "boolean" },
         "notes": { "$ref": "#/definitions/string_list" }
       }
@@ -328,7 +328,10 @@
         "freq_drop_pct": { "$ref": "#/definitions/metric" },
         "burst_to_sustained_decay_pct": { "$ref": "#/definitions/metric" },
         "sustained_p95_floor_drop_pct": { "$ref": "#/definitions/metric" },
-        "sustained_jitter_bad_samples": { "$ref": "#/definitions/count" },
+        "sustained_jitter_bad_samples": {
+          "description": "Since v0.8.3, the count of eligible sustained throughput slices at least 15% below P75, computed when at least eight sustained slices are available.",
+          "allOf": [{ "$ref": "#/definitions/count" }]
+        },
         "balloon_or_ksm_detected": { "type": "boolean" }
       }
     },

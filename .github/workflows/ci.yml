@@ -3,7 +3,6 @@ name: CI
 on:
   push:
     branches: [main, codex/v0.8.0-metrology, codex/v0.8.1-survival, codex/v0.8.2-diff]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
     inputs:

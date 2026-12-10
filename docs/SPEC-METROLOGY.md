@@ -26,13 +26,17 @@ scaling divisor of 24 applies to operations per second on all architectures.
 Quick and full native warmups target 300 ms and 800 ms respectively. Warmup is
 outside the measurement window. Simple and Audit both target 250 ms per slice,
 or eight slices in a 2 s window. Scheduler delays can reduce the number of
-usable slices. Multicore scoring uses the actual duration of each measured
-interval of at least 225 ms. Earlier Audit reports can use 500 ms slices,
-which affect the median and reported spread. Report the
-actual CPU kernel, SHA backend, worker count, duration and spread. The
-sustained P95 floor is the low-throughput tail, separate from a time trend
-between early and late slices. Native scores from optimization level 0 are
-ungraded.
+usable slices. Multicore scoring and sustained throughput use the actual
+duration of measured intervals of at least 225 ms and interpolate the median
+between the two middle values when the count is even. Long runs report
+sustained throughput after the burst window. The sustained P95 floor is the
+nearest-rank P05 of throughput. With at least eight eligible sustained slices,
+the jitter count tracks slices at least 15% below the sustained P75. Reports
+before v0.8.3 used the lower middle value for sustained P50 and counted slices
+more than 30% below it. Earlier Audit reports can also use 500 ms slices,
+which affect the median and reported spread. Report the actual CPU kernel,
+SHA backend, worker count, duration and spread. Native scores from
+optimization level 0 are ungraded.
 
 ## Memory
 
@@ -76,6 +80,10 @@ use time-bounded native workloads. Direct preparation limits page-cache
 pressure, and the supervised disk phase cleans its private workspace. The
 actual engine, cache bypass, adaptive reason and completed workloads drive
 interpretation.
+
+`preflight.skip_disk` records whether the disk workload was ruled out before
+execution, including when the user passes `--skip-disk`. The disk result and
+stage status record the reason and any later failure or budget exhaustion.
 
 ## Load attribution and rating
 

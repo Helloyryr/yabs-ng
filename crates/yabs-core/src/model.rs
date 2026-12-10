@@ -220,6 +220,7 @@ pub struct PreflightPlan {
     pub cpu_threads: usize,
     pub disk_test_size_mb: u64,
     pub disk_iodepth: usize,
+    /// Whether the disk benchmark was ruled out before execution.
     pub skip_disk: bool,
     pub degraded: bool,
     pub notes: Vec<String>,

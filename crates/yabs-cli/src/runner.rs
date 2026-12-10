@@ -204,16 +204,16 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     if let Some(note) = disk_dir_note {
         preflight.notes.push(note);
     }
-    if !skip_disk && disk_nonlocal {
-        preflight.skip_disk = true;
-    }
+    let disk_available_mib = fp.storage.workdir_avail_bytes / (1024 * 1024);
+    preflight.skip_disk |=
+        skip_disk || disk_nonlocal || !yabs_bench::disk::can_fit_disk_workload(disk_available_mib);
 
     let resolved_tools = resolve_external_tools(&ToolResolveConfig {
         fetch_missing: fetch_tools,
         offline: offline_net,
         allow_unverified: allow_unverified_download,
         manifest: verified_manifest.as_ref(),
-        need_fio: !host_unavailable && !skip_disk && !preflight.skip_disk && !force_native_disk,
+        need_fio: !host_unavailable && !preflight.skip_disk && !force_native_disk,
         need_iperf3: effective_net && !rtt_only,
     });
     envelope
@@ -434,10 +434,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
 
     // Phase 4: Disk I/O
     let disk_t0 = Instant::now();
-    let disk_res = if skip_disk
-        || preflight.skip_disk
-        || !yabs_bench::disk::can_fit_disk_workload(fp.storage.workdir_avail_bytes / (1024 * 1024))
-    {
+    let disk_res = if preflight.skip_disk {
         budget.record("disk", StageState::Skipped, disk_t0.elapsed());
         let mut result = disk_unavailable(
             0,
@@ -485,7 +482,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
                         .max(4),
                     explicit_size: disk_mb.is_some(),
                     audit: deep,
-                    available_mib: Some(fp.storage.workdir_avail_bytes / (1024 * 1024)),
+                    available_mib: Some(disk_available_mib),
                     estimate: Some(estimate),
                     iodepth: preflight.disk_iodepth,
                     secs_per_block_size: 2,

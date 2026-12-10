@@ -1,3 +1,4 @@
+use crate::sampler::SAMPLE_INTERVAL;
 use serde::{Deserialize, Serialize};
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::rating::StabilityTelemetry;
@@ -24,6 +25,18 @@ impl TelemetrySample {
             Metric::Measured(ops as f64 * 1_000_000.0 / self.interval_us as f64)
         })
     }
+
+    /// Throughput eligible for multicore scoring and sustained statistics.
+    pub fn scored_ops_per_sec(&self) -> Metric<f64> {
+        let min_interval_us = SAMPLE_INTERVAL.as_micros() as u64 * 9 / 10;
+        self.ops_per_sec().and_then(|rate| {
+            if self.interval_us < min_interval_us {
+                Metric::Unavailable(UnavailReason::InsufficientSamples)
+            } else {
+                Metric::Measured(rate)
+            }
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,8 +53,19 @@ pub struct TelemetryReport {
 fn percentile(values: &[f64], p: f64) -> f64 {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let idx = ((sorted.len() as f64 * p).ceil() as usize).saturating_sub(1);
-    sorted[idx]
+    nearest_rank(&sorted, p)
+}
+
+fn nearest_rank(sorted: &[f64], p: f64) -> f64 {
+    let index = ((sorted.len() as f64 * p).ceil() as usize).saturating_sub(1);
+    sorted[index]
+}
+
+/// Linearly interpolate a quantile of a nonempty ascending sample with `p` in [0, 1].
+pub fn interpolated_quantile(sorted: &[f64], p: f64) -> f64 {
+    let index = p * (sorted.len() - 1) as f64;
+    let lower = sorted[index.floor() as usize];
+    lower + (sorted[index.ceil() as usize] - lower) * index.fract()
 }
 
 fn mean(values: &[f64]) -> f64 {
@@ -163,7 +187,7 @@ pub(crate) fn summarize_with_freq_limit(
         },
     );
 
-    let throughput = observations(&samples, TelemetrySample::ops_per_sec, |values| {
+    let throughput = observations(&samples, TelemetrySample::scored_ops_per_sec, |values| {
         Metric::Measured(values.iter().map(|&(rate, _)| rate).collect::<Vec<_>>())
     });
     let mut burst_ops_avg = Metric::default();
@@ -174,9 +198,10 @@ pub(crate) fn summarize_with_freq_limit(
     let mut jitter_bad_samples = 0;
 
     if let Metric::Measured(ops) = throughput {
+        // Short intervals are ineligible for scoring but still occupy wall time.
         let window_us: u64 = samples
             .iter()
-            .filter(|sample| sample.ops_per_sec().value().is_some())
+            .filter(|sample| sample.ops_delta.value().is_some())
             .map(|sample| sample.interval_us)
             .sum();
         let sustained = if ops.len() >= 18 && window_us >= 17_500_000 {
@@ -194,16 +219,22 @@ pub(crate) fn summarize_with_freq_limit(
             &ops
         };
 
-        let p50 = percentile(sustained, 0.50);
+        let mut sorted = sustained.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        let p50 = interpolated_quantile(&sorted, 0.50);
         sustained_ops_p50 = Metric::Measured(p50);
-        // At 4 Hz even the two-second quick window has eight slices.
-        // With few slices the nearest-rank P05 is a conservative floor estimate.
+        // Nearest-rank P05 is a conservative floor estimate for short runs.
         if sustained.len() >= 8 {
-            let p05 = percentile(sustained, 0.05);
+            let p05 = nearest_rank(&sorted, 0.05);
             sustained_ops_p05 = Metric::Measured(p05);
             if p50 > 0.0 {
                 floor_drop_pct = Metric::Measured((1.0 - p05 / p50) * 100.0);
-                jitter_bad_samples = sustained.iter().filter(|&&v| v < p50 * 0.70).count();
+            }
+            // The upper quartile detects recovery after a sustained slowdown
+            // while ignoring an isolated fast slice.
+            let p75 = interpolated_quantile(&sorted, 0.75);
+            if p75 > 0.0 {
+                jitter_bad_samples = sorted.iter().take_while(|&&v| v <= p75 * 0.85).count();
             }
         }
     } else {
@@ -302,6 +333,47 @@ mod tests {
         let report = summarize(samples, false, Metric::default(), false);
         assert_eq!(report.sustained_ops_p05, Metric::Measured(400.0));
         assert_eq!(report.sustained_ops_p50, Metric::Measured(1000.0));
+    }
+
+    #[test]
+    fn sustained_statistics_detect_both_recovery_patterns_from_release_ci() {
+        // Throughput from AlmaLinux 10 and Ubuntu 26.04, in tenths of score points.
+        for (rates, median, floor_drop, degraded_slices) in [
+            (
+                [67396, 68107, 68680, 70640, 83720, 84293, 84840, 84601],
+                77180.0,
+                12.68,
+                4,
+            ),
+            (
+                [70377, 68370, 70889, 67474, 69520, 83867, 83971, 83533],
+                70633.0,
+                4.47,
+                5,
+            ),
+        ] {
+            let samples = rates.into_iter().map(sample).collect();
+            let report = summarize(samples, false, Metric::default(), false);
+            assert_eq!(report.sustained_ops_p50, Metric::Measured(median));
+            assert_eq!(
+                report.sustained_ops_p05,
+                Metric::Measured(*rates.iter().min().unwrap() as f64)
+            );
+            let drop = report.summary.sustained_p95_floor_drop_pct.value().unwrap();
+            assert!((drop - floor_drop).abs() < 0.005, "{drop}");
+            assert_eq!(report.summary.sustained_jitter_bad_samples, degraded_slices);
+        }
+    }
+
+    #[test]
+    fn sustained_jitter_ignores_an_isolated_fast_slice() {
+        let samples = [1000, 984, 1001, 992, 2000, 988, 1015, 1008]
+            .into_iter()
+            .map(sample)
+            .collect();
+        let report = summarize(samples, false, Metric::default(), false);
+        assert_eq!(report.sustained_ops_p50, Metric::Measured(1000.5));
+        assert_eq!(report.summary.sustained_jitter_bad_samples, 0);
     }
 
     #[test]

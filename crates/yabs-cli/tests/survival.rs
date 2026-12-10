@@ -81,11 +81,20 @@ fn native_audit_cpu_only_reports_measured_slices() {
         String::from_utf8_lossy(&result.stderr)
     );
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert!(report["timings"]["stages"]
-        .as_array()
-        .unwrap()
+    let stages = report["timings"]["stages"].as_array().unwrap();
+    assert!(stages
         .iter()
         .any(|stage| stage["stage"] == "cpu" && stage["state"] == "completed"));
+    assert_eq!(report["preflight"]["skip_disk"], true);
+    assert_eq!(report["disk"]["skipped_reason"], "skipped by --skip-disk");
+    assert!(stages
+        .iter()
+        .any(|stage| stage["stage"] == "disk" && stage["state"] == "skipped"));
+    assert!(!stages.iter().any(|stage| stage["stage"] == "disk_probe"));
+    assert_eq!(
+        report["cpu"]["sustained_p50_score"],
+        serde_json::json!({"state": "measured", "value": report["cpu"]["multi_core_score"]})
+    );
     let method = &report["cpu"]["method"];
     let single_scores = method["single_slice_scores"].as_array().unwrap();
     assert!(!single_scores.is_empty(), "{method}");

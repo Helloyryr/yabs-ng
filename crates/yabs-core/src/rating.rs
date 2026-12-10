@@ -166,6 +166,7 @@ pub struct StabilityTelemetry {
     pub burst_to_sustained_decay_pct: Metric<f64>,
     #[serde(default, deserialize_with = "deserialize_legacy_metric")]
     pub sustained_p95_floor_drop_pct: Metric<f64>,
+    /// Sustained throughput slices at least 15% below P75, counted with eight or more slices.
     #[serde(default)]
     pub sustained_jitter_bad_samples: usize,
     pub balloon_or_ksm_detected: bool,
