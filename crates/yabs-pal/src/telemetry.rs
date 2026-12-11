@@ -31,8 +31,17 @@ impl HotReaders {
     }
 
     fn open_from_root(root: &Path, cgroup_cpu_dir: Option<&Path>, cpus: &[usize]) -> Self {
+        Self::open_with(root, cgroup_cpu_dir, cpus, |path| File::open(path))
+    }
+
+    fn open_with(
+        root: &Path,
+        cgroup_cpu_dir: Option<&Path>,
+        cpus: &[usize],
+        mut open: impl FnMut(&Path) -> io::Result<File>,
+    ) -> Self {
         let cg_cpu_stat = cgroup_cpu_dir
-            .map(|dir| io_metric(File::open(dir.join("cpu.stat"))))
+            .map(|dir| io_metric(open(&dir.join("cpu.stat"))))
             .unwrap_or(Metric::Unavailable(UnavailReason::KernelUnexposed));
         let cpufreq_dir = |cpu| root.join(format!("sys/devices/system/cpu/cpu{cpu}/cpufreq"));
         let cpufreq_files = cpus
@@ -40,15 +49,15 @@ impl HotReaders {
             .map(|&cpu| {
                 let dir = cpufreq_dir(cpu);
                 ["scaling_cur_freq", "cpuinfo_cur_freq"]
-                    .map(|name| io_metric(File::open(dir.join(name))))
+                    .map(|name| io_metric(open(&dir.join(name))))
             })
             .collect();
         Self {
-            proc_stat: io_metric(File::open(root.join("proc/stat"))),
+            proc_stat: io_metric(open(&root.join("proc/stat"))),
             cg_cpu_stat,
-            psi_cpu: io_metric(File::open(root.join("proc/pressure/cpu"))),
-            psi_mem: io_metric(File::open(root.join("proc/pressure/memory"))),
-            psi_io: io_metric(File::open(root.join("proc/pressure/io"))),
+            psi_cpu: io_metric(open(&root.join("proc/pressure/cpu"))),
+            psi_mem: io_metric(open(&root.join("proc/pressure/memory"))),
+            psi_io: io_metric(open(&root.join("proc/pressure/io"))),
             cpufreq_files,
             buf: [0u8; 4096],
         }
@@ -260,12 +269,25 @@ mod tests {
         assert_eq!(reader.sample_cgroup_throttled_us(), Metric::Measured(1500));
         assert!(matches!(reader.sample_cpu_pressure(), Metric::Unavailable(UnavailReason::KernelUnexposed)));
         assert_eq!(reader.sample_psi_mem_some_us(), Metric::Unavailable(UnavailReason::KernelUnexposed));
+        assert_eq!(reader.sample_psi_io_some_us(), Metric::Unavailable(UnavailReason::KernelUnexposed));
         std::fs::write(controller.join("cpu.stat"), "usage_usec 50000\n").unwrap();
         assert_eq!(reader.sample_cgroup_throttled_us(), Metric::Unavailable(UnavailReason::KernelUnexposed));
         std::fs::write(controller.join("cpu.stat"), "throttled_usec malformed\n").unwrap();
         assert_eq!(reader.sample_cgroup_throttled_us(), Metric::Unavailable(UnavailReason::InvalidData));
         drop(reader);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restricted_procfs_and_missing_psi_preserve_the_os_error() {
+        let mut reader = HotReaders::open_with(Path::new("/fixture"), None, &[], |path| {
+            let errno = if path.ends_with("proc/pressure/io") { libc::ENOENT } else { libc::EACCES };
+            Err(io::Error::from_raw_os_error(errno))
+        });
+        assert_eq!(reader.sample_steal_ticks(), Metric::PermissionDenied);
+        assert!(matches!(reader.sample_cpu_pressure(), Metric::PermissionDenied));
+        assert_eq!(reader.sample_psi_mem_some_us(), Metric::PermissionDenied);
+        assert_eq!(reader.sample_psi_io_some_us(), Metric::Unavailable(UnavailReason::KernelUnexposed));
     }
 }
 

@@ -1,8 +1,13 @@
 name: CI
 
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  
 on:
   push:
-    branches: [main, codex/v0.8.0-metrology, codex/v0.8.1-survival, codex/v0.8.2-diff, codex/v0.9.0-dev, 'verify/**']
+    branches: [main, 'codex/**', 'verify/**']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -23,7 +28,7 @@ jobs:
   compatibility-and-bootstrap:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - name: Install Schema and POSIX tooling
         run: |
           sudo apt-get update
@@ -34,8 +39,7 @@ jobs:
           shellcheck -s sh run.sh
           dash ops/check_bootstrap.sh
           YABS_TEST_BUSYBOX=1 busybox ash ops/check_bootstrap.sh
-          python3 ops/test_bootstrap_signals.py
-          python3 ops/test_ci_pull_image.py
+          /usr/bin/python3 -m unittest discover -s ops -p 'test_*.py'
       - name: PAL boundary on FreeBSD
         run: |
           rustup target add x86_64-unknown-freebsd
@@ -51,7 +55,7 @@ jobs:
   macos-basics:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
       - name: Run workspace unit tests
         run: bash ops/check_workspace_tests.sh
@@ -87,8 +91,8 @@ jobs:
     needs: test-and-repro
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: yabs-ng-ci-dist
           path: dist
@@ -134,17 +138,70 @@ jobs:
               printf '%s\n' "$result"
             done
           done
+      - name: Verify restricted DMI access and narrow CLI output as UID 1000
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/yabs-full"
+          mkdir -p "$work/out"
+          chmod 0777 "$work/out"
+          dmi_mounts=()
+          for field in product_uuid product_serial board_serial; do
+            if [ -e "/sys/class/dmi/id/$field" ]; then
+              target="$(readlink -f "/sys/class/dmi/id/$field")"
+              rm -f "$work/no-$field"
+              touch "$work/no-$field"
+              chmod 0000 "$work/no-$field"
+              dmi_mounts+=(-v "$work/no-$field:$target:ro")
+            fi
+          done
+          docker run --rm --network none --cpus 1 --user 1000:1000 \
+            -e LC_ALL=C -e NO_COLOR=1 -e YABS_WIDTH=50 \
+            -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
+            -v "$work/out:/out" "${dmi_mounts[@]}" ubuntu:24.04 sh -eu -c '
+              test "$(id -u)" -eq 1000
+              for field in product_uuid product_serial board_serial; do
+                if [ -r "/sys/class/dmi/id/$field" ]; then
+                  echo "Unexpectedly readable DMI field: /sys/class/dmi/id/$field" >&2
+                  ls -la "/sys/class/dmi/id/$field" >&2 || true
+                  exit 1
+                fi
+              done
+              exec yabs-ng run --audit --offline --skip-mem --skip-disk --no-redact \
+                --cpu-secs 2 --threads 999 --seed 0x59414253 --json-out /out/nonroot.json
+            ' > "$work/out/nonroot.txt" || {
+              echo "=== nonroot.txt ===" >&2
+              cat "$work/out/nonroot.txt" >&2 || true
+              exit 1
+            }
+          /usr/bin/python3 ops/verify_report_contract.py "$work/out/nonroot.json" \
+            --terminal "$work/out/nonroot.txt" --width 50 --platform linux --strict-fields
+          /usr/bin/python3 - "$work/out/nonroot.json" "$work/out/nonroot.txt" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+          report = json.loads(Path(sys.argv[1]).read_text())
+          terminal = Path(sys.argv[2]).read_text()
+          assert report["envelope"]["redacted"] is False
+          assert report["envelope"]["prng_seed"] == 0x59414253
+          assert report["cpu"]["threads_used"] == 1
+          assert report["system"]["host"]["product_uuid"] is None
+          assert report["system"]["host"]["bios_serial"] is None
+          assert terminal.isascii() and "\x1b" not in terminal
+          assert "UUID N/A" in terminal and "Serial N/A" in terminal
+          PY
       - name: Upload full Linux acceptance reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: linux-full-reports
           path: ${{ runner.temp }}/yabs-full/out
+          retention-days: 7
 
   test-and-repro:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
       - name: Install locked Rust toolchain from rust-toolchain.toml
         run: rustup show
@@ -221,7 +278,7 @@ jobs:
           ls -lh dist/
 
       - name: Upload x86_64 packages for distro matrix testing
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: yabs-ng-ci-dist
           path: |
@@ -231,7 +288,7 @@ jobs:
             dist/*.x86_64.rpm
             dist/*_x86_64.apk
             dist/*-x86_64.pkg.tar.zst
-          retention-days: 1
+          retention-days: 7
 
   distro-matrix:
     needs: test-and-repro
@@ -279,9 +336,9 @@ jobs:
           - image: archlinux:latest
             pkg: arch
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - name: Download built packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: yabs-ng-ci-dist
           path: dist
@@ -360,20 +417,20 @@ jobs:
 
       - name: Upload distro smoke-test result
         if: always() && steps.smoke.outputs.slug != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: ci-result-${{ steps.smoke.outputs.slug }}
           path: ci-out/
-          retention-days: 1
+          retention-days: 7
 
   robustness-matrix:
     needs: test-and-repro
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
       - name: Download built x86_64 static binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: yabs-ng-ci-dist
           path: dist
@@ -470,8 +527,8 @@ jobs:
     needs: test-and-repro
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: yabs-ng-ci-dist
           path: dist
@@ -492,12 +549,12 @@ jobs:
             started=$SECONDS
             timeout 44s docker run --name "$name" --network none --read-only --cpus=1 --memory=256m --memory-swap=256m --pids-limit=64 \
               --cap-drop=ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
-              -e TMPDIR=/work -e YABS_WIDTH=88 \
+              -w /work -e TMPDIR=/work -e YABS_WIDTH=88 \
               -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
               -v "$base/restricted:/restricted:ro" -v "$base/work:/work" -v "$base/results:/results" \
               ubuntu:24.04 sh -eu -c 'grep -Eq "^Seccomp:[[:space:]]+2$" /proc/self/status
                 status=0
-                yabs-ng run "--$1" --work-dir /restricted --color never --json-out "/results/$1.json" || status=$?
+                yabs-ng run "--$1" --color never --json-out "/results/$1.json" || status=$?
                 cat /sys/fs/cgroup/memory.events > "/results/$1.memory-events"
                 exit "$status"' yabs "$mode" > "$base/results/$mode.txt"
             elapsed=$((SECONDS - started))
@@ -520,22 +577,35 @@ jobs:
           memory = report["system"]["memory"]
           assert memory["cgroup_limit_bytes"] == 256 * 1024 * 1024, memory
           notes = report["preflight"]["notes"]
-          assert any(note.startswith("/restricted unavailable") for note in notes), notes
+          assert any("/work" in note for note in notes) or report["disk"]["blocks"], (notes, report["disk"])
           PY
           done
-      - uses: actions/upload-artifact@v4
+          mode="restricted-ro"
+          rc=0
+          docker run --rm --network none --read-only --cpus=1 --memory=256m --memory-swap=256m --pids-limit=64 \
+            --cap-drop=ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+            -w /work -e TMPDIR=/work -e YABS_WIDTH=88 \
+            -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
+            -v "$base/restricted:/restricted:ro" -v "$base/work:/work" \
+            ubuntu:24.04 yabs-ng run --quick --work-dir /restricted --color never \
+            > "$base/results/restricted.txt" 2> "$base/results/restricted.err" || rc=$?
+          cat "$base/results/restricted.err"
+          test "$rc" -eq 2
+          grep -Fq -- "--disk-dir /restricted" "$base/results/restricted.err"
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: hostile-constraints-reports
           path: ${{ runner.temp }}/hostile-yabs/results
+          retention-days: 7
 
   real-network-smoke:
     if: github.event_name == 'workflow_dispatch' && inputs.real_network
     needs: test-and-repro
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: yabs-ng-ci-dist
           path: dist
@@ -554,11 +624,12 @@ jobs:
           report=json.load(open(sys.argv[1]))
           assert any(n.get("engine") == "https" and (n.get("recv_mbps") or 0) > 0 for n in report["network"]["nodes"]), report["network"]
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: real-network-smoke
           path: ${{ runner.temp }}/real-network
+          retention-days: 7
 
   linux-e2e-full:
     needs: test-and-repro
@@ -573,8 +644,8 @@ jobs:
           - image: alpine:latest
             slug: alpine
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: yabs-ng-ci-dist
           path: dist
@@ -595,19 +666,20 @@ jobs:
             -v "$PWD/ops/run_linux_e2e.sh:/run-e2e.sh:ro" -v "$out:/out" \
             "$IMAGE" sh /run-e2e.sh full /usr/local/bin/yabs-ng /out
           /usr/bin/python3 ops/verify_linux_e2e.py full "$out"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: linux-e2e-full-${{ matrix.slug }}
           path: ${{ runner.temp }}/linux-e2e-full
+          retention-days: 7
 
   linux-e2e-constrained:
     needs: test-and-repro
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: yabs-ng-ci-dist
           path: dist
@@ -627,20 +699,74 @@ jobs:
             -v "$PWD/ops/run_linux_e2e.sh:/run-e2e.sh:ro" -v "$out:/out" \
             ubuntu:24.04 sh /run-e2e.sh constrained /usr/local/bin/yabs-ng /out
           /usr/bin/python3 ops/verify_linux_e2e.py constrained "$out"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: linux-e2e-constrained
           path: ${{ runner.temp }}/linux-e2e-constrained
+          retention-days: 7
+
+  linux-disk-safety:
+    needs: test-and-repro
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: yabs-ng-ci-dist
+          path: dist
+      - name: Check tmpfs headroom and explicit read-only path rejection
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y python3-jsonschema
+          chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
+          out="$RUNNER_TEMP/linux-disk-safety"
+          mkdir -p "$out"
+          docker pull ubuntu:24.04
+          docker run --rm --pull never --network none --user "$(id -u):$(id -g)" \
+            --tmpfs /small:rw,nosuid,size=300m --tmpfs /large:rw,nosuid,size=640m \
+            -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
+            -v "$PWD/ops/run_linux_e2e.sh:/run-e2e.sh:ro" -v "$out:/out" \
+            ubuntu:24.04 sh /run-e2e.sh disk-safety /usr/local/bin/yabs-ng /out
+          /usr/bin/python3 ops/verify_linux_e2e.py disk-safety "$out"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: linux-disk-safety
+          path: ${{ runner.temp }}/linux-disk-safety
+          retention-days: 7
+
+  run-sh-hardening:
+    needs: test-and-repro
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: yabs-ng-ci-dist
+          path: dist
+      - name: ShellCheck and HTTP bootstrap under Debian dash and Alpine ash
+        run: |
+          set -eu
+          docker pull alpine:latest
+          docker pull python:3.12-alpine
+          docker build -t yabs-ci-debian-wget - < ops/ci-bootstrap.Dockerfile
+          docker run --rm --network none -v "$PWD/run.sh:/run.sh:ro" \
+            yabs-ci-debian-wget shellcheck -s sh /run.sh
+          python3 ops/check_bootstrap_http.py dist/yabs-ng-x86_64-unknown-linux-musl \
+            x86_64-unknown-linux-musl yabs-ci-debian-wget alpine:latest
 
   aarch64-linux-smoke:
     needs: test-and-repro
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - name: Download built aarch64 static binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: yabs-ng-ci-dist
           path: dist
@@ -655,10 +781,11 @@ jobs:
           out="$RUNNER_TEMP/aarch64-linux-smoke"
           sh ops/run_linux_e2e.sh arm64 "$PWD/dist/yabs-ng-aarch64-unknown-linux-musl" "$out"
           /usr/bin/python3 ops/verify_linux_e2e.py arm64 "$out"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: aarch64-linux-smoke
           path: ${{ runner.temp }}/aarch64-linux-smoke
+          retention-days: 7
 
   ci-summary:
     needs: [test-and-repro, distro-matrix]
@@ -667,10 +794,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
       - name: Download all distro-matrix results
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           pattern: ci-result-*
           path: ci-results
@@ -704,14 +831,14 @@ jobs:
 
           cat ci-report/summary.md >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload consolidated 90-day CI report artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload consolidated CI report artifact
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: yabs-ng-ci-summary-${{ steps.gen.outputs.run_slug }}
           path: |
             ci-report/summary.md
             ci-report/results.json
-          retention-days: 90
+          retention-days: 7
 
       - name: Archive release tag results to ci-history orphan branch
         if: github.event_name == 'push' && github.ref_type == 'tag'

@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use yabs_core::model::StorageInfo;
 
@@ -14,6 +15,41 @@ const RAMFS_MAGIC: u64 = 0x8584_58f6;
 const NFS_SUPER_MAGIC: u64 = 0x0000_6969;
 const CIFS_MAGIC_NUMBER: u64 = 0xff53_4d42;
 const SMB2_MAGIC_NUMBER: u64 = 0xfe53_4d42;
+const MIB: u64 = 1024 * 1024;
+const MIN_TEST_MIB: u64 = 32;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DiskSpace {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+}
+
+impl DiskSpace {
+    pub fn at(path: &Path) -> io::Result<Self> {
+        let (total_bytes, available_bytes) = statvfs_bytes(&path.to_string_lossy())
+            .ok_or_else(|| io::Error::other("cannot read filesystem capacity"))?;
+        Ok(Self { total_bytes, available_bytes })
+    }
+
+    pub fn reserve(self) -> u64 {
+        if self.total_bytes > 0 && self.total_bytes < 1024 * MIB {
+            (128 * MIB).max(self.total_bytes.div_ceil(5))
+        } else {
+            512 * MIB
+        }
+    }
+
+    pub fn safe_mib(self) -> u64 {
+        self.available_bytes.saturating_sub(self.reserve()).min(self.available_bytes / 2) / MIB
+    }
+
+    pub fn skip_reason(self) -> Option<String> {
+        (self.safe_mib() < MIN_TEST_MIB).then(|| format!(
+            "insufficient free disk space ({:.1} MiB avail; preserving {:.1} MiB safety headroom)",
+            self.available_bytes as f64 / MIB as f64, self.reserve() as f64 / MIB as f64,
+        ))
+    }
+}
 
 /// 识别不适合做真实磁盘基准的内存盘或网络文件系统魔数
 pub fn classify_non_local_fs_magic(magic: u64) -> Option<&'static str> {
@@ -66,44 +102,47 @@ pub fn detect_non_local_fs(_path: &Path) -> Option<&'static str> {
     None
 }
 
-fn dir_is_writable(dir: &Path) -> bool {
-    if !dir.is_dir() {
-        return false;
-    }
-    let probe = dir.join(format!(".yabs-ng-rw-probe-{}", std::process::id()));
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
-    {
-        Ok(_) => {
-            let _ = fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
-    }
+pub fn is_tmpfs(path: &Path) -> bool {
+    detect_non_local_fs(path) == Some("tmpfs (in-memory)")
 }
 
-/// Select a writable local disk. An explicitly selected nonlocal mount is
-/// reported to the caller so it can skip the disk measurement.
-pub fn select_disk_workdir(explicit: Option<&Path>, cwd: &Path) -> (PathBuf, Option<String>) {
-    let mut candidates = Vec::new();
+fn writable_dir(dir: &Path) -> io::Result<()> {
+    if !fs::metadata(dir)?.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::NotADirectory, "expected a directory"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = CString::new(dir.as_os_str().as_bytes())?;
+        // SAFETY: access reads a valid C path and does not create a probe file.
+        if unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Honor an explicit directory or find the first local one with safe headroom.
+/// Keep the first low-space candidate if none can fit the minimum workload.
+pub fn select_disk_workdir(explicit: Option<&Path>, cwd: &Path) -> io::Result<(PathBuf, DiskSpace)> {
     if let Some(dir) = explicit {
-        if let Some(kind) = detect_non_local_fs(dir) {
-            return (dir.to_owned(), Some(format!("{} is on {kind}; skipping local disk measurement", dir.display())));
-        }
-        candidates.push(dir.to_owned());
+        writable_dir(dir)?;
+        return Ok((dir.to_owned(), DiskSpace::at(dir)?));
     }
-    candidates.extend(std::env::var_os("TMPDIR").filter(|s| !s.is_empty()).map(PathBuf::from));
-    candidates.extend([PathBuf::from("/tmp"), PathBuf::from("/var/tmp"), cwd.to_owned()]);
-    let first = candidates[0].clone();
+    let candidates = std::env::var_os("TMPDIR").filter(|s| !s.is_empty()).map(PathBuf::from)
+        .into_iter().chain([PathBuf::from("/tmp"), PathBuf::from("/var/tmp"), cwd.to_owned()]);
+    let mut low_space = None;
     for dir in candidates {
-        if detect_non_local_fs(&dir).is_none() && dir_is_writable(&dir) {
-            let note = (dir != first).then(|| format!("{} unavailable; selected disk directory {}", first.display(), dir.display()));
-            return (dir, note);
+        if detect_non_local_fs(&dir).is_none() && writable_dir(&dir).is_ok() {
+            if let Ok(space) = DiskSpace::at(&dir) {
+                if space.skip_reason().is_none() {
+                    return Ok((dir, space));
+                }
+                low_space.get_or_insert((dir, space));
+            }
         }
     }
-    (cwd.to_owned(), Some("No writable local disk directory was found".into()))
+    low_space.ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "no writable local disk directory was found"))
 }
 
 /// 解码 /proc/mounts 中的八进制转义（例如 "\040" -> 空格）
@@ -206,6 +245,19 @@ pub fn collect_storage_info(workdir: &Path) -> StorageInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_filesystems_reserve_at_least_128_mib_and_one_fifth() {
+        let space = |total_mib, available_mib| DiskSpace {
+            total_bytes: total_mib * MIB,
+            available_bytes: available_mib * MIB,
+        };
+        assert_eq!(space(300, 300).safe_mib(), 150);
+        assert!(space(300, 140).skip_reason().is_some());
+        assert_eq!(space(640, 640).safe_mib(), 320);
+        assert_eq!(space(900, 400).reserve(), 180 * MIB);
+        assert_eq!(space(1024, 1024).reserve(), 512 * MIB);
+    }
 
     #[test]
     fn mount_unescape_and_dedup() {

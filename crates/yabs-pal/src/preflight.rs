@@ -1,7 +1,7 @@
+use crate::storage::DiskSpace;
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 
 const LITE_MEM_THRESHOLD_MIB: u64 = 1536;
-const MIN_DISK_AVAIL_MIB: u64 = 96;
 
 /// 严格按可用内存 / cgroup 限额与磁盘剩余空间生成执行计划（不按 CPU 架构一刀切降级 ARM64）
 pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
@@ -20,7 +20,6 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
         .memory
         .effective_available_bytes
         .map(|bytes| bytes / (1024 * 1024));
-    let avail_disk_mib = fp.storage.workdir_avail_bytes / (1024 * 1024);
     // Darwin supplies a free-page floor. Reserve for the 1 MiB private CPU
     // scratchpads and runtime overhead without applying the Linux MemAvailable threshold.
     let darwin = fp.os.as_deref() == Some("macos");
@@ -30,7 +29,7 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
         LITE_MEM_THRESHOLD_MIB
     };
 
-    let (cpu_engine, mut disk_test_size_mb, disk_iodepth) = if let Some(eff_mem_mib) =
+    let (cpu_engine, disk_test_size_mb, disk_iodepth) = if let Some(eff_mem_mib) =
         eff_mem_mib.filter(|&mib| mib < lite_threshold)
     {
         degraded = true;
@@ -57,25 +56,6 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
         ("native_full".to_string(), target_mb, 32usize)
     };
 
-    // 根据工作目录实际可用空间自动收缩或跳过磁盘压测，防止打满根分区
-    let mut skip_disk = avail_disk_mib == 0;
-    if avail_disk_mib > 0 {
-        let required_with_headroom = disk_test_size_mb.saturating_add(128);
-        if avail_disk_mib < MIN_DISK_AVAIL_MIB {
-            skip_disk = true;
-            degraded = true;
-            notes.push(format!(
-                "Low disk space ({avail_disk_mib} MiB < {MIN_DISK_AVAIL_MIB} MiB) -> skipping disk test"
-            ));
-        } else if avail_disk_mib < required_with_headroom {
-            let shrunk = avail_disk_mib.saturating_sub(128).min(avail_disk_mib / 2).min(disk_test_size_mb);
-            notes.push(format!(
-                "Limited disk space ({avail_disk_mib} MiB available) may reduce the disk workload"
-            ));
-            disk_test_size_mb = shrunk;
-        }
-    }
-
     if fp.storage.zfs_detected {
         if let Some(min_gb) = fp.storage.zfs_recommended_min_gb {
             let avail_gb = fp.storage.workdir_avail_bytes / (1024 * 1024 * 1024);
@@ -92,10 +72,28 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
         cpu_threads,
         disk_test_size_mb,
         disk_iodepth,
-        skip_disk,
+        skip_disk: false,
         degraded,
         notes,
     }
+}
+
+pub fn apply_disk_space(plan: &mut PreflightPlan, requested_mib: u64, space: DiskSpace) -> Option<String> {
+    if let Some(reason) = space.skip_reason() {
+        plan.skip_disk = true;
+        plan.disk_test_size_mb = 0;
+        plan.notes.push(format!("Skipping disk test: {reason}"));
+        return Some(reason);
+    }
+
+    plan.disk_test_size_mb = requested_mib.min(space.safe_mib());
+    if plan.disk_test_size_mb < requested_mib {
+        plan.notes.push(format!(
+            "Limited disk space: reduced {requested_mib} MiB to {} MiB (preserving {:.1} MiB safety headroom)",
+            plan.disk_test_size_mb, space.reserve() as f64 / (1024.0 * 1024.0),
+        ));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -214,5 +212,31 @@ mod tests {
         let plan = build_preflight_plan(&fp);
         assert_eq!(plan.cpu_threads, 1);
         assert!(plan.notes.iter().all(|note| !note.contains("Low RAM")));
+    }
+
+    #[test]
+    fn large_filesystem_reserves_512_mib_even_for_an_explicit_request() {
+        let fp = mock_fp("x86_64", 4, 4, 4);
+        let space = DiskSpace { total_bytes: 4 << 30, available_bytes: 700 << 20 };
+        for requested in [1024, 2048] {
+            let mut plan = build_preflight_plan(&fp);
+            assert_eq!(apply_disk_space(&mut plan, requested, space), None);
+            assert_eq!(plan.disk_test_size_mb, 188);
+            assert!(!plan.skip_disk && !plan.degraded);
+            assert!(plan.notes.iter().any(|note| note.contains("preserving 512.0 MiB")));
+        }
+    }
+
+    #[test]
+    fn large_filesystem_with_300_mib_left_skips_disk_without_reducing_cpu() {
+        let fp = mock_fp("x86_64", 4, 4, 4);
+        let mut plan = build_preflight_plan(&fp);
+        let space = DiskSpace { total_bytes: 4 << 30, available_bytes: 300 << 20 };
+        let reason = apply_disk_space(&mut plan, 2048, space).unwrap();
+        assert_eq!(reason, "insufficient free disk space (300.0 MiB avail; preserving 512.0 MiB safety headroom)");
+        assert!(plan.skip_disk && !plan.degraded);
+        assert_eq!(plan.disk_test_size_mb, 0);
+        assert_eq!(plan.cpu_threads, 4);
+        assert!(plan.notes.iter().any(|note| note.contains(&reason)));
     }
 }

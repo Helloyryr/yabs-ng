@@ -34,21 +34,20 @@ fetch() {
 }
 
 pick_exec_tmpdir() {
+  cache_dir=${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}
   for base in \
     "${YABS_TMPDIR:-}" \
-    "${XDG_RUNTIME_DIR:-}" \
     "${TMPDIR:-}" \
     "/tmp" \
-    "/dev/shm" \
-    "${HOME:+${HOME}/.cache/yabs-ng}" \
-    "${PWD}/.yabs-ng-tmp"
+    "/var/tmp" \
+    "$cache_dir" \
+    "$PWD"
   do
     [ -n "$base" ] || continue
     case "$base" in /*) ;; *) base="$PWD/$base" ;; esac
     mkdir -p "$base" 2>/dev/null || continue
-    cand=$(mktemp -d "${base%/}/yabs-ng.XXXXXX" 2>/dev/null) || continue
     # Track the directory before attempting execution so every exit cleans it.
-    workdir="$cand"
+    workdir=$(mktemp -d "${base%/}/yabs-ng.XXXXXX" 2>/dev/null) || continue
     probe="$workdir/.exec-probe"
     if printf '#!/bin/sh\nexit 0\n' > "$probe" 2>/dev/null &&
       chmod 700 "$probe" 2>/dev/null && "$probe" >/dev/null 2>&1; then
@@ -58,7 +57,7 @@ pick_exec_tmpdir() {
     rm -rf "$workdir"
     workdir=
   done
-  die "no writable, executable temporary directory (check noexec or set YABS_TMPDIR)"
+  die "no writable, executable temporary directory (check noexec or set YABS_TMPDIR=/path/to/exec-dir)"
 }
 
 checksum_entry() {
@@ -78,18 +77,14 @@ verify_sha256() {
   case "$expected" in *[!0-9A-Fa-f]*) die "invalid SHA256 digest" ;; esac
   [ "${#expected}" -eq 64 ] || die "invalid SHA256 digest"
   expected=$(printf '%s' "$expected" | LC_ALL=C tr 'A-F' 'a-f')
-  if command -v sha256sum >/dev/null 2>&1; then
-    actual=$(sha256sum "$1")
+  if command -v sha256sum >/dev/null 2>&1 && actual=$(sha256sum "$1" 2>/dev/null); then
     actual=${actual%% *}
-  elif command -v shasum >/dev/null 2>&1; then
-    actual=$(LC_ALL=C shasum -a 256 "$1")
+  elif command -v shasum >/dev/null 2>&1 && actual=$(LC_ALL=C shasum -a 256 "$1" 2>/dev/null); then
     actual=${actual%% *}
-  elif command -v busybox >/dev/null 2>&1 && busybox sha256sum /dev/null >/dev/null 2>&1; then
-    actual=$(busybox sha256sum "$1")
-    actual=${actual%% *}
-  elif command -v openssl >/dev/null 2>&1; then
-    actual=$(openssl dgst -sha256 "$1")
+  elif command -v openssl >/dev/null 2>&1 && actual=$(openssl dgst -sha256 "$1" 2>/dev/null); then
     actual=${actual##* }
+  elif command -v busybox >/dev/null 2>&1 && actual=$(busybox sha256sum "$1" 2>/dev/null); then
+    actual=${actual%% *}
   else
     die "sha256sum, shasum, busybox or openssl is required for verification"
   fi
@@ -109,20 +104,26 @@ release_target() {
 }
 
 # Called by trap 0.
-# shellcheck disable=SC2329
+# shellcheck disable=SC2317,SC2329
 cleanup() {
   if [ -n "$workdir" ]; then
     rm -rf "$workdir"
   fi
 }
 
-# Called by the INT and TERM traps.
-# shellcheck disable=SC2329
+# Called by the INT, TERM and HUP traps.
+# shellcheck disable=SC2317,SC2329
 on_signal() {
-  trap '' INT TERM
+  trap '' INT TERM HUP
   if [ -n "$child_pid" ]; then
     # POSIX shells can mask INT for an asynchronous child. TERM remains catchable.
     kill -s TERM "$child_pid" 2>/dev/null || :
+    remaining=2
+    while [ "$remaining" -gt 0 ] && kill -0 "$child_pid" 2>/dev/null; do
+      sleep 1
+      remaining=$((remaining - 1))
+    done
+    kill -s KILL "$child_pid" 2>/dev/null || :
     wait "$child_pid" || :
   fi
   exit "$1"
@@ -133,12 +134,12 @@ offline=0
 expected=
 if [ "${1:-}" = "--offline-bin" ]; then
   offline=1
-  [ "$#" -ge 2 ] && [ -n "$2" ] || die "--offline-bin requires a path"
+  if [ "$#" -lt 2 ] || [ -z "$2" ]; then die "--offline-bin requires a path"; fi
   local_binary=$2
   case "$local_binary" in /*) ;; *) local_binary="$PWD/$local_binary" ;; esac
   shift 2
   if [ "${1:-}" = "--sha256" ]; then
-    [ "$#" -ge 2 ] && [ -n "$2" ] || die "--sha256 requires a digest"
+    if [ "$#" -lt 2 ] || [ -z "$2" ]; then die "--sha256 requires a digest"; fi
     expected=$2
     shift 2
   fi
@@ -155,6 +156,7 @@ workdir=
 trap cleanup 0
 trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
+trap 'on_signal 129' HUP
 pick_exec_tmpdir
 binary="$workdir/yabs-ng"
 

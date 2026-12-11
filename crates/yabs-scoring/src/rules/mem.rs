@@ -1,4 +1,4 @@
-use super::{fmt_opt_pct, Findings, RatingContext};
+use super::{fmt_opt_pct, pressure_unobservable, Findings, RatingContext};
 use crate::thresholds::{
     mem_grade, MEM_DRAM_PRESSURED_LAT_NS, MEM_DRAM_WARN_LAT_NS, MEM_DRAM_WATCH_LAT_NS,
 };
@@ -25,6 +25,7 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
     };
     let latency_warn = dram.is_some_and(|v| v > MEM_DRAM_WARN_LAT_NS);
     let mem_warn = pressure_warn || latency_warn;
+    let psi_missing = ctx.mem_copy_gbps.is_some() && pressure_unobservable(tel.psi_mem_some_pct);
     let mem_watch = mem_psi.is_some_and(|v| v > 2.0) || dram.is_some_and(|v| v > latency_watch);
     if pressure_warn {
         flags.push("Memory Pressure");
@@ -50,13 +51,16 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
     if ctx.mem_measurement_incomplete {
         notes.push("Memory bandwidth is ungraded because cache bypass could not be verified or the workload did not complete".into());
     }
+    if psi_missing {
+        watches.push("System memory PSI unavailable; pressure verification is limited".into());
+    }
     SubScore {
         grade: ctx
             .mem_copy_gbps
             .map_or(Grade::Na, |copy| mem_grade(ctx.mem_threads, copy, dram)),
         health: if mem_warn {
             HealthStatus::Warn
-        } else if mem_watch || ctx.mem_measurement_incomplete {
+        } else if mem_watch || psi_missing || ctx.mem_measurement_incomplete {
             HealthStatus::Watch
         } else if ctx.mem_copy_gbps.is_some() {
             HealthStatus::Pass

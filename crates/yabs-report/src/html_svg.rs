@@ -2,7 +2,8 @@ use crate::format::{
     cpu_score_text, cpu_topology, cpu_window_title, escape_html, execution_phases, format_bw_mbps,
     format_bytes, format_duration_ms, format_iops, format_lat_ms, format_metric,
     format_threads, memory_bandwidth_scope, memory_latency, memory_region, memory_status, net_direction, net_note, net_region,
-    net_status, network_mode, official_result_link, profile_badge, resolve_run_profile, short_hash, thp_backing,
+    net_status, network_mode, official_result_link, profile_badge, resolve_run_profile,
+    short_hash, show_network_throughput, thp_backing,
     virt_controls, virt_environment,
 };
 use std::fmt::Write;
@@ -136,40 +137,55 @@ pub fn render_html(report: &ReportV1) -> String {
         preflight_notes.push_str("</ul></section>");
     }
 
-    REPORT_TEMPLATE
-        .replace("{{TITLE_SUFFIX}}", &escape_html(&env.timestamp_utc))
-        .replace("{{PROFILE_BADGE}}", &escape_html(&profile_badge))
-        .replace("{{TOOL_VERSION}}", &escape_html(&env.tool_version))
-        .replace("{{TIMESTAMP_UTC}}", &escape_html(&env.timestamp_utc))
-        .replace("{{PRNG_SEED}}", &format!("{:#010x}", env.prng_seed))
-        .replace("{{BINARY_SHA_SHORT}}", &escape_html(&short_hash(&env.binary_sha256)))
-        .replace("{{MODE_BADGE}}", network_mode(report))
-        .replace("{{PRIVACY_BADGE}}", privacy_badge)
-        .replace("{{ISOLATION_BADGE}}", &escape_html(&iso_badge))
-        .replace("{{VERDICT_COLOR}}", tier_color)
-        .replace(
-            "{{VERDICT_CLASS}}",
-            if report.verdict.downgraded { "downgraded" } else { "" },
-        )
-        .replace("{{VERDICT_TITLE}}", &escape_html(&report.verdict.final_title))
-        .replace("{{TIER_NAME}}", &escape_html(&report.verdict.tier_name))
-        .replace("{{RECOMMENDED_USES}}", &escape_html(&report.verdict.recommended_uses))
-        .replace("{{WARNINGS_HTML}}", &warnings_html)
-        .replace("{{PREFLIGHT_NOTES}}", &preflight_notes)
-        .replace("{{CPU_WINDOW_TITLE}}", &escape_html(&cpu_window_title(report)))
-        .replace("{{CPU_RESULT_LINK}}", &result_link)
-        .replace("{{SINGLE_KPI}}", &single_kpi)
-        .replace("{{MULTI_KPI}}", &multi_kpi)
-        .replace("{{STEAL_KPI}}", &steal_kpi)
-        .replace("{{DECAY_KPI}}", &decay_kpi)
-        .replace("{{FLOOR_KPI}}", &floor_kpi)
-        .replace("{{SVG_TELEMETRY}}", &svg_telemetry)
-        .replace("{{SVG_RADAR}}", &svg_radar)
-        .replace("{{DISK_ENGINE}}", &escape_html(&disk_title))
-        .replace("{{MEMORY_SECTION}}", &mem_section)
-        .replace("{{DISK_SECTION}}", &disk_section)
-        .replace("{{NET_SECTION}}", &net_section)
-        .replace("{{ENVELOPE_ROWS}}", &env_rows)
+    render_template(&[
+        ("TITLE_SUFFIX", &escape_html(&env.timestamp_utc)),
+        ("PROFILE_BADGE", &escape_html(&profile_badge)),
+        ("TOOL_VERSION", &escape_html(&env.tool_version)),
+        ("TIMESTAMP_UTC", &escape_html(&env.timestamp_utc)),
+        ("PRNG_SEED", &format!("{:#010x}", env.prng_seed)),
+        ("BINARY_SHA_SHORT", &escape_html(&short_hash(&env.binary_sha256))),
+        ("MODE_BADGE", network_mode(report)),
+        ("PRIVACY_BADGE", privacy_badge),
+        ("ISOLATION_BADGE", &escape_html(&iso_badge)),
+        ("VERDICT_COLOR", tier_color),
+        ("VERDICT_CLASS", if report.verdict.downgraded { "downgraded" } else { "" }),
+        ("VERDICT_TITLE", &escape_html(&report.verdict.final_title)),
+        ("TIER_NAME", &escape_html(&report.verdict.tier_name)),
+        ("RECOMMENDED_USES", &escape_html(&report.verdict.recommended_uses)),
+        ("WARNINGS_HTML", &warnings_html),
+        ("PREFLIGHT_NOTES", &preflight_notes),
+        ("CPU_WINDOW_TITLE", &escape_html(&cpu_window_title(report))),
+        ("CPU_RESULT_LINK", &result_link),
+        ("SINGLE_KPI", &single_kpi),
+        ("MULTI_KPI", &multi_kpi),
+        ("STEAL_KPI", &steal_kpi),
+        ("DECAY_KPI", &decay_kpi),
+        ("FLOOR_KPI", &floor_kpi),
+        ("SVG_TELEMETRY", &svg_telemetry),
+        ("SVG_RADAR", &svg_radar),
+        ("DISK_ENGINE", &escape_html(&disk_title)),
+        ("MEMORY_SECTION", &mem_section),
+        ("DISK_SECTION", &disk_section),
+        ("NET_SECTION", &net_section),
+        ("ENVELOPE_ROWS", &env_rows),
+    ])
+}
+
+fn render_template(values: &[(&str, &str)]) -> String {
+    let mut html = String::with_capacity(REPORT_TEMPLATE.len());
+    let mut template = REPORT_TEMPLATE;
+    // Only interpret slots in the static template. Inserted text can contain
+    // arbitrary braces, including the names of slots filled with HTML or SVG.
+    while let Some((literal, slot)) = template.split_once("{{") {
+        let Some((key, rest)) = slot.split_once("}}") else { break };
+        html.push_str(literal);
+        if let Some((_, value)) = values.iter().find(|(name, _)| *name == key) {
+            html.push_str(value);
+        }
+        template = rest;
+    }
+    html.push_str(template);
+    html
 }
 
 fn render_kpi(label: &str, readings: &[(&str, String)]) -> String {
@@ -491,7 +507,8 @@ fn render_net_html(report: &ReportV1) -> String {
     if report.network.offline_skipped {
         return "<p class=\"mono\">Offline-first policy active: zero external network requests executed.</p>".to_string();
     }
-    let mut s = if report.network.has_throughput() {
+    let throughput = show_network_throughput(&report.network);
+    let mut s = if throughput {
         String::from(
             "<table><thead><tr><th>Region</th><th>Provider</th><th class=\"num\">Send</th><th class=\"num\">Recv</th><th class=\"num\">Retr</th><th class=\"num\">RTT</th><th>Status</th></tr></thead><tbody>",
         )
@@ -505,7 +522,7 @@ fn render_net_html(report: &ReportV1) -> String {
             .rtt_ms
             .map(|v| format!("{v:.1} ms"))
             .unwrap_or_else(|| "--".to_string());
-        if report.network.has_throughput() {
+        if throughput {
             let retr = n
                 .retransmits
                 .map(|v| v.to_string())
@@ -606,6 +623,21 @@ fn render_envelope_rows(report: &ReportV1) -> String {
             },
         ),
     ];
+    if s.os.as_deref() == Some("linux") {
+        let pressure = |metric| format_metric(metric, true, |value| format!("{value:.1}%"));
+        rows.extend([
+            ("System CPU PSI", pressure(report.stability.psi_cpu_some_pct)),
+            ("System Mem PSI", pressure(report.stability.psi_mem_some_pct)),
+            ("System I/O PSI", pressure(report.stability.psi_io_some_pct)),
+        ]);
+        if !e.redacted {
+            rows.push(("DMI identity", format!(
+                "UUID {} · Serial {}",
+                s.host.product_uuid.as_deref().unwrap_or("N/A"),
+                s.host.bios_serial.as_deref().unwrap_or("N/A")
+            )));
+        }
+    }
     if let Some(ratio) = report.cpu.scaling().filter(|v| !report.multi_core_capped() && v.is_finite()) {
         rows.push(("CPU scaling", format!("{ratio:.2}x")));
     }

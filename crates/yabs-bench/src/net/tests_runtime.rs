@@ -9,7 +9,7 @@ fn mock_server(status: u16, stall: bool) -> (SocketAddr, std::thread::JoinHandle
     let handle = std::thread::spawn(move || {
         let until = Instant::now() + Duration::from_secs(2);
         while Instant::now() < until {
-            let mut stream = match server.accept() {
+            let stream = match server.accept() {
                 Ok((stream, _)) => stream,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(1));
@@ -21,10 +21,20 @@ fn mock_server(status: u16, stall: bool) -> (SocketAddr, std::thread::JoinHandle
             stream
                 .set_read_timeout(Some(Duration::from_millis(100)))
                 .unwrap();
-            let mut request = [0; 1024];
-            if matches!(stream.read(&mut request), Ok(0) | Err(_)) {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or_default() == 0 {
                 continue;
             }
+            // Consume all headers before closing the connection. A close
+            // with unread request bytes can reset the socket on Linux.
+            while line != "\r\n" {
+                line.clear();
+                if reader.read_line(&mut line).unwrap_or_default() == 0 {
+                    break;
+                }
+            }
+            let stream = reader.get_mut();
             if stall {
                 std::thread::sleep(Duration::from_millis(400));
             } else {
@@ -59,6 +69,7 @@ fn http_measurement(address: SocketAddr) -> NetworkBenchResult {
                 protocol: Protocol::Http,
                 host: None,
                 port: None,
+                port_max: None,
                 url: Some(format!("http://{address}/download")),
                 upload_url: None,
                 ipv4: Some(true),
@@ -69,12 +80,23 @@ fn http_measurement(address: SocketAddr) -> NetworkBenchResult {
 }
 
 #[test]
+fn closed_loopback_port_records_connection_refused() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    assert!(matches!(
+        probe_rtt("127.0.0.1", address.port(), &Dialer::default().with_family(IpFamily::Ipv4Only), Instant::now() + Duration::from_secs(1)),
+        Err(NodeFailure::ConnectionRefused)
+    ));
+}
+
+#[test]
 fn built_in_http_records_five_connects_and_measured_download() {
     let (address, server) = mock_server(200, false);
     let report = http_measurement(address);
     server.join().unwrap();
     let node = &report.nodes[0];
-    assert!(node.reachable && !report.iperf3_used);
+    assert!(node.reachable && !report.iperf3_used, "{node:?}");
     assert!(node.recv_mbps.is_some_and(|mbps| mbps > 0.0));
     let rtt = node.rtt.as_ref().unwrap();
     assert_eq!((rtt.attempts, rtt.failures), (5, 0));
@@ -89,7 +111,7 @@ fn blackhole_times_out_without_preventing_a_following_node() {
     let failure = http::download(
         &format!("http://{address}/blackhole"),
         Duration::from_millis(150),
-        IpFamily::Ipv4Only,
+        &Dialer::default().with_family(IpFamily::Ipv4Only),
     );
     assert!(matches!(failure, Err(NodeFailure::Timeout)));
     assert!(start.elapsed() < Duration::from_millis(650));
@@ -157,6 +179,7 @@ fn mock_source(provider: &str, down: u16, up: Option<u16>) -> (Node, std::thread
         protocol: Protocol::Http,
         host: None,
         port: None,
+                port_max: None,
         url: Some(format!("http://{address}/download")),
         upload_url: up.map(|_| format!("http://{address}/upload")),
         ipv4: Some(true),
@@ -176,7 +199,7 @@ fn measure_http_sources(sources: &[Node]) -> NetworkBenchResult {
         manifest: None,
     };
     let mut report = NetworkBenchResult::default();
-    probe_http_sources(sources, &cfg, Instant::now() + Duration::from_secs(5), &mut report, &mut |_| {});
+    probe_http_sources(sources, &cfg, &Dialer::default(), Instant::now() + Duration::from_secs(5), &mut report, &mut |_| {});
     report
 }
 
@@ -262,6 +285,7 @@ printf '%s\n' '{"end":{"sum_sent":{"bits_per_second":430000000}}}'
                 protocol: Protocol::Iperf3,
                 host: Some(address.ip().to_string()),
                 port: Some(address.port()),
+                port_max: None,
                 url: None,
                 upload_url: None,
                 ipv4: Some(true),
@@ -274,4 +298,174 @@ printf '%s\n' '{"end":{"sum_sent":{"bits_per_second":430000000}}}'
     assert_eq!((node.send_mbps, node.recv_mbps), (Some(430.0), None));
     let json = serde_json::to_value(node).unwrap();
     assert_eq!(json["recv_failure"], "busy");
+}
+
+fn test_port_pool(size: u16) -> Vec<TcpListener> {
+    for _ in 0..100 {
+        let first = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let start = first.local_addr().unwrap().port();
+        if let Some(end) = start.checked_add(size - 1) {
+            if let Ok(rest) = (start + 1..=end)
+                .map(|port| TcpListener::bind(("127.0.0.1", port)))
+                .collect::<std::io::Result<Vec<_>>>()
+            {
+                return std::iter::once(first).chain(rest).collect();
+            }
+        }
+    }
+    panic!("could not bind consecutive loopback ports");
+}
+
+fn iperf_pool_case(mode: &str, budget: Duration) -> (NetworkNodeProbe, Vec<u16>, Duration) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::cmd::TempDirGuard::new("yabs-iperf-pool").unwrap();
+    let path = dir.path().join("iperf3");
+    let ports = test_port_pool(5);
+    let script = r#"#!/bin/sh
+mode=$(cat "$0.mode")
+reverse=0
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-p" ]; then
+        shift
+        printf '%s\n' "$1" >> "$0.ports"
+    elif [ "$1" = "-R" ]; then
+        reverse=1
+    fi
+    shift
+done
+case "$mode" in
+    reverse_ok|reverse_exhausted)
+        case "$(wc -l < "$0.ports" | tr -d ' ')" in
+            1) printf '%s\n' '{"end":{"sum_sent":{"bits_per_second":90000000,"retransmits":5}}}'; exit 0 ;;
+            2) ;;
+            *)
+                if [ "$mode" = reverse_ok ]; then
+                    bps=$((230000000 + reverse * 80000000))
+                    printf '{"end":{"sum_sent":{"bits_per_second":%s,"retransmits":2}}}\n' "$bps"
+                    exit 0
+                fi ;;
+        esac ;;
+    refused) printf '%s\n' 'iperf3: error - Connection refused' >&2; exit 1 ;;
+    unreachable) printf '%s\n' 'iperf3: error - Network is unreachable' >&2; exit 1 ;;
+    timeout) printf '%s\n' 'iperf3: error - Connection timed out' >&2; exit 1 ;;
+    budget) sleep 0.31 ;;
+    success)
+        if [ "$(wc -l < "$0.ports")" -ge 3 ]; then
+            printf '%s\n' '{"end":{"sum_sent":{"bits_per_second":430000000,"retransmits":2},"sum_received":{"bits_per_second":420000000}}}'
+            exit 0
+        fi ;;
+esac
+printf '%s\n' 'iperf3: error - the server is busy running a test. try again later' >&2
+exit 1
+"#;
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(path.with_extension("mode"), mode).unwrap();
+    let program = (mode != "not-installed").then(|| path.to_str().unwrap());
+    let cfg = NetBenchConfig {
+        offline: false,
+        reduced: true,
+        rtt_only: false,
+        ip_family: IpFamily::Ipv4Only,
+        probe_timeout_ms: 300,
+        iperf_secs: 1,
+        iperf3_bin: None,
+        manifest: None,
+    };
+    let node = Node {
+        region: "Mock".into(),
+        provider: "Local port pool".into(),
+        protocol: Protocol::Iperf3,
+        host: Some("127.0.0.1".into()),
+        port: Some(ports[0].local_addr().unwrap().port()),
+        port_max: Some(ports.last().unwrap().local_addr().unwrap().port()),
+        url: None,
+        upload_url: None,
+        ipv4: Some(true),
+        ipv6: Some(false),
+    };
+    let start = Instant::now();
+    let report = measure_node(&node, &cfg, program, &Dialer::default(), start + budget);
+    let elapsed = start.elapsed();
+    if program.is_none() {
+        assert_eq!(report.port, node.port.unwrap());
+        assert!(!path.with_extension("ports").exists());
+        return (report, Vec::new(), elapsed);
+    }
+    let ports: Vec<_> = std::fs::read_to_string(path.with_extension("ports")).unwrap()
+        .lines().map(|line| line.parse().unwrap()).collect();
+    assert!(ports.iter().all(|port| (node.port.unwrap()..=node.port_max.unwrap()).contains(port)));
+    let unique: std::collections::BTreeSet<_> = ports.iter().collect();
+    println!("{mode}: ports {ports:?}, {} distinct, status {}, send {:?}, recv {:?}, elapsed {} ms",
+        unique.len(), report.status, report.send_mbps, report.recv_mbps, elapsed.as_millis());
+    assert!(elapsed < budget, "{elapsed:?} exceeded {budget:?}");
+    (report, ports, elapsed)
+}
+
+#[test]
+fn iperf_busy_switches_twice_and_records_successful_port() {
+    let (report, ports, _) = iperf_pool_case("success", Duration::from_secs(3));
+    assert_eq!(ports.len(), 4);
+    assert_ne!(ports[0], ports[1]);
+    assert_ne!(ports[0], ports[2]);
+    assert_ne!(ports[1], ports[2]);
+    assert_eq!(ports[2], ports[3], "both directions use the successful port");
+    assert_eq!(report.port, ports[2]);
+    assert_eq!(report.status, "ok");
+    assert_eq!((report.send_mbps, report.recv_mbps), (Some(420.0), Some(420.0)));
+    assert_eq!(report.retransmits, Some(4));
+}
+
+#[test]
+fn iperf_busy_pool_stops_at_three_ports_or_the_node_deadline() {
+    let (report, ports, _) = iperf_pool_case("busy", Duration::from_secs(3));
+    assert_eq!(ports.len(), 3);
+    assert_eq!(ports.iter().collect::<std::collections::BTreeSet<_>>().len(), 3);
+    assert_eq!(report.status, "Busy");
+    assert_eq!(report.port, ports[2]);
+    let (report, ports, _) = iperf_pool_case("budget", Duration::from_millis(900));
+    assert_eq!(ports.len(), 1);
+    assert!(matches!(report.status.as_str(), "Busy" | "Timeout"));
+    assert_eq!(report.port, ports[0]);
+}
+
+#[test]
+fn iperf_non_busy_errors_do_not_switch_ports() {
+    for (mode, status) in [("refused", "ConnectionRefused"), ("unreachable", "NodeUnreachable"), ("timeout", "Timeout")] {
+        let (report, ports, _) = iperf_pool_case(mode, Duration::from_secs(3));
+        assert!(ports.iter().all(|&port| port == report.port));
+        assert_eq!(report.status, status);
+    }
+}
+
+#[test]
+fn iperf_reverse_busy_retries_without_mixing_measurements_from_different_ports() {
+    let (report, ports, _) = iperf_pool_case("reverse_ok", Duration::from_secs(3));
+    assert_eq!(ports.len(), 4);
+    assert_eq!(ports[0], ports[1]);
+    assert_ne!(ports[1], ports[2]);
+    assert_eq!(ports[2], ports[3]);
+    assert_eq!(report.port, ports[2]);
+    assert_eq!(report.status, "ok");
+    assert_eq!((report.send_mbps, report.recv_mbps), (Some(230.0), Some(310.0)));
+    assert_eq!(report.retransmits, Some(4));
+
+    let (report, ports, _) = iperf_pool_case("reverse_exhausted", Duration::from_secs(3));
+    assert_eq!(ports.len(), 4);
+    assert_eq!(ports[0], ports[1]);
+    assert_eq!(ports.iter().collect::<std::collections::BTreeSet<_>>().len(), 3);
+    assert_eq!(report.port, ports[0]);
+    assert_eq!(report.status, "partial");
+    assert_eq!((report.send_mbps, report.recv_mbps), (Some(90.0), None));
+    assert_eq!(report.recv_failure, Some(NetworkTransferFailure::Busy));
+    assert_eq!(report.retransmits, Some(5));
+}
+
+#[test]
+fn iperf_pool_without_an_installed_binary_probes_only_the_configured_port() {
+    let (report, ports, _) = iperf_pool_case("not-installed", Duration::from_millis(500));
+    assert!(ports.is_empty());
+    assert!(report.rtt.is_some());
+    assert_eq!(report.send_failure, Some(NetworkTransferFailure::Unavailable));
+    assert_eq!(report.recv_failure, Some(NetworkTransferFailure::Unavailable));
 }

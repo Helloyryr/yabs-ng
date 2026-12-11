@@ -90,7 +90,8 @@ yabs-ng run --max-duration 45 --disk-size 128
 5. **双栈零腐烂网络测速（`Network`，仅 `--net` / `--full` 启用）**
    - 离线也可采集本地 TCP 拥塞算法（`bbr` / `cubic`）、qdisc、MTU 与双栈路由。
    - 内置 HTTP(S) 首先用 Cloudflare Anycast 测上传和下载。主源双向完成后结束 HTTP(S) 探测。主源失败或只测得单向时，按顺序尝试 Hetzner Falkenstein、Vultr Los Angeles 和 OVHcloud Roubaix 的公开下载端点。备用源只提供下载，报告会标注 `download-only fallback (upload not configured)`，并按来源分别记录已测方向。
-   - 本机已安装 `iperf3`，或通过 `--fetch-tools` 成功获取后，会在内置 HTTP(S) 之外运行区域测速并记录重传。显式指定 `--net-manifest <本地JSON或HTTPS>` 时使用该清单。公网节点全部不可用时，网络验收状态为 `UNVERIFIED`。`yabs-ng net-catalog` 可离线导出内置清单。
+   - 双栈 HTTP(S) 优先尝试 IPv6，握手 250 毫秒未完成就并发尝试 IPv4。同一轮测速会记住已成功回退的地址族。
+   - 本机已安装 `iperf3`，或通过 `--fetch-tools` 成功获取后，会在内置 HTTP(S) 之外运行区域测速并记录重传。显式指定 `--net-manifest <本地JSON或HTTPS>` 时使用该清单。公网节点全部不可用时，网络验收状态为 `UNVERIFIED`。`yabs-ng net-catalog` 可离线导出内置清单。自定义 `iperf3` 节点可用 `port` 和可选的 `port_max` 指定闭区间。仅当服务器明确返回忙碌时，才在池内换端口，一共最多尝试三个不同端口。
 6. **综合评级与落地建议（`VERDICT`）**
    - 给出 `CPU / MEM / DISK / NET` 四维等级（`S+ Apex`、`S Flagship`、`A High-End`、`B Upper Mid-Range`、`C Mid-Range`、`D Entry-Level`、`F Constrained`）及健康态（`PASS` / `WATCH` / `WARN` / `SKIP`）。
    - 只要检测到活跃超售争抢、高测量方差或存储严重尾延迟，立即动态降级并给出明确的生产部署建议。

@@ -2,7 +2,6 @@ use flate2::read::GzDecoder;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
@@ -11,17 +10,21 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tar::{Archive, EntryType};
 
+mod resources;
+pub use resources::{cleanup_resources, signal_group, terminate_groups, ChildGroup};
+pub(crate) use resources::{register_dir, remove_dir};
+
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static ABORT_SIGNAL: AtomicI32 = AtomicI32::new(0);
-static ACTIVE_CHILD_PGID: AtomicI32 = AtomicI32::new(0);
 static WORKER_DEADLINE: OnceLock<Instant> = OnceLock::new();
 static RUN_DEADLINE: OnceLock<Instant> = OnceLock::new();
 static REQUESTED_TOOL_DIR: OnceLock<PathBuf> = OnceLock::new();
 static TOOL_LAUNCH_OBSERVER: OnceLock<fn(&str)> = OnceLock::new();
+static TOOL_EXIT_OBSERVER: OnceLock<fn(i32)> = OnceLock::new();
 
-/// Observe successful launches from supervised benchmark workers.
-pub fn set_tool_launch_observer(observer: fn(&str)) {
-    let _ = TOOL_LAUNCH_OBSERVER.set(observer);
+pub fn set_tool_observers(started: fn(&str), reaped: fn(i32)) {
+    let _ = TOOL_LAUNCH_OBSERVER.set(started);
+    let _ = TOOL_EXIT_OBSERVER.set(reaped);
 }
 
 pub fn set_requested_tool_dir(path: PathBuf) {
@@ -41,32 +44,21 @@ pub fn worker_time_remaining() -> Option<Duration> {
 }
 
 extern "C" fn handle_termination_signal(sig: libc::c_int) {
-    let prev = ABORT_SIGNAL.swap(sig, Ordering::SeqCst);
-    let pgid = ACTIVE_CHILD_PGID.load(Ordering::SeqCst);
-    if pgid > 0 {
-        // SAFETY: kill(-pgid, SIGKILL) is async-signal-safe per POSIX
-        unsafe {
-            libc::kill(-pgid, libc::SIGKILL);
-        }
-    }
-    if prev != 0 {
-        // 二次 Ctrl+C / SIGTERM 直接强制退出
-        unsafe {
-            libc::_exit(128 + sig);
-        }
-    }
+    let _ = ABORT_SIGNAL.compare_exchange(0, sig, Ordering::Relaxed, Ordering::Relaxed);
 }
 
-/// 安装零依赖 SIGINT/SIGTERM 处理器：首次中断触发优雅栈展开（执行所有 RAII Drop 清理临时文件），二次强制退出
+/// Leave all I/O, process termination and cleanup to normal control flow.
 pub fn install_signal_handlers() {
+    resources::enable_child_reaping();
     // SAFETY: sigaction with async-signal-safe handler and zeroed sa_mask
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
         sa.sa_sigaction = handle_termination_signal as *const () as usize;
         libc::sigemptyset(&mut sa.sa_mask);
         sa.sa_flags = 0;
-        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
-        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        }
     }
 }
 
@@ -92,22 +84,6 @@ pub fn interruptible_sleep(duration: Duration) -> bool {
         thread::sleep(rem.min(Duration::from_millis(50)));
     }
     !is_aborted()
-}
-
-fn kill_process_group(pgid: i32) {
-    if pgid > 0 {
-        // SAFETY: negative pid targets the isolated child process group created via process_group(0)
-        unsafe {
-            libc::kill(-pgid, libc::SIGKILL);
-        }
-    }
-}
-
-struct ActivePgidGuard;
-impl Drop for ActivePgidGuard {
-    fn drop(&mut self) {
-        ACTIVE_CHILD_PGID.store(0, Ordering::SeqCst);
-    }
 }
 
 pub struct CmdOutput {
@@ -139,10 +115,11 @@ impl TempDirGuard {
             if fs::DirBuilder::new().mode(0o700).create(&cand).is_err() {
                 continue;
             }
-            if verify_dir_executable(&cand) {
-                return Ok(Self { path: cand });
+            register_dir(&cand);
+            let temp = Self { path: cand };
+            if verify_dir_executable(temp.path()) {
+                return Ok(temp);
             }
-            let _ = fs::remove_dir_all(&cand);
         }
 
         // 兜底回退至系统默认临时目录
@@ -156,7 +133,7 @@ impl TempDirGuard {
 
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+        remove_dir(&self.path);
     }
 }
 
@@ -287,20 +264,17 @@ where
 
     let mut cmd = Command::new(program);
     cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let isolated_stage = WORKER_DEADLINE.get().is_some();
-    if !isolated_stage {
-        cmd.process_group(0);
-    }
-    let mut child = cmd.spawn()?;
-    if let Some(observer) = TOOL_LAUNCH_OBSERVER.get() {
+    let mut group = if let Some(observer) = TOOL_LAUNCH_OBSERVER.get() {
+        let group = ChildGroup::spawn_supervised_tool(&mut cmd)?;
         observer(program);
-    }
-    let child_pgid = if isolated_stage { 0 } else { child.id() as i32 };
-    ACTIVE_CHILD_PGID.store(child_pgid, Ordering::SeqCst);
-    let _pgid_guard = ActivePgidGuard;
+        group
+    } else {
+        ChildGroup::spawn(&mut cmd)?
+    };
+    drop(cmd);
 
-    let out_pipe = child.stdout.take();
-    let mut err_pipe = child.stderr.take();
+    let out_pipe = group.child().stdout.take();
+    let mut err_pipe = group.child().stderr.take();
     let last_line = Arc::new(Mutex::new(String::new()));
     let last_line_c = Arc::clone(&last_line);
 
@@ -340,7 +314,7 @@ where
     let mut timed_out = false;
 
     let status = loop {
-        if let Some(st) = child.try_wait()? {
+        if let Some(st) = group.child().try_wait()? {
             break Some(st);
         }
         let elapsed_s = start.elapsed().as_secs();
@@ -351,22 +325,16 @@ where
             last_reported = current_line;
         }
         if is_aborted() {
-            kill_process_group(child_pgid);
-            let _ = child.kill();
             break None;
         }
         if start.elapsed() >= timeout {
             timed_out = true;
-            kill_process_group(child_pgid);
-            let _ = child.kill();
             break None;
         }
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(Duration::from_millis(20));
     };
 
-    if status.is_none() && child.try_wait()?.is_none() {
-        let _ = thread::Builder::new().spawn(move || { let _ = child.wait(); });
-    }
+    drop(group);
     while (!out_reader.is_finished() || !err_reader.is_finished()) && status.is_some()
         && start.elapsed() < timeout && !is_aborted()
     {

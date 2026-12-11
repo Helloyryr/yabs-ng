@@ -462,6 +462,48 @@ mod tests {
     }
 
     #[test]
+    fn cgroup_v1_fixture_distinguishes_limits_from_unlimited_sentinels() {
+        use yabs_core::metric::{Metric, UnavailReason};
+
+        let root = std::env::temp_dir().join(format!("yabs-cgroup-v1-fixture-{}", std::process::id()));
+        let cpu = root.join("sys/fs/cgroup/cpu,cpuacct/guest");
+        let mem = root.join("sys/fs/cgroup/memory/guest");
+        for dir in [root.join("proc/self"), cpu.clone(), mem.clone()] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(root.join("proc/self/cgroup"), "4:cpu,cpuacct:/guest\n5:memory:/guest\n").unwrap();
+        fs::write(cpu.parent().unwrap().join("cpu.cfs_quota_us"), "-1\n").unwrap();
+        fs::write(cpu.parent().unwrap().join("cpu.cfs_period_us"), "100000\n").unwrap();
+        fs::write(cpu.join("cpu.cfs_quota_us"), "100000\n").unwrap();
+        fs::write(cpu.join("cpu.cfs_period_us"), "100000\n").unwrap();
+        let stat = "nr_periods 10\nnr_throttled 2\nthrottled_time 1500000\n";
+        fs::write(cpu.join("cpu.stat"), stat).unwrap();
+        fs::write(mem.join("memory.limit_in_bytes"), "536870912\n").unwrap();
+        fs::write(mem.join("memory.usage_in_bytes"), "134217728\n").unwrap();
+
+        let capped = collect_cgroup_snapshot_from_root(&root);
+        assert_eq!(capped.cpu_quota_cores, Some(1.0));
+        assert_eq!(capped.cpu_quota_unlimited, Some(false));
+        assert_eq!(capped.mem_limit_bytes, Some(512 << 20));
+        assert_eq!(capped.mem_headroom_bytes, Some(384 << 20));
+        assert_eq!(capped.v2_dir.as_deref(), Some(cpu.as_path()));
+        let capped_layers = crate::virt::collect_with_cgroup(&root, &capped).layers.unwrap();
+        assert_eq!(capped_layers.resource_controls.cgroup_throttled_period_pct, Metric::Measured(20.0));
+        assert_eq!(crate::telemetry::parse_cgroup_throttled_us(stat), Some(1500));
+
+        fs::write(cpu.join("cpu.cfs_quota_us"), "-1\n").unwrap();
+        fs::write(mem.join("memory.limit_in_bytes"), "9223372036854771712\n").unwrap();
+        let unlimited = collect_cgroup_snapshot_from_root(&root);
+        assert_eq!(unlimited.cpu_quota_cores, None);
+        assert_eq!(unlimited.cpu_quota_unlimited, Some(true));
+        assert_eq!(unlimited.mem_limit_bytes, None);
+        let unlimited_layers = crate::virt::collect_with_cgroup(&root, &unlimited).layers.unwrap();
+        assert_eq!(unlimited_layers.resource_controls.cgroup_throttled_period_pct,
+            Metric::Unavailable(UnavailReason::NoCpuQuota));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn parse_meminfo_values() {
         let sample = "MemTotal:       4096000 kB\nMemFree:        100000 kB\nMemAvailable:   2048000 kB\nSwapTotal:      1048576 kB\n";
         let (t, a, s) = parse_proc_meminfo(sample);

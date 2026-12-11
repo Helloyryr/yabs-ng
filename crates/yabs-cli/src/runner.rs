@@ -1,7 +1,7 @@
 use crate::cli::{disk_target_mib, format_run_profile, native_cpu_windows, RunArgs};
 use crate::commands::load_verified_manifest;
 use crate::output::{emit_run_outputs, OutputOptions};
-use crate::stage::{with_disk_pressure, Budget, Work};
+use crate::stage::{with_disk_pressure, Budget, HostProbe, Work};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -17,14 +17,34 @@ use yabs_core::bench_model::{
     CpuBenchResult, DiskBenchResult, MemoryBenchResult, NetworkBenchResult, ReportV1, StageState,
     StageTimings, TelemetryPoint, REPORT_SCHEMA_VERSION, SUITE_REVISION,
 };
-use yabs_core::envelope::{IsolationMode, MeasurementEnvelope};
+use yabs_core::envelope::IsolationMode;
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
+use yabs_pal::storage::{self, DiskSpace};
 use yabs_report::terminal::TerminalView;
 use yabs_scoring::evaluate;
 use yabs_telemetry::stats::summarize;
 
 pub fn execute_run(args: RunArgs) -> ExitCode {
+    yabs_bench::cmd::install_signal_handlers();
+    let result = run(args);
+    if let Some(sig) = yabs_bench::cmd::abort_signal() {
+        let (directories, groups) = yabs_bench::cmd::cleanup_resources();
+        if io::stderr().is_terminal() {
+            eprint!("\r\x1b[2K");
+        }
+        if directories.is_empty() && groups.is_empty() {
+            eprintln!("[yabs-ng] Interrupted; cleaned up temporary files and child processes.");
+        } else {
+            eprintln!("[yabs-ng] Interrupted; cleanup pending for temporary directories {directories:?}, process groups {groups:?}.");
+        }
+        ExitCode::from((128 + sig) as u8)
+    } else {
+        result
+    }
+}
+
+fn run(args: RunArgs) -> ExitCode {
     let RunArgs {
         quick: _,
         full,
@@ -52,6 +72,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         allow_unverified_download,
         no_redact,
         seed,
+        threads,
         cpu_secs,
         isolate,
         disk_mb,
@@ -70,7 +91,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         fail_on_downgrade,
     } = args;
 
-    let profile_name = format_run_profile(full, gb, cpu_secs.is_some() || disk_mb.is_some());
+    let profile_name = format_run_profile(full, gb, cpu_secs.is_some() || disk_mb.is_some() || threads.is_some());
     let effective_net = !offline && (net || full);
     let offline_net = !effective_net;
     if offline_net && (fetch_tools || gb.is_some() || upload) {
@@ -109,9 +130,9 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         }
     };
 
-    yabs_bench::cmd::install_signal_handlers();
-
-    let show_progress = !ascii && !pure_json_stdout && io::stderr().is_terminal();
+    let ascii = ascii || posix_ascii_locale();
+    let show_progress = !ascii && !pure_json_stdout && io::stderr().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
     let progress = |msg: &str| {
         if show_progress {
             eprint!("\r\x1b[2K[yabs-ng] {msg}");
@@ -135,13 +156,8 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     if let Some(directory) = &disk_dir {
         yabs_bench::cmd::set_requested_tool_dir(directory.clone());
     }
-    let host: Option<(
-        PathBuf,
-        Option<String>,
-        SystemFingerprint,
-        MeasurementEnvelope,
-        bool,
-    )> = budget.execute(
+    let explicit_disk_dir = disk_dir.is_some();
+    let host: Option<Result<HostProbe, String>> = budget.execute(
         "preflight",
         if full { 10 } else { 4 },
         Work::Host {
@@ -152,12 +168,24 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
             seed,
         },
     );
-    if let Some(sig) = yabs_bench::cmd::abort_signal() {
-        return ExitCode::from((128 + sig) as u8);
+    if yabs_bench::cmd::abort_signal().is_some() {
+        return ExitCode::FAILURE;
     }
+    let host = match host {
+        Some(Ok(probe)) => Some(probe),
+        Some(Err(error)) => {
+            eprintln!("[yabs-ng] {error}");
+            return ExitCode::from(2);
+        }
+        None if explicit_disk_dir => {
+            eprintln!("[yabs-ng] Could not verify --disk-dir. Choose an existing writable local directory.");
+            return ExitCode::from(2);
+        }
+        None => None,
+    };
     let preflight_state = budget.last_state().unwrap_or(StageState::Failed);
     let host_unavailable = host.is_none();
-    let (disk_workdir, disk_dir_note, fp, mut envelope, disk_nonlocal) =
+    let HostProbe { directory: disk_workdir, disk_capacity_bytes, disk_unavailable: disk_dir_error, system: fp, mut envelope } =
         host.unwrap_or_else(|| {
             let mut system = SystemFingerprint {
                 os: Some(std::env::consts::OS.into()),
@@ -182,13 +210,13 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
                 &system,
                 "unavailable".into(),
             );
-            (
-                cwd.clone(),
-                Some(stage_failure(&budget, "System preflight")),
+            HostProbe {
+                directory: cwd.clone(),
+                disk_capacity_bytes: 0,
+                disk_unavailable: Some(stage_failure(&budget, "System preflight")),
                 system,
                 envelope,
-                false,
-            )
+            }
         });
     envelope.run_profile = profile_name.clone();
     if gb.is_some() {
@@ -199,13 +227,54 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         envelope.isolation_mode = yabs_pal::affinity::plan_isolation(&fp.cpu.available_cpus, true);
     }
     let mut preflight = yabs_pal::preflight::build_preflight_plan(&fp);
-    let placement = resolve_cpu_topology(&fp, &preflight, &envelope.isolation_mode);
-    if let Some(note) = disk_dir_note {
-        preflight.notes.push(note);
+    if let Some(threads) = threads {
+        preflight.cpu_threads = preflight.cpu_threads.min(threads.get());
     }
-    let disk_available_mib = fp.storage.workdir_avail_bytes / (1024 * 1024);
-    preflight.skip_disk |=
-        skip_disk || disk_nonlocal || !yabs_bench::disk::can_fit_disk_workload(disk_available_mib);
+    let placement = resolve_cpu_topology(&fp, &preflight, &envelope.isolation_mode);
+    let planned_disk_mib = disk_target_mib(full, preflight.degraded, disk_mb);
+    let mut disk_reason;
+    let mut disk_unavail = None;
+    let disk_tmpfs = storage::is_tmpfs(&disk_workdir);
+    if skip_disk || disk_dir_error.is_some() {
+        preflight.skip_disk = true;
+        preflight.disk_test_size_mb = 0;
+        disk_reason = if skip_disk { Some("skipped by --skip-disk".into()) } else { disk_dir_error };
+        if !skip_disk {
+            preflight.notes.extend(disk_reason.iter().cloned());
+            disk_unavail = Some(UnavailReason::ReadFailed);
+        }
+    } else {
+        let disk_space = DiskSpace {
+            total_bytes: disk_capacity_bytes,
+            available_bytes: fp.storage.workdir_avail_bytes,
+        };
+        disk_reason = yabs_pal::preflight::apply_disk_space(&mut preflight, planned_disk_mib, disk_space);
+        if disk_reason.is_some() {
+            if disk_tmpfs {
+                preflight
+                    .notes
+                    .push(format!("{} is on tmpfs (in-memory)", disk_workdir.display()));
+            }
+            disk_unavail = Some(UnavailReason::InsufficientDiskSpace);
+        } else if disk_tmpfs {
+            let mem_cap = fp.memory.effective_available_bytes.map_or(32, |bytes| bytes / (4 << 20));
+            let capped = preflight.disk_test_size_mb.min(mem_cap);
+            if capped < 32 {
+                let note = "insufficient available memory for a 32 MiB tmpfs disk workload";
+                preflight.skip_disk = true;
+                preflight.disk_test_size_mb = 0;
+                preflight.notes.push(note.into());
+                disk_reason = Some(note.into());
+                disk_unavail = Some(UnavailReason::InsufficientMemory);
+            } else {
+                if capped < preflight.disk_test_size_mb {
+                    preflight.notes.push(format!("Available memory limits the tmpfs disk workload to {capped} MiB"));
+                }
+                preflight.disk_test_size_mb = capped;
+                preflight.notes.push("Explicit tmpfs disk benchmark uses buffered I/O and is ungraded".into());
+            }
+        }
+    }
 
     let resolved_tools = resolve_external_tools(&ToolResolveConfig {
         fetch_missing: fetch_tools,
@@ -217,13 +286,13 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
             && !preflight.degraded
             && !host_unavailable
             && !preflight.skip_disk
+            && !disk_tmpfs
             && !force_native_disk,
         need_iperf3: effective_net && !rtt_only,
     });
     preflight.notes.extend(resolved_tools.notes.clone());
     let (effective_single_secs, effective_cpu_secs) =
         native_cpu_windows(full, preflight.degraded, cpu_secs);
-    let planned_disk_mib = disk_target_mib(full, preflight.degraded, disk_mb);
     let low_ram_full = full && preflight.cpu_engine == "native_lite";
     let low_ram_scaled_from_mib = (low_ram_full && disk_mb.is_none() && !preflight.skip_disk)
         .then_some(disk_target_mib(true, false, None));
@@ -373,13 +442,8 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
         })
         .collect();
 
-    if let Some(sig) = yabs_bench::cmd::abort_signal() {
-        if show_progress {
-            eprint!("\r\x1b[2K");
-            let _ = io::stderr().flush();
-        }
-        eprintln!("[yabs-ng] Interrupted by signal {sig}; temporary files cleaned up.");
-        return ExitCode::from((128 + sig) as u8);
+    if yabs_bench::cmd::abort_signal().is_some() {
+        return ExitCode::FAILURE;
     }
 
     // Phase 3: Memory Bandwidth & Cache Latency
@@ -438,31 +502,30 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     };
     let memory_ms = mem_t0.elapsed().as_millis() as u64;
 
-    if let Some(sig) = yabs_bench::cmd::abort_signal() {
-        if show_progress {
-            eprint!("\r\x1b[2K");
-            let _ = io::stderr().flush();
-        }
-        eprintln!("[yabs-ng] Interrupted by signal {sig}; temporary files cleaned up.");
-        return ExitCode::from((128 + sig) as u8);
+    if yabs_bench::cmd::abort_signal().is_some() {
+        return ExitCode::FAILURE;
     }
 
     // Phase 4: Disk I/O
     let disk_t0 = Instant::now();
+    if !preflight.skip_disk {
+        let space = DiskSpace::at(&disk_workdir).unwrap_or_default();
+        if let Some(reason) = space.skip_reason() {
+            disk_reason = Some(reason.clone());
+            disk_unavail = Some(UnavailReason::InsufficientDiskSpace);
+            preflight.skip_disk = true;
+            preflight.disk_test_size_mb = 0;
+            preflight.notes.push(format!("Skipping disk test: {reason}"));
+        }
+    }
     let disk_res = if preflight.skip_disk {
         budget.record("disk", StageState::Skipped, disk_t0.elapsed());
         let mut result = disk_unavailable(
             0,
-            if skip_disk {
-                "skipped by --skip-disk".into()
-            } else {
-                "disk has insufficient free space or no writable local directory".into()
-            },
+            disk_reason.unwrap_or_else(|| "disk test skipped".into()),
         );
         result.queue_depth = "skipped".into();
-        if !skip_disk {
-            result.unavailable_reason = Some(UnavailReason::InsufficientDiskSpace);
-        }
+        result.unavailable_reason = disk_unavail;
         result
     } else if budget.remaining().is_zero() {
         budget.record("disk", StageState::BudgetCapped, disk_t0.elapsed());
@@ -492,7 +555,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
                         file_size_mb: planned_disk_mib,
                         explicit_size: disk_mb.is_some(),
                         audit: full,
-                        available_mib: Some(disk_available_mib),
+                        max_size_mib: Some(preflight.disk_test_size_mb),
                         estimate: Some(estimate),
                         iodepth: preflight.disk_iodepth,
                         secs_per_block_size: 2,
@@ -506,6 +569,11 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
                 disk.unavailable_reason == Some(UnavailReason::InsufficientDiskSpace)
             }) {
                 budget.mark_last_skipped();
+                preflight.skip_disk = true;
+                preflight.disk_test_size_mb = 0;
+                if let Some(reason) = result.as_ref().and_then(|disk| disk.skipped_reason.as_deref()) {
+                    preflight.notes.push(format!("Skipping disk test: {reason}"));
+                }
             }
             let mut result = result.unwrap_or_else(|| disk_unavailable(0, stage_failure(&budget, "Disk")));
             if budget.last_state() == Some(StageState::BudgetCapped) {
@@ -523,13 +591,8 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     };
     let disk_ms = disk_t0.elapsed().as_millis() as u64;
 
-    if let Some(sig) = yabs_bench::cmd::abort_signal() {
-        if show_progress {
-            eprint!("\r\x1b[2K");
-            let _ = io::stderr().flush();
-        }
-        eprintln!("[yabs-ng] Interrupted by signal {sig}; temporary files cleaned up.");
-        return ExitCode::from((128 + sig) as u8);
+    if yabs_bench::cmd::abort_signal().is_some() {
+        return ExitCode::FAILURE;
     }
 
     // Phase 5: Network
@@ -569,13 +632,8 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     let network_ms = net_t0.elapsed().as_millis() as u64;
     envelope.external_tools.extend(resolved_tools.executed(&budget.started_programs));
 
-    if let Some(sig) = yabs_bench::cmd::abort_signal() {
-        if show_progress {
-            eprint!("\r\x1b[2K");
-            let _ = io::stderr().flush();
-        }
-        eprintln!("[yabs-ng] Interrupted by signal {sig}; temporary files cleaned up.");
-        return ExitCode::from((128 + sig) as u8);
+    if yabs_bench::cmd::abort_signal().is_some() {
+        return ExitCode::FAILURE;
     }
 
     let mut report = ReportV1 {
@@ -675,6 +733,14 @@ fn unmeasured_cpu() -> (CpuBenchResult, yabs_telemetry::stats::TelemetryReport) 
         ..Default::default()
     };
     (cpu, summarize(Vec::new(), false, Metric::default(), false))
+}
+
+fn posix_ascii_locale() -> bool {
+    ["LC_ALL", "LC_CTYPE", "LANG"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|locale| !locale.is_empty())
+        .is_some_and(|locale| locale == "C" || locale == "POSIX")
 }
 
 #[cfg(test)]

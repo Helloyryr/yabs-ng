@@ -15,7 +15,8 @@ use yabs_core::bench_model::{DiskAccessPattern, DiskBenchResult, DiskBlockResult
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_telemetry::reader::HotReaders;
 mod adaptive;
-pub use adaptive::{can_fit_disk_workload, probe_storage, DiskEstimate};
+pub use adaptive::{probe_storage, DiskEstimate};
+use yabs_pal::storage::{is_tmpfs, DiskSpace};
 
 #[cfg(target_os = "linux")]
 use crate::cmd::{command_exists, run_with_timeout};
@@ -85,7 +86,10 @@ impl DiskWorkdir {
             let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
             let path = base.join(format!(".yabs-ng-disk-{}-{seq}", std::process::id()));
             match fs::DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Ok(Self(path)),
+                Ok(()) => {
+                    crate::cmd::register_dir(&path);
+                    return Ok(Self(path));
+                }
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(err) => return Err(err),
             }
@@ -99,7 +103,7 @@ impl DiskWorkdir {
 
 impl Drop for DiskWorkdir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        crate::cmd::remove_dir(&self.0);
     }
 }
 
@@ -110,7 +114,7 @@ pub struct DiskBenchConfig {
     pub file_size_mb: u64,
     pub explicit_size: bool,
     pub audit: bool,
-    pub available_mib: Option<u64>,
+    pub max_size_mib: Option<u64>,
     pub estimate: Option<DiskEstimate>,
     pub iodepth: usize,
     pub secs_per_block_size: u64,
@@ -123,8 +127,8 @@ pub struct DiskBenchConfig {
 /// 2) 否则在 Linux 5.1+ 优先使用内置 `io_uring`（吞吐工作负载最高 QD=32）；
 /// 3) 在旧内核（如 Rocky 8 4.18）、禁用 io_uring 的容器或 macOS 上，无缝回退至多线程并发 O_DIRECT（QD=8）。
 pub fn run_disk_benchmark(cfg: &DiskBenchConfig) -> DiskBenchResult {
-    if cfg.available_mib.is_some_and(|free| !can_fit_disk_workload(free)) {
-        let mut result = disk_unavailable(0, "Insufficient disk space before allocating a workspace".into());
+    if let Some(reason) = DiskSpace::at(&cfg.workdir).unwrap_or_default().skip_reason() {
+        let mut result = disk_unavailable(0, reason);
         result.unavailable_reason = Some(UnavailReason::InsufficientDiskSpace);
         return result;
     }
@@ -147,21 +151,25 @@ pub fn run_in_disk_workspace(cfg: &DiskBenchConfig, workdir: &Path) -> DiskBench
 pub fn run_disk_with_updates(
     cfg: &DiskBenchConfig, workdir: &Path, mut update: impl FnMut(DiskBenchResult, Option<u64>),
 ) -> DiskBenchResult {
-    let available_mib = cfg.available_mib.unwrap_or_else(|| {
-        yabs_pal::storage::statvfs_bytes(&workdir.to_string_lossy()).map_or(0, |(_, free)| free / (1024 * 1024))
-    });
-    let mut profile = adaptive::select_profile(cfg.estimate.unwrap_or_default(), cfg.file_size_mb, cfg.explicit_size, cfg.audit, available_mib);
-    if profile.actual_mib == 0 {
-        let mut result = disk_unavailable(0, "Insufficient disk space after safety reserve".into());
+    let space = DiskSpace::at(workdir).unwrap_or_default();
+    if let Some(reason) = space.skip_reason() {
+        let mut result = disk_unavailable(0, reason);
         result.unavailable_reason = Some(UnavailReason::InsufficientDiskSpace);
-        result.adaptive_profile = Some(profile);
         return result;
     }
-    if cfg.estimate.is_none() {
-        profile = adaptive::select_profile(probe_storage(workdir, cfg.seed), cfg.file_size_mb, cfg.explicit_size, cfg.audit, available_mib);
+    let estimate = cfg.estimate.unwrap_or_else(|| probe_storage(workdir, cfg.seed));
+    let space = DiskSpace::at(workdir).unwrap_or_default();
+    if let Some(reason) = space.skip_reason() {
+        let mut result = disk_unavailable(0, reason);
+        result.unavailable_reason = Some(UnavailReason::InsufficientDiskSpace);
+        return result;
     }
+    let limit = space.safe_mib().min(cfg.max_size_mib.unwrap_or(u64::MAX));
+    let profile = adaptive::select_profile(estimate, cfg.file_size_mb, cfg.explicit_size, cfg.audit, limit);
     let mut run_cfg = cfg.clone();
     run_cfg.file_size_mb = profile.actual_mib;
+    let buffered = is_tmpfs(workdir);
+    run_cfg.force_native |= buffered;
     let slow = matches!(profile.speed_class.as_str(), "slow" | "unverified");
     if slow {
         run_cfg.force_native = true;
@@ -171,7 +179,7 @@ pub fn run_disk_with_updates(
     let mut snapshot = disk_unavailable(profile.actual_mib, "Disk preparation did not complete".into());
     snapshot.adaptive_profile = Some(profile.clone());
     update(snapshot, None);
-    let mut result = run_selected_engine(&run_cfg, workdir, slow, &mut |mut partial, limit| {
+    let mut result = run_selected_engine(&run_cfg, workdir, slow, buffered, &mut |mut partial, limit| {
         partial.adaptive_profile = Some(profile.clone());
         update(partial, limit);
     });
@@ -180,7 +188,8 @@ pub fn run_disk_with_updates(
 }
 
 fn run_selected_engine(
-    cfg: &DiskBenchConfig, workdir: &Path, slow: bool, update: &mut impl FnMut(DiskBenchResult, Option<u64>),
+    cfg: &DiskBenchConfig, workdir: &Path, slow: bool, buffered: bool,
+    update: &mut impl FnMut(DiskBenchResult, Option<u64>),
 ) -> DiskBenchResult {
     #[cfg(target_os = "linux")]
     if !cfg.force_native {
@@ -200,7 +209,7 @@ fn run_selected_engine(
     #[cfg(not(target_os = "linux"))]
     let _ = &cfg.fio_bin;
 
-    run_native_disk_benchmark(cfg, &workdir.join("native.bin"), slow, update)
+    run_native_disk_benchmark(cfg, &workdir.join("native.bin"), slow, buffered, update)
 }
 
 #[cfg(target_os = "linux")]
@@ -434,7 +443,8 @@ pub fn disk_unavailable(file_size_mb: u64, reason: String) -> DiskBenchResult {
 }
 
 fn run_native_disk_benchmark(
-    cfg: &DiskBenchConfig, test_path: &Path, slow: bool, update: &mut impl FnMut(DiskBenchResult, Option<u64>),
+    cfg: &DiskBenchConfig, test_path: &Path, slow: bool, buffered: bool,
+    update: &mut impl FnMut(DiskBenchResult, Option<u64>),
 ) -> DiskBenchResult {
     let file_size_mb = cfg.file_size_mb.max(4);
     let Some(file_bytes) = file_size_mb.checked_mul(1024 * 1024) else {
@@ -444,7 +454,7 @@ fn run_native_disk_benchmark(
     let mut rng = ChaCha8Rng::new(cfg.seed, 0xD15C_0001);
     rng.fill_bytes(&mut pool);
 
-    let (file, direct_effective) = match create_incompressible_file(test_path, file_bytes, &pool) {
+    let (file, direct_effective) = match create_incompressible_file(test_path, file_bytes, &pool, buffered) {
         Ok(pair) => pair,
         Err(err) => {
             return disk_unavailable(
@@ -642,13 +652,20 @@ fn create_incompressible_file(
     path: &Path,
     total_bytes: u64,
     pool: &AlignedBuf,
+    buffered: bool,
 ) -> std::io::Result<(File, bool)> {
-    OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create_new(true)
         .open(path)?;
-    let (file, direct, ()) = retry_buffered_io(path, open_direct_rw(path)?, |file, direct| {
+    let access = if buffered {
+        (file, false)
+    } else {
+        drop(file);
+        open_direct_rw(path)?
+    };
+    let (file, direct, ()) = retry_buffered_io(path, access, |file, direct| {
         fill_disk_file(file, total_bytes, pool, direct)
     })?;
     if !direct {
@@ -964,7 +981,7 @@ mod tests {
             file_size_mb: 8,
             explicit_size: true,
             audit: false,
-            available_mib: None,
+            max_size_mib: None,
             estimate: None,
             iodepth: 16,
             secs_per_block_size: 1,
@@ -989,7 +1006,7 @@ mod tests {
             file_size_mb: 256,
             explicit_size: false,
             audit: true,
-            available_mib: Some(4096),
+            max_size_mib: None,
             estimate: Some(DiskEstimate { write_mbps: Some(7.0), read_iops: Some(200.0) }),
             iodepth: 16,
             secs_per_block_size: 2,
@@ -1025,7 +1042,7 @@ mod tests {
         let size = (2 * pool.len() + ALIGNMENT) as u64;
 
         let path = workdir.path().join("direct.bin");
-        let (direct, _) = create_incompressible_file(&path, size, &pool).unwrap();
+        let (direct, _) = create_incompressible_file(&path, size, &pool, false).unwrap();
         let buffered_path = workdir.path().join("buffered.bin");
         let mut buffered = OpenOptions::new()
             .read(true)

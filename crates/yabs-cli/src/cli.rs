@@ -96,7 +96,7 @@ pub struct RunArgs {
     /// Reduce network locations to 3 primary regions (EU-West, US-East, AP-East)
     #[arg(short = 'r', long, default_value_t = false, conflicts_with = "all_regions")]
     pub reduce_net: bool,
-    /// Probe all 5 global regions even in --quick --net mode
+    /// Probe all configured regions even in --quick --net mode
     #[arg(long, default_value_t = false, conflicts_with = "reduce_net")]
     pub all_regions: bool,
     /// Only run TCP RTT failover probes (skip iperf3 bandwidth transfers)
@@ -144,6 +144,9 @@ pub struct RunArgs {
     /// Deterministic PRNG seed (decimal or 0x hex)
     #[arg(long, default_value_t = 0x5941_4253, value_parser = parse_seed)]
     pub seed: u64,
+    /// Maximum native CPU and memory workers, limited by CPU affinity, quota and RAM
+    #[arg(long, conflicts_with = "gb")]
+    pub threads: Option<std::num::NonZeroUsize>,
     /// Override multi-core native CPU duration in seconds (default: 6s quick / 24s full)
     #[arg(long)]
     pub cpu_secs: Option<u64>,

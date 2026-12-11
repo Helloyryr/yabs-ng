@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class BootstrapSignals(unittest.TestCase):
     def test_wrapper_forwards_interrupt_and_terminates(self):
-        for sig in (signal.SIGINT, signal.SIGTERM):
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             with self.subTest(signal=sig), tempfile.TemporaryDirectory() as root:
                 tmp = Path(root)
                 work = tmp / "work"

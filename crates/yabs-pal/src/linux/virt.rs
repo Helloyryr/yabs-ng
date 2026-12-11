@@ -410,6 +410,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hidepid_fixture_still_observes_container_markers_without_pid_one() {
+        let root = std::env::temp_dir().join(format!("yabs-hidepid-fixture-{}", std::process::id()));
+        fs::create_dir_all(root.join("proc/self")).unwrap();
+        // hidepid=2 can hide PID 1 entirely while self/mountinfo remains readable.
+        fs::write(root.join("proc/self/mountinfo"),
+            "30 1 0:26 / /proc rw,nosuid - proc proc rw,hidepid=2\n").unwrap();
+        fs::write(root.join(".dockerenv"), "").unwrap();
+        let layers = collect_virt_info_from_root(&root).layers.unwrap();
+        assert_eq!(layers.containers, Metric::Measured(vec![ContainerKind::Docker]));
+        assert_eq!(layers.resource_controls.cgroup_throttled_period_pct,
+            Metric::Unavailable(UnavailReason::KernelUnexposed));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn throttle_ratio_distinguishes_no_periods_from_zero_throttling() {
         assert_eq!(
             throttled_period_pct("nr_periods 10\nnr_throttled 0"),

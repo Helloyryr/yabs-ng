@@ -1,21 +1,32 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use yabs_bench::cpu::{run_cpu_with_updates, CpuBenchConfig};
+use yabs_bench::cmd::{signal_group, terminate_groups, ChildGroup};
 use yabs_bench::disk::{run_disk_with_updates, DiskBenchConfig};
 use yabs_bench::mem::{run_memory_with_updates, MemBenchConfig};
 use yabs_bench::net::{run_network_with_updates, NetBenchConfig};
 use yabs_core::bench_model::{DiskBenchResult, StageExecution, StageState};
-use yabs_core::envelope::IsolationMode;
+use yabs_core::envelope::{IsolationMode, MeasurementEnvelope};
 use yabs_core::metric::Metric;
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
+use yabs_pal::storage::{self, DiskSpace};
 
 const DISK_STAGE_LIMIT: Duration = Duration::from_secs(25);
 const DISK_PROBE_LIMIT: Duration = Duration::from_millis(500);
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct HostProbe {
+    pub directory: PathBuf,
+    pub disk_capacity_bytes: u64,
+    pub disk_unavailable: Option<String>,
+    pub system: SystemFingerprint,
+    pub envelope: MeasurementEnvelope,
+}
 
 pub(crate) fn disk_stage_window(elapsed: Duration) -> Duration {
     DISK_STAGE_LIMIT.saturating_sub(elapsed)
@@ -154,17 +165,36 @@ struct ToolLaunch {
     started_program: String,
 }
 
+#[derive(Deserialize, Serialize)]
+struct ToolReaped {
+    reaped_group: i32,
+}
+
+#[derive(Deserialize)]
+struct ToolGroup {
+    active_group: i32,
+}
+
 fn read_reply<T: serde::de::DeserializeOwned>(
     line: &[u8],
     started_programs: &mut Vec<String>,
+    tool_groups: &mut HashSet<i32>,
 ) -> Option<Reply<T>> {
     if let Ok(launch) = serde_json::from_slice::<ToolLaunch>(line) {
         if !started_programs.contains(&launch.started_program) {
             started_programs.push(launch.started_program);
         }
         None
+    } else if let Ok(start) = serde_json::from_slice::<ToolGroup>(line) {
+        if start.active_group > 0 {
+            tool_groups.insert(start.active_group);
+        }
+        None
+    } else if let Ok(exit) = serde_json::from_slice::<ToolReaped>(line) {
+        tool_groups.remove(&exit.reaped_group);
+        None
     } else {
-        serde_json::from_slice::<Reply<T>>(line).ok()
+        serde_json::from_slice(line).ok()
     }
 }
 
@@ -190,20 +220,19 @@ fn supervise_child<T: serde::de::DeserializeOwned>(
     deadline: Instant,
     started_programs: &mut Vec<String>,
 ) -> io::Result<(Option<T>, StageState)> {
-    let mut child = command
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .process_group(0)
-        .spawn()?;
-    let mut input = child.stdin.take().expect("worker input is piped");
+        .stderr(Stdio::inherit());
+    let mut child = ChildGroup::spawn(&mut command)?;
+    let mut input = child.child().stdin.take().expect("worker input is piped");
     std::thread::spawn(move || {
         let _ = input.write_all(&request);
     });
-    let output = child.stdout.take().expect("worker output is piped");
+    let output = child.child().stdout.take().expect("worker output is piped");
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
-        for line in BufReader::new(output.take(8 * 1024 * 1024))
+        for line in BufReader::new(output)
             .split(b'\n')
             .map_while(Result::ok)
         {
@@ -215,9 +244,10 @@ fn supervise_child<T: serde::de::DeserializeOwned>(
 
     let mut reply = None;
     let mut operation_deadline = None;
-    loop {
+    let mut tool_groups = HashSet::new();
+    let outcome = loop {
         while let Ok(line) = receive.try_recv() {
-            if let Some(message) = read_reply::<T>(&line, started_programs) {
+            if let Some(message) = read_reply::<T>(&line, started_programs, &mut tool_groups) {
                 operation_deadline = message
                     .operation_limit_ms
                     .map(|ms| Instant::now() + Duration::from_millis(ms));
@@ -228,39 +258,38 @@ fn supervise_child<T: serde::de::DeserializeOwned>(
             >= operation_deadline.map_or(deadline, |operation| operation.min(deadline))
             || yabs_bench::cmd::is_aborted()
         {
-            // SAFETY: the child was spawned as the leader of its own process group.
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-            let _ = child.try_wait();
-            return Ok((reply.map(|r| r.result), StageState::BudgetCapped));
-        }
-        if let Some(status) = child.try_wait()? {
-            if !status.success() {
-                return Ok((reply.map(|r| r.result), StageState::Failed));
+            for &group in &tool_groups {
+                signal_group(group, libc::SIGTERM);
             }
-            // The final record may still be buffered in the reader thread.
-            while let Ok(line) = receive.recv_timeout(
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(Duration::from_millis(20)),
-            ) {
-                if let Some(message) = read_reply::<T>(&line, started_programs) {
-                    reply = Some(message);
-                }
-            }
-            return Ok(match reply {
-                Some(r) => (
-                    Some(r.result),
-                    if r.capped {
-                        StageState::BudgetCapped
-                    } else {
-                        StageState::Completed
-                    },
-                ),
-                None => (None, StageState::Failed),
-            });
+            break Ok(StageState::BudgetCapped);
         }
-        std::thread::sleep(Duration::from_millis(10));
+        match child.child().try_wait() {
+            Ok(Some(status)) => break Ok(if status.success() { StageState::Completed } else { StageState::Failed }),
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(error) => break Err(error),
+        }
+    };
+
+    // Finish the worker first so it cannot launch more tools. Then collect any
+    // registrations or results written while the worker was shutting down.
+    drop(child);
+    let drain_deadline = Instant::now() + Duration::from_millis(30);
+    while let Ok(line) = receive.recv_timeout(drain_deadline.saturating_duration_since(Instant::now())) {
+        if let Some(message) = read_reply::<T>(&line, started_programs, &mut tool_groups) {
+            reply = Some(message);
+        }
     }
+    terminate_groups(&tool_groups);
+
+    let mut state = outcome?;
+    if state == StageState::Completed {
+        state = match &reply {
+            Some(r) if r.capped => StageState::BudgetCapped,
+            Some(_) => StageState::Completed,
+            None => StageState::Failed,
+        };
+    }
+    Ok((reply.map(|message| message.result), state))
 }
 
 fn reply(result: impl Serialize) -> io::Result<()> {
@@ -312,9 +341,10 @@ fn run_worker() -> io::Result<()> {
     };
     yabs_bench::cmd::set_worker_budget(Duration::from_millis(budget_ms.saturating_sub(margin_ms)));
     if matches!(work, Work::Disk { .. } | Work::Network(_)) {
-        yabs_bench::cmd::set_tool_launch_observer(|program| {
-            let _ = write_message(ToolLaunch { started_program: program.into() });
-        });
+        yabs_bench::cmd::set_tool_observers(
+            |program| { let _ = write_message(ToolLaunch { started_program: program.into() }); },
+            |group| { let _ = write_message(ToolReaped { reaped_group: group }); },
+        );
     }
     match work {
         Work::Host {
@@ -325,14 +355,30 @@ fn run_worker() -> io::Result<()> {
             seed,
         } => {
             use yabs_pal::Platform;
-            let (directory, note) = if skip_disk {
-                (cwd, None)
+            let selection = if skip_disk && requested_dir.is_none() {
+                Ok((cwd.clone(), DiskSpace::default()))
             } else {
-                yabs_pal::storage::select_disk_workdir(requested_dir.as_deref(), &cwd)
+                storage::select_disk_workdir(requested_dir.as_deref(), &cwd)
             };
+            let (directory, disk_space, unavailable) = match selection {
+                Ok((directory, capacity)) => (directory, capacity, None),
+                Err(error) => {
+                    if let Some(directory) = requested_dir {
+                        return reply(Err::<HostProbe, _>(format!(
+                            "--disk-dir {}: {error}. Choose an existing writable directory.",
+                            directory.display()
+                        )));
+                    }
+                    (cwd, DiskSpace::default(), Some(error.to_string()))
+                }
+            };
+            let disk_unavailable = unavailable.or_else(|| {
+                storage::detect_non_local_fs(&directory)
+                    .filter(|_| !storage::is_tmpfs(&directory))
+                    .map(|kind| format!("{} is on {kind}; skipping local disk measurement", directory.display()))
+            });
             let system = yabs_pal::NativePlatform.fingerprint(&directory);
-            let nonlocal = yabs_pal::storage::detect_non_local_fs(&directory).is_some();
-            let mut envelope = yabs_pal::build_envelope_with_digest(
+            let envelope = yabs_pal::build_envelope_with_digest(
                 env!("CARGO_PKG_VERSION"),
                 seed,
                 redact,
@@ -340,9 +386,13 @@ fn run_worker() -> io::Result<()> {
                 "unavailable".into(),
             );
             // Keep the observed metadata even if hashing a cold binary exceeds the budget.
-            reply((&directory, &note, &system, &envelope, nonlocal))?;
-            envelope.binary_sha256 = yabs_pal::identity::self_binary_sha256();
-            reply((directory, note, system, envelope, nonlocal))
+            let mut probe = HostProbe {
+                directory, disk_capacity_bytes: disk_space.total_bytes,
+                disk_unavailable, system, envelope,
+            };
+            reply(Ok::<_, String>(&probe))?;
+            probe.envelope.binary_sha256 = yabs_pal::identity::self_binary_sha256();
+            reply(Ok::<_, String>(probe))
         }
         Work::Cpu {
             config,
@@ -393,6 +443,7 @@ fn run_worker() -> io::Result<()> {
 }
 
 pub fn worker_main() -> ExitCode {
+    yabs_bench::cmd::install_signal_handlers();
     match run_worker() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

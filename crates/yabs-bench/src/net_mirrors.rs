@@ -68,28 +68,12 @@ pub fn default_regional_mirrors(reduced: bool) -> Vec<Vec<RegionalMirror>> {
     ];
 
     if !reduced {
-        groups.push(vec![
-            RegionalMirror {
-                region: "US-West",
-                provider: "Clouvider",
-                host: "la.speedtest.clouvider.net",
-                port_min: 5200,
-                port_max: 5209,
-            },
-            RegionalMirror {
-                region: "US-West",
-                provider: "Leaseweb",
-                host: "speedtest.lax11.us.leaseweb.net",
-                port_min: 5201,
-                port_max: 5210,
-            },
-        ]);
         groups.push(vec![RegionalMirror {
-            region: "SA-BR",
-            provider: "Edgoo",
-            host: "speedtest.sao1.edgoo.net",
-            port_min: 9204,
-            port_max: 9240,
+            region: "US-West",
+            provider: "Clouvider",
+            host: "la.speedtest.clouvider.net",
+            port_min: 5200,
+            port_max: 5209,
         }]);
     }
 

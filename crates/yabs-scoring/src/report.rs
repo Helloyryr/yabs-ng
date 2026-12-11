@@ -142,7 +142,9 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         net_max_retransmits,
         net_failed_nodes,
         net_endpoint_failures: issue_nodes.iter().filter(|node| {
-            !node.reachable && matches!(node.status.as_str(), "NodeUnreachable" | "Busy" | "Timeout")
+            !node.reachable && matches!(
+                node.status.as_str(), "NodeUnreachable" | "ConnectionRefused" | "Busy" | "Timeout"
+            )
         }).count(),
         net_partial_nodes,
         net_partial_http_nodes,

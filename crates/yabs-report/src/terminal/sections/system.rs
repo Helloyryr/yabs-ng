@@ -186,6 +186,16 @@ pub(crate) fn render_envelope(out: &mut String, report: &ReportV1, ctx: &RenderC
         sep,
     );
     let macos = sys.os.as_deref() == Some("macos");
+    if sys.os.as_deref() == Some("linux") && !env.redacted {
+        write_kv_segments(
+            out, width, compact, st, "DMI identity",
+            &[
+                format!("UUID {}", sys.host.product_uuid.as_deref().unwrap_or("N/A")),
+                format!("Serial {}", sys.host.bios_serial.as_deref().unwrap_or("N/A")),
+            ],
+            sep,
+        );
+    }
     let available_ram = crate::format::format_available_memory(sys.memory.effective_available_bytes);
     if macos {
         write_kv_plain(out, width, compact, st, "Available RAM", &available_ram, |value| st.cyan(value));

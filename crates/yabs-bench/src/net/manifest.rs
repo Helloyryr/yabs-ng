@@ -1,4 +1,4 @@
-use super::http::read_manifest;
+use super::{http::read_manifest, Dialer};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::time::Duration;
@@ -26,11 +26,20 @@ pub struct Node {
     pub region: String,
     pub provider: String,
     pub protocol: Protocol,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    /// Inclusive upper end of an iperf3 port pool, starting at port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_max: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub upload_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ipv4: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ipv6: Option<bool>,
 }
 
@@ -121,8 +130,17 @@ pub(super) fn decode(reader: impl Read) -> Result<Manifest, String> {
                 ));
             }
         }
-        node.endpoint()
+        let (_, port) = node
+            .endpoint()
             .map_err(|e| format!("node {}: {e}", index + 1))?;
+        if let Some(max) = node.port_max {
+            if node.protocol != Protocol::Iperf3 || node.port.is_none() || max < port {
+                return Err(format!(
+                    "node {}: port_max requires an iperf3 port and must be at least that port",
+                    index + 1
+                ));
+            }
+        }
         if node.ipv4 == Some(false) && node.ipv6 == Some(false) {
             return Err(format!("node {} disables both IP families", index + 1));
         }
@@ -168,16 +186,47 @@ pub fn validate_manifest_source(
     }
 }
 
-pub(super) fn load(source: &ManifestSource) -> Result<Manifest, String> {
+pub(super) fn load(
+    source: &ManifestSource,
+    dialer: &Dialer,
+    budget: Duration,
+) -> Result<Manifest, String> {
     match source {
         ManifestSource::Inline(m) => Ok(m.clone()),
-        ManifestSource::Https(url) => read_manifest(url, Duration::from_secs(5)),
+        ManifestSource::Https(url) => {
+            read_manifest(url, budget.min(Duration::from_secs(5)), dialer)
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn port_pool_requires_an_ordered_iperf3_range_and_keeps_single_port_manifests() {
+        let node = serde_json::json!({
+            "region": "Local", "provider": "Pool", "protocol": "iperf3",
+            "host": "127.0.0.1", "port": 5200, "port_max": 5209
+        });
+        let parse = |node: &serde_json::Value| {
+            decode(
+                serde_json::to_vec(&serde_json::json!({"version": 1, "nodes": [node]}))
+                    .unwrap()
+                    .as_slice(),
+            )
+        };
+        assert_eq!(parse(&node).unwrap().nodes[0].port_max, Some(5209));
+        let mut invalid = node.clone();
+        invalid["port_max"] = 5199.into();
+        assert!(parse(&invalid).unwrap_err().contains("port_max"));
+        let mut invalid = node.clone();
+        invalid["protocol"] = "tcp_rtt".into();
+        assert!(parse(&invalid).unwrap_err().contains("port_max"));
+        let mut single = node.clone();
+        single.as_object_mut().unwrap().remove("port_max");
+        assert!(parse(&single).unwrap().nodes[0].port_max.is_none());
+    }
 
     #[test]
     fn rejects_invalid_local_manifest_and_insecure_remote_manifest() {
