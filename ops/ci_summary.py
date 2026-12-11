@@ -5,6 +5,7 @@ and optionally archive multi-version history into the ci-history branch."""
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import datetime as dt
 import json
 import shutil
@@ -12,27 +13,10 @@ from pathlib import Path
 from typing import Any
 
 
-DISTRO_ORDER = [
-    "ubuntu:22.04",
-    "ubuntu:24.04",
-    "ubuntu:26.04",
-    "debian:11",
-    "debian:12",
-    "debian:13",
-    "rockylinux/rockylinux:8",
-    "rockylinux/rockylinux:9",
-    "rockylinux/rockylinux:10",
-    "almalinux:8",
-    "almalinux:9",
-    "almalinux:10",
-    "quay.io/centos/centos:stream9",
-    "oraclelinux:9",
-    "amazonlinux:2023",
-    "fedora:latest",
-    "opensuse/leap:latest",
-    "alpine:latest",
-    "archlinux:latest",
-]
+from ci_distro_smoke import DISTROS
+
+
+DISTRO_ORDER = [image for image, _, _ in DISTROS]
 
 
 def order_key(image: str) -> tuple[int, str]:
@@ -356,6 +340,7 @@ def main() -> None:
     parser.add_argument("--run-url", default="")
     parser.add_argument("--history-dir", type=Path, default=None)
     parser.add_argument("--run-slug", default="")
+    parser.add_argument("--require-all", action="store_true", help="Fail after writing reports unless all distros passed exactly once")
     args = parser.parse_args()
 
     ts_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -398,6 +383,11 @@ def main() -> None:
     results_path.write_text(
         json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
+
+    if args.require_all:
+        observed = Counter(e["image"] for e in entries if e["exit_code"] is not None)
+        if observed != Counter(DISTRO_ORDER) or not all(row["passed"] for row in rows):
+            parser.exit(1, "Expected exactly one passing smoke report per configured distro. See summary.md.\n")
 
     if args.history_dir is not None:
         slug = args.run_slug or f"v{args.version}-{sha_short}"
