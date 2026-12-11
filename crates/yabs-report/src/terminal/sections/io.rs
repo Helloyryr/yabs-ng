@@ -1,6 +1,6 @@
 use crate::format::{
     format_bw_mbps, format_iops, format_lat_ms, format_metric, format_net_mbps,
-    format_retransmits, net_note, net_region, net_status, show_network_throughput,
+    disk_fallback_note, format_retransmits, net_note, net_region, net_status, show_network_throughput,
 };
 use crate::terminal::primitives::{
     color_net_status, wrap_ansi_text, write_kv_plain, write_kv_segments, write_section_header,
@@ -33,6 +33,9 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
         } else {
             let _ = writeln!(out, "{line}");
         }
+        if let Some(note) = disk_fallback_note(&report.disk) {
+            write_kv_plain(out, width, compact, st, "Profile", &note, |text| st.dim(text));
+        }
     } else {
         let direct_label = if report.disk.direct_io_effective {
             if report.system.os.as_deref() == Some("macos") {
@@ -51,7 +54,7 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
             width,
             compact,
             st,
-            &format!("▸ DISK I/O ({})", report.disk.engine),
+            &format!("▸ DISK I/O ({})", report.disk.result_engine()),
         );
         let mut profile = vec![
             report.disk.queue_depth.clone(),
@@ -61,8 +64,8 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
         if report.system.os.as_deref() != Some("macos") {
             profile.push(format!("System I/O PSI {psi_io_styled} (during disk test)"));
         }
-        if let Some(reason) = &report.disk.engine_fallback_reason {
-            profile.push(format!("Fallback: native-direct-mt ({reason})"));
+        if let Some(note) = disk_fallback_note(&report.disk) {
+            profile.push(note);
         }
         write_kv_segments(out, width, compact, st, "Profile", &profile, sep);
         if let Some(adaptive) = &report.disk.adaptive_profile {

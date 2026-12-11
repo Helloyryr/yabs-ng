@@ -568,28 +568,21 @@ fn native_report(file_size_mb: u64, direct_effective: bool, blocks: Vec<DiskBloc
         .and_then(|block| block.effective_iodepth)
         .unwrap_or(0);
     let engine_tier = four_k
+        .or_else(|| blocks.first())
         .and_then(|block| block.engine_tier)
         .unwrap_or_default();
-    let engine = if blocks
-        .iter()
-        .any(|block| block.engine_tier != Some(engine_tier))
-    {
-        "native mixed engines (see per-block results)"
-    } else if engine_tier == DiskEngineTier::NativeUring {
-        "native-io_uring (incompressible-chacha8)"
-    } else if !direct_effective {
-        "native-buffered-mt (incompressible-chacha8)"
-    } else {
-        "native-direct-mt (incompressible-chacha8)"
-    };
     let skipped_reason = blocks
         .is_empty()
         .then(|| "no disk throughput workloads completed".into());
 
-    DiskBenchResult {
+    let mut report = DiskBenchResult {
         adaptive_profile: None,
         unavailable_reason: None,
-        engine: engine.to_string(),
+        engine: if direct_effective {
+            "native-direct-mt (incompressible-chacha8)".into()
+        } else {
+            "native-buffered-mt (incompressible-chacha8)".into()
+        },
         engine_fallback_reason,
         queue_depth: format!("4K QD={effective_iodepth}, depth varies by workload"),
         effective_iodepth,
@@ -601,7 +594,9 @@ fn native_report(file_size_mb: u64, direct_effective: bool, blocks: Vec<DiskBloc
         skipped_reason,
         blocks,
         latency_4k,
-    }
+    };
+    report.engine = report.result_engine().into();
+    report
 }
 
 fn throughput_qd(planned: usize, label: &str) -> usize {
@@ -613,25 +608,56 @@ fn measure_low_queue_latency(
     file: &File,
     bytes: u64,
     seed: u64,
-    mut checkpoint: impl FnMut(&[DiskLatencyProbe]),
+    checkpoint: impl FnMut(&[DiskLatencyProbe]),
 ) -> Vec<DiskLatencyProbe> {
     let mut rng = ChaCha8Rng::new(seed, 0xD15C_4000);
     let mut pool = vec![0; 16 * 1024];
     rng.fill_bytes(&mut pool);
+    collect_low_queue_probes(
+        |iodepth| warm_low_queue(file, bytes, seed ^ iodepth as u64).is_ok(),
+        |iodepth, duration| {
+            run_mt_mixed_random_rw(file, bytes, ("4K", ALIGNMENT), seed, &pool, iodepth, duration)
+        },
+        checkpoint,
+    )
+}
+
+fn warm_low_queue(file: &File, bytes: u64, seed: u64) -> std::io::Result<()> {
+    let block_size = ALIGNMENT as u64;
+    let blocks = bytes / block_size;
+    if blocks == 0 {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    let mut rng = ChaCha8Rng::new(seed, 0xD15C_4100);
+    let mut buffer = AlignedBuf::new(ALIGNMENT);
+    // Exercise both direct I/O paths without counting startup latency.
+    // Rewriting the same bytes preserves the incompressible working set.
+    for _ in 0..2 {
+        if crate::cmd::is_aborted() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        let offset = (rng.next_u64() % blocks) * block_size;
+        read_exact_at(file, &mut buffer, offset)?;
+        write_all_at(file, &buffer, offset)?;
+    }
+    // Drain our warmup writes (and any earlier fio writes) before sample timing.
+    file.sync_data()
+}
+
+fn collect_low_queue_probes(
+    mut prepare: impl FnMut(usize) -> bool,
+    mut measure: impl FnMut(usize, Duration) -> Option<(DiskBlockResult, u64)>,
+    mut checkpoint: impl FnMut(&[DiskLatencyProbe]),
+) -> Vec<DiskLatencyProbe> {
     let mut probes = Vec::new();
-    for iodepth in [1, 4] {
+    for (iodepth, seconds) in [(1, 2), (4, 1)] {
         if crate::cmd::is_aborted() {
             break;
         }
-        let Some((result, operations)) = run_mt_mixed_random_rw(
-                file,
-                bytes,
-                ("4K", 4096),
-                seed,
-                &pool,
-                iodepth,
-                Duration::from_secs(if iodepth == 1 { 2 } else { 1 }),
-        ) else {
+        if !prepare(iodepth) || crate::cmd::is_aborted() {
+            break;
+        }
+        let Some((result, operations)) = measure(iodepth, Duration::from_secs(seconds)) else {
             continue;
         };
         // Below 100 operations the nearest-rank P99 collapses to a maximum.
@@ -922,6 +948,64 @@ fn round2(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn low_queue_warmup_and_flush_precede_each_measured_window() {
+        use std::cell::RefCell;
+
+        let events = RefCell::new(Vec::new());
+        let probes = collect_low_queue_probes(
+            |qd| { events.borrow_mut().push(("warm/flush", qd, 0)); true },
+            |qd, duration| {
+                events.borrow_mut().push(("sample", qd, duration.as_secs()));
+                let mut hist = LatencyHistogram::new();
+                // A single cold operation belongs to the setup phase. The
+                // measured tail still includes all repeated slow operations.
+                for _ in 0..116 { hist.record(1000); }
+                if qd == 1 {
+                    for _ in 0..4 { hist.record(25_000); }
+                }
+                let result = DiskBlockResult {
+                    block_size: "4K".into(), read_bw_mbps: 0.0, write_bw_mbps: 0.0,
+                    read_iops: 0.0, write_iops: 0.0, latency_p50_ms: hist.percentile_ms(0.5),
+                    latency_p99_ms: hist.percentile_ms(0.99), effective_iodepth: Some(qd),
+                    engine_tier: Some(DiskEngineTier::NativeMt), access_pattern: Some(DiskAccessPattern::Random),
+                };
+                Some((result, hist.count()))
+            },
+            |_| {},
+        );
+        assert_eq!(events.into_inner(), [("warm/flush", 1, 0), ("sample", 1, 2),
+            ("warm/flush", 4, 0), ("sample", 4, 1)]);
+        assert!(probes[0].p99_ms > 20.0);
+        assert_eq!(probes[1].p99_ms, 1.0);
+        assert!(probes.iter().all(|probe| probe.operations >= 100));
+
+        let invalid = collect_low_queue_probes(|_| false, |_, _| panic!("sync failed"), |_| {});
+        assert!(invalid.is_empty());
+    }
+
+    #[test]
+    fn native_report_uses_completed_workloads_even_when_4k_is_missing() {
+        let template = DiskBlockResult {
+            block_size: "64K".into(), read_bw_mbps: 10.0, write_bw_mbps: 8.0,
+            read_iops: 10.0, write_iops: 8.0, latency_p50_ms: 1.0, latency_p99_ms: 2.0,
+            effective_iodepth: Some(8), engine_tier: Some(DiskEngineTier::NativeMt),
+            access_pattern: Some(DiskAccessPattern::Random),
+        };
+        let report = native_report(32, true, vec![template.clone()], vec![],
+            Some("io_uring did not finish draining requests".into()), Metric::default());
+        assert!(report.engine.starts_with("native-direct-mt"));
+        assert_eq!(report.engine_tier, DiskEngineTier::NativeMt);
+        assert!(report.engine_fallback_reason.is_some());
+
+        let mut uring = template.clone();
+        uring.block_size = "4K".into();
+        uring.engine_tier = Some(DiskEngineTier::NativeUring);
+        let report = native_report(32, true, vec![uring, template], vec![], None, Metric::default());
+        assert!(report.engine.starts_with("native mixed engines"));
+        assert_eq!(report.engine_tier, DiskEngineTier::NativeUring);
+    }
 
     #[test]
     fn direct_io_einval_reopens_buffered_and_preserves_throughput() {

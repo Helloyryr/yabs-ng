@@ -131,6 +131,10 @@ fn interrupt_reaps_iperf_on_a_retry_port_and_prevents_further_retries() {
         }]
     }).to_string()).unwrap();
     std::fs::write(&executable, r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+    printf '%s\n' 'iperf 3.21'
+    exit 0
+fi
 while [ "$#" -gt 0 ]; do
     if [ "$1" = "-p" ]; then
         shift
@@ -157,7 +161,7 @@ wait
 
     for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
         let mut process = RunningBenchmark::start(benchmark().args([
-            "run", "--net", "--skip-disk", "--skip-mem", "--cpu-secs", "2",
+            "run", "--net", "--no-auto-install", "--skip-disk", "--skip-mem", "--cpu-secs", "2",
             "--no-json", "--no-html", "--no-md", "--net-manifest",
         ]).arg(&manifest).env("PATH", &path).env("YABS_TEST_PIDS", &pids));
         let ids = process.wait_for(|| std::fs::read_to_string(&pids).ok());
@@ -360,6 +364,10 @@ fn cli_iperf_busy_pool_reports_the_third_port_and_its_throughput() {
     let (min, max, _listeners) = consecutive_loopback_ports();
     let path = work.path().join("iperf3");
     std::fs::write(&path, r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+    printf '%s\n' 'iperf 3.21'
+    exit 0
+fi
 while [ "$#" -gt 0 ]; do
     if [ "$1" = "-p" ]; then
         shift
@@ -387,7 +395,7 @@ printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}'
         ),
     ).unwrap();
     let output = benchmark()
-        .args(["run", "--net", "--skip-mem", "--skip-disk", "--cpu-secs", "2",
+        .args(["run", "--net", "--no-auto-install", "--skip-mem", "--skip-disk", "--cpu-secs", "2",
             "--max-duration", "12", "--json-out", "-", "--net-manifest"])
         .arg(&manifest)
         .env("PATH", search_path)

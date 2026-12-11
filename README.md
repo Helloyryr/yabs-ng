@@ -19,7 +19,7 @@
 curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh
 ```
 
-**2. 快速体检 + 网络测速** — 内置 HTTP(S) 优先使用 Cloudflare Anycast，失败或只测得单向时尝试 Hetzner、Vultr、OVHcloud，并按实际来源记录 TCP 延迟、抖动和吞吐。可用的 `iperf3` 会额外启用 3 个区域的测速｜零落盘
+**2. 快速体检 + 网络测速** — 内置 HTTP(S) 优先使用 Cloudflare Anycast，失败或只测得单向时尝试 Hetzner、Vultr、OVHcloud，并按实际来源记录 TCP 延迟、抖动和吞吐。可用的 `iperf3` 会额外测试所有配置区域｜零落盘
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --net
@@ -91,7 +91,9 @@ yabs-ng run --max-duration 45 --disk-size 128
    - 离线也可采集本地 TCP 拥塞算法（`bbr` / `cubic`）、qdisc、MTU 与双栈路由。
    - 内置 HTTP(S) 首先用 Cloudflare Anycast 测上传和下载。主源双向完成后结束 HTTP(S) 探测。主源失败或只测得单向时，按顺序尝试 Hetzner Falkenstein、Vultr Los Angeles 和 OVHcloud Roubaix 的公开下载端点。备用源只提供下载，报告会标注 `download-only fallback (upload not configured)`，并按来源分别记录已测方向。
    - 双栈 HTTP(S) 优先尝试 IPv6，握手 250 毫秒未完成就并发尝试 IPv4。同一轮测速会记住已成功回退的地址族。
-   - 本机已安装 `iperf3`，或通过 `--fetch-tools` 成功获取后，会在内置 HTTP(S) 之外运行区域测速并记录重传。显式指定 `--net-manifest <本地JSON或HTTPS>` 时使用该清单。公网节点全部不可用时，网络验收状态为 `UNVERIFIED`。`yabs-ng net-catalog` 可离线导出内置清单。自定义 `iperf3` 节点可用 `port` 和可选的 `port_max` 指定闭区间。仅当服务器明确返回忙碌时，才在池内换端口，一共最多尝试三个不同端口。
+   - `--net` / `--full` 优先复用本机可用的 `iperf3`。缺失时，Linux 尝试使用系统包管理器静默安装（需要 root 或免密 `sudo -n`），macOS 尝试使用当前用户的 Homebrew。Debian/Ubuntu 优先选择仅客户端包，并为旧版预置禁启守护进程。安装后清理相关服务的运行状态和开机启用配置。
+   - 使用 `--no-auto-install` 或 `YABS_NO_AUTO_INSTALL=1` 禁止改动系统软件包。普通 Quick、`--offline` / `--skip-net` 和 `--rtt-only` 均不启动安装器。独立的 `--fetch-tools` 仍按已有的签名和 SHA256 策略工作。无法获取 `iperf3` 时保留内置 HTTP(S) 测速，并在报告中说明原因。
+   - 使用 `iperf3` 时默认尝试所有配置区域。可用 `--reduce-net` 缩减覆盖，或用 `--net-manifest <本地JSON或HTTPS>` 指定其他节点。公网节点全部不可用时，网络验收状态为 `UNVERIFIED`。`yabs-ng net-catalog` 可离线导出内置清单。自定义 `iperf3` 节点可通过 `port` 和可选 `port_max` 指定端口池，明确返回 busy 时最多尝试三个不同端口。
 6. **综合评级与落地建议（`VERDICT`）**
    - 给出 `CPU / MEM / DISK / NET` 四维等级（`S+ Apex`、`S Flagship`、`A High-End`、`B Upper Mid-Range`、`C Mid-Range`、`D Entry-Level`、`F Constrained`）及健康态（`PASS` / `WATCH` / `WARN` / `SKIP`）。
    - 只要检测到活跃超售争抢、高测量方差或存储严重尾延迟，立即动态降级并给出明确的生产部署建议。

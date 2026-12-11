@@ -1,4 +1,4 @@
-use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe, NetworkTransferFailure, ReportV1, StageState, DOWNLOAD_ONLY_FALLBACK_NOTE};
+use yabs_core::bench_model::{DiskBenchResult, DiskEngineTier, NetworkBenchResult, NetworkNodeProbe, NetworkTransferFailure, ReportV1, StageState, DOWNLOAD_ONLY_FALLBACK_NOTE, IPERF3_MISSING_NOTE};
 use yabs_core::metric::{Metric, UnavailReason};
 pub fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
@@ -240,11 +240,32 @@ pub(crate) fn net_status(node: &NetworkNodeProbe) -> &'static str {
     }
 }
 
+pub(crate) fn disk_fallback_note(disk: &DiskBenchResult) -> Option<String> {
+    let reason = disk.engine_fallback_reason.as_deref()?;
+    let engine = disk.result_engine();
+    let used_mt = disk.blocks.iter().any(|block| block.engine_tier == Some(DiskEngineTier::NativeMt))
+        || (!disk.blocks.is_empty() && engine.starts_with("native-direct-mt"));
+    Some(if used_mt {
+        let target = if disk.direct_io_effective { "native-direct-mt" } else { "native-buffered-mt" };
+        format!("Fallback: {target} from native-io_uring ({reason})")
+    } else {
+        format!("Engine note: {reason}")
+    })
+}
+
+pub(crate) fn iperf3_note(note: &str) -> bool {
+    note.contains(IPERF3_MISSING_NOTE) || note.contains("iperf3 source:") || note.contains("iperf3 auto-install")
+}
+
 pub(crate) fn net_note(network: &NetworkBenchResult) -> Option<&str> {
+    let note = network.note.as_deref();
+    if note.is_some_and(iperf3_note) {
+        return note;
+    }
     if network.nodes.iter().any(NetworkNodeProbe::is_download_only_fallback) {
         Some(DOWNLOAD_ONLY_FALLBACK_NOTE)
     } else if !network.has_throughput() {
-        network.note.as_deref()
+        note
     } else {
         None
     }

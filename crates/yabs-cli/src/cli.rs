@@ -87,6 +87,9 @@ pub struct RunArgs {
     /// Force strictly offline mode (zero network requests, even with --full)
     #[arg(long, visible_alias = "skip-net", default_value_t = false, conflicts_with_all = ["net", "upload", "fetch_tools", "gb"])]
     pub offline: bool,
+    /// Skip automatic iperf3 package installation (also YABS_NO_AUTO_INSTALL=1)
+    #[arg(long)]
+    pub no_auto_install: bool,
     /// Limit the total benchmark wall clock in seconds
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400))]
     pub max_duration: Option<u64>,
@@ -96,7 +99,7 @@ pub struct RunArgs {
     /// Reduce network locations to 3 primary regions (EU-West, US-East, AP-East)
     #[arg(short = 'r', long, default_value_t = false, conflicts_with = "all_regions")]
     pub reduce_net: bool,
-    /// Probe all configured regions even in --quick --net mode
+    /// Probe all configured regions (the default)
     #[arg(long, default_value_t = false, conflicts_with = "reduce_net")]
     pub all_regions: bool,
     /// Only run TCP RTT failover probes (skip iperf3 bandwidth transfers)

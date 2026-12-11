@@ -1001,6 +1001,11 @@ fn audit_explains_phased_psi_quota_and_engine_selection() {
         ("other".into(), "Vulnerable".into()),
         ("unknown".into(), "Unknown".into()),
     ];
+    report.disk.engine = "native-direct-mt (incompressible-chacha8)".into();
+    report.disk.engine_tier = DiskEngineTier::NativeMt;
+    for block in &mut report.disk.blocks {
+        block.engine_tier = Some(DiskEngineTier::NativeMt);
+    }
     let artifact = [("Report JSON", "result.json".into())];
     for (distro, fallback) in [
         ("ubuntu", "io_uring initialization failed: EPERM"),

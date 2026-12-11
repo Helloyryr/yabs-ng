@@ -1,7 +1,7 @@
 use super::primitives::{format_subscore_badge, render_kv_block, write_section_header};
 use super::RenderCtx;
 use crate::format::{
-    format_bw_mbps, format_lat_ms, memory_latency, memory_status, net_direction, net_note, net_region, net_status,
+    disk_fallback_note, format_bw_mbps, format_lat_ms, memory_latency, memory_status, net_direction, net_note, net_region, net_status,
     virt_environment,
 };
 use crate::style::visible_width;
@@ -129,11 +129,11 @@ pub(super) fn render(
         write(out, "Disk", &disk);
     }
     if !report.network.offline_skipped {
-        let note = net_note(&report.network);
-        if report.network.unverified == Some(true) || report.network.has_throughput() {
-            if let Some(note) = note {
-                write(out, "Network", &[note.into()]);
-            }
+        if let Some(note) = net_note(&report.network).filter(|note| {
+            report.network.unverified == Some(true) || report.network.has_throughput()
+                || crate::format::iperf3_note(note)
+        }) {
+            write(out, "Network", &[note.into()]);
         }
         for node in &report.network.nodes {
             let mut metrics = vec![net_region(node).to_owned()];
@@ -236,6 +236,9 @@ fn disk_summary(report: &ReportV1) -> Vec<String> {
         } else {
             disk.skipped_reason.iter().cloned().collect()
         };
+    }
+    if let Some(note) = disk_fallback_note(disk) {
+        metrics.push(note);
     }
     if report.disk_budget_capped() && largest.is_none_or(|(block, _)| block.block_size != "1M") {
         metrics.push("Partial (time budget reached)".into());

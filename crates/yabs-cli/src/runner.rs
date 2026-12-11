@@ -5,7 +5,7 @@ use crate::stage::{with_disk_pressure, Budget, HostProbe, Work};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use yabs_bench::cpu::{
     resolve_cpu_topology, run_jitter_probe, CpuBenchConfig, NATIVE_OPS_PER_INDEX_PT,
 };
@@ -53,10 +53,11 @@ fn run(args: RunArgs) -> ExitCode {
         ascii,
         net,
         offline,
+        no_auto_install,
         max_duration,
         net_manifest,
         reduce_net,
-        all_regions,
+        all_regions: _,
         rtt_only,
         ipv4,
         ipv6,
@@ -113,7 +114,7 @@ fn run(args: RunArgs) -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-    let effective_reduce_net = reduce_net || (!all_regions && !full);
+    let effective_reduce_net = reduce_net;
     let effective_iperf_secs = if full { 5 } else { 3 };
 
     let redact_enabled = !no_redact;
@@ -276,6 +277,14 @@ fn run(args: RunArgs) -> ExitCode {
         }
     }
 
+    let need_iperf3 = effective_net && !rtt_only && !host_unavailable
+        && manifest_source.as_ref().is_none_or(|source| source.may_use_iperf3());
+    let auto_install = !no_auto_install && std::env::var("YABS_NO_AUTO_INSTALL").as_deref() != Ok("1");
+    // Stop provisioning early enough to leave time for benchmarks and for the
+    // package manager's child-process and service cleanup.
+    let install_window = need_iperf3.then(|| budget.remaining()
+        .saturating_sub(Duration::from_secs(15))
+        .min(Duration::from_secs(35)));
     let resolved_tools = resolve_external_tools(&ToolResolveConfig {
         fetch_missing: fetch_tools,
         offline: offline_net,
@@ -288,7 +297,8 @@ fn run(args: RunArgs) -> ExitCode {
             && !preflight.skip_disk
             && !disk_tmpfs
             && !force_native_disk,
-        need_iperf3: effective_net && !rtt_only,
+        need_iperf3,
+        iperf3_install_window: install_window.filter(|_| auto_install),
     });
     preflight.notes.extend(resolved_tools.notes.clone());
     let (effective_single_secs, effective_cpu_secs) =
@@ -629,6 +639,12 @@ fn run(args: RunArgs) -> ExitCode {
         }
     };
     net_res.local_stack = local_stack;
+    if let Some(note) = &resolved_tools.iperf3_note {
+        net_res.note = Some(match net_res.note.take() {
+            Some(previous) => format!("{}. {note}", previous.trim_end_matches('.')),
+            None => note.clone(),
+        });
+    }
     let network_ms = net_t0.elapsed().as_millis() as u64;
     envelope.external_tools.extend(resolved_tools.executed(&budget.started_programs));
 

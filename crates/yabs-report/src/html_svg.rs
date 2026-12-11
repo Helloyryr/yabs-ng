@@ -1,5 +1,5 @@
 use crate::format::{
-    cpu_score_text, cpu_topology, cpu_window_title, escape_html, execution_phases, format_bw_mbps,
+    cpu_score_text, cpu_topology, cpu_window_title, disk_fallback_note, escape_html, execution_phases, format_bw_mbps,
     format_bytes, format_duration_ms, format_iops, format_lat_ms, format_metric,
     format_threads, memory_bandwidth_scope, memory_latency, memory_region, memory_status, net_direction, net_note, net_region,
     net_status, network_mode, official_result_link, profile_badge, resolve_run_profile,
@@ -91,10 +91,10 @@ pub fn render_html(report: &ReportV1) -> String {
     let psi_io_str = pct(report.disk.psi_io_some_pct);
     let mut disk_title = format!(
         "{} · {} · System I/O PSI {} (during disk test)",
-        report.disk.engine, report.disk.queue_depth, psi_io_str,
+        report.disk.result_engine(), report.disk.queue_depth, psi_io_str,
     );
-    if let Some(reason) = &report.disk.engine_fallback_reason {
-        let _ = write!(disk_title, " · Fallback: native-direct-mt ({reason})");
+    if let Some(note) = disk_fallback_note(&report.disk) {
+        let _ = write!(disk_title, " · {note}");
     }
 
     let profile_badge = profile_badge(report, &resolve_run_profile(report), true);
