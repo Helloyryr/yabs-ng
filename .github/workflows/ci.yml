@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, codex/v0.8.0-metrology, codex/v0.8.1-survival, codex/v0.8.2-diff, codex/v0.9.0-dev, codex/v0.9.1-dev, 'verify/**']
+    branches: [main, 'codex/**', 'verify/**']
   pull_request:
   workflow_dispatch:
     inputs:
