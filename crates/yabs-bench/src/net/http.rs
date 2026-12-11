@@ -1,28 +1,21 @@
 use super::manifest::{decode, Manifest};
-use super::{IpFamily, NodeFailure};
+use super::{Dialer, NodeFailure};
 use crate::prng::ChaCha8Rng;
 use std::io::{self, Read};
 use std::time::{Duration, Instant};
-use ureq::config::IpFamily as HttpIpFamily;
 
 const TRANSFER_LIMIT: u64 = 32 * 1024 * 1024;
 
-fn agent(timeout: Duration, family: IpFamily) -> ureq::Agent {
-    let family = match family {
-        IpFamily::Auto => HttpIpFamily::Any,
-        IpFamily::Ipv4Only => HttpIpFamily::Ipv4Only,
-        IpFamily::Ipv6Only => HttpIpFamily::Ipv6Only,
-    };
-    ureq::Agent::config_builder()
+fn agent(timeout: Duration, dialer: &Dialer) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .timeout_connect(Some(timeout.min(Duration::from_secs(3))))
         .timeout_resolve(Some(timeout.min(Duration::from_secs(3))))
-        .ip_family(family)
         .proxy(None)
         .max_redirects(0)
         .http_status_as_error(false)
-        .build()
-        .into()
+        .build();
+    dialer.agent(config)
 }
 
 fn map_error(err: ureq::Error) -> NodeFailure {
@@ -48,8 +41,15 @@ fn checked_status(status: u16) -> Result<(), NodeFailure> {
     }
 }
 
-pub(super) fn read_manifest(url: &str, timeout: Duration) -> Result<Manifest, String> {
-    let mut response = agent(timeout, IpFamily::Auto)
+pub(super) fn read_manifest(
+    url: &str,
+    timeout: Duration,
+    dialer: &Dialer,
+) -> Result<Manifest, String> {
+    if timeout.is_zero() || crate::cmd::is_aborted() {
+        return Err("HTTPS manifest request: network budget exhausted".into());
+    }
+    let mut response = agent(timeout, dialer)
         .get(url)
         .call()
         .map_err(|err| format!("HTTPS manifest request: {err}"))?;
@@ -58,9 +58,12 @@ pub(super) fn read_manifest(url: &str, timeout: Duration) -> Result<Manifest, St
     decode(response.body_mut().as_reader())
 }
 
-pub(super) fn download(url: &str, timeout: Duration, family: IpFamily) -> Result<f64, NodeFailure> {
+pub(super) fn download(url: &str, timeout: Duration, dialer: &Dialer) -> Result<f64, NodeFailure> {
+    if timeout.is_zero() || crate::cmd::is_aborted() {
+        return Err(NodeFailure::Timeout);
+    }
     let start = Instant::now();
-    let mut response = agent(timeout, family)
+    let mut response = agent(timeout, dialer)
         .get(url)
         .header("Accept-Encoding", "identity")
         .header("Range", format!("bytes=0-{}", TRANSFER_LIMIT - 1))
@@ -93,7 +96,10 @@ pub(super) fn download(url: &str, timeout: Duration, family: IpFamily) -> Result
     throughput(bytes, start)
 }
 
-pub(super) fn upload(url: &str, timeout: Duration, family: IpFamily) -> Result<f64, NodeFailure> {
+pub(super) fn upload(url: &str, timeout: Duration, dialer: &Dialer) -> Result<f64, NodeFailure> {
+    if timeout.is_zero() || crate::cmd::is_aborted() {
+        return Err(NodeFailure::Timeout);
+    }
     const UPLOAD_BYTES: usize = 8 * 1024 * 1024;
     let mut bytes = 0;
     let mut rng = ChaCha8Rng::new(0x5941_4253, 0x4E45_5455);
@@ -111,7 +117,7 @@ pub(super) fn upload(url: &str, timeout: Duration, family: IpFamily) -> Result<f
         }
     }
     let start = Instant::now();
-    let response = agent(timeout, family)
+    let response = agent(timeout, dialer)
         .post(url)
         .header("Content-Type", "application/octet-stream")
         .header("Content-Length", UPLOAD_BYTES.to_string())

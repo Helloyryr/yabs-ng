@@ -101,8 +101,21 @@ fn interrupt_removes_an_active_disk_workspace() {
     }
 }
 
+fn consecutive_loopback_ports() -> (u16, u16, [std::net::TcpListener; 3]) {
+    use std::net::TcpListener;
+
+    (0..100).find_map(|_| {
+        let first = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let min = first.local_addr().unwrap().port();
+        let max = min.checked_add(2)?;
+        let second = TcpListener::bind(("127.0.0.1", min + 1)).ok()?;
+        let third = TcpListener::bind(("127.0.0.1", max)).ok()?;
+        Some((min, max, [first, second, third]))
+    }).expect("three consecutive local ports")
+}
+
 #[test]
-fn interrupt_reaps_a_stubborn_external_tool_and_its_child() {
+fn interrupt_reaps_iperf_on_a_retry_port_and_prevents_further_retries() {
     use std::os::unix::fs::PermissionsExt;
 
     let _cpu_run = NATIVE_CPU_RUN.lock().unwrap_or_else(|err| err.into_inner());
@@ -110,14 +123,31 @@ fn interrupt_reaps_a_stubborn_external_tool_and_its_child() {
     let executable = work.path().join("iperf3");
     let pids = work.path().join("pids");
     let manifest = work.path().join("net.json");
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let (min, max, _listeners) = consecutive_loopback_ports();
     std::fs::write(&manifest, serde_json::json!({
         "version": 1, "nodes": [{
             "region": "Local", "provider": "Signal test", "protocol": "iperf3",
-            "host": "127.0.0.1", "port": listener.local_addr().unwrap().port()
+            "host": "127.0.0.1", "port": min, "port_max": max
         }]
     }).to_string()).unwrap();
-    std::fs::write(&executable, "#!/bin/sh\ntrap '' TERM\nsleep 120 &\nprintf '%s %s\\n' \"$$\" \"$!\" > \"$YABS_TEST_PIDS.tmp\"\nmv \"$YABS_TEST_PIDS.tmp\" \"$YABS_TEST_PIDS\"\nwait\n").unwrap();
+    std::fs::write(&executable, r#"#!/bin/sh
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-p" ]; then
+        shift
+        printf '%s\n' "$1" >> "$0.ports"
+    fi
+    shift
+done
+if [ "$(wc -l < "$0.ports")" -eq 1 ]; then
+    printf '%s\n' 'iperf3: error - the server is busy running a test. try again later' >&2
+    exit 1
+fi
+trap '' TERM
+sleep 120 &
+printf '%s %s\n' "$$" "$!" > "$YABS_TEST_PIDS.tmp"
+mv "$YABS_TEST_PIDS.tmp" "$YABS_TEST_PIDS"
+wait
+"#).unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
     let path = std::env::join_paths(
         std::iter::once(work.path().to_owned()).chain(
@@ -138,8 +168,14 @@ fn interrupt_reaps_a_stubborn_external_tool_and_its_child() {
             assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "process {pid} leaked");
             assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
         }
+        let ports_file = executable.with_extension("ports");
+        let attempts = std::fs::read_to_string(&ports_file).unwrap();
+        let attempts: Vec<_> = attempts.lines().collect();
+        assert_eq!(attempts.len(), 2, "signal must stop the third port");
+        assert_ne!(attempts[0], attempts[1]);
+        std::fs::remove_file(ports_file).unwrap();
         std::fs::remove_file(&pids).unwrap();
-        println!("signal {signal}: tool and child no longer exist");
+        println!("signal {signal}: stopped on retry port {}, tool and child no longer exist", attempts[1]);
     }
 }
 
@@ -313,4 +349,61 @@ fn native_audit_cpu_only_reports_measured_slices() {
         assert_eq!(report["stability"]["cgroup_throttled_pct"], expected);
         assert_eq!(controls["cgroup_throttled_period_pct"], expected);
     }
+}
+
+#[test]
+fn cli_iperf_busy_pool_reports_the_third_port_and_its_throughput() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _cpu_run = NATIVE_CPU_RUN.lock().unwrap_or_else(|err| err.into_inner());
+    let work = yabs_bench::cmd::TempDirGuard::new("yabs-cli-iperf-pool").unwrap();
+    let (min, max, _listeners) = consecutive_loopback_ports();
+    let path = work.path().join("iperf3");
+    std::fs::write(&path, r#"#!/bin/sh
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-p" ]; then
+        shift
+        printf '%s\n' "$1" >> "$0.ports"
+    fi
+    shift
+done
+if [ "$(wc -l < "$0.ports")" -lt 3 ]; then
+    printf '%s\n' 'iperf3: error - the server is busy running a test. try again later' >&2
+    exit 1
+fi
+printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}'
+"#).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let manifest = work.path().join("pool.json");
+    std::fs::write(&manifest, serde_json::json!({
+        "version": 1, "nodes": [{
+            "region": "Local", "provider": "Test pool", "protocol": "iperf3",
+            "host": "127.0.0.1", "port": min, "port_max": max
+        }]
+    }).to_string()).unwrap();
+    let search_path = std::env::join_paths(
+        std::iter::once(work.path().to_owned()).chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        ),
+    ).unwrap();
+    let output = benchmark()
+        .args(["run", "--net", "--skip-mem", "--skip-disk", "--cpu-secs", "2",
+            "--max-duration", "12", "--json-out", "-", "--net-manifest"])
+        .arg(&manifest)
+        .env("PATH", search_path)
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report: yabs_core::bench_model::ReportV1 = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report.schema_version, "1.4.0");
+    assert_eq!(report.suite_revision, 9);
+    assert!(report.network.iperf3_used);
+    let node = &report.network.nodes[0];
+    let attempts: Vec<u16> = std::fs::read_to_string(path.with_extension("ports")).unwrap()
+        .lines().map(|port| port.parse().unwrap()).collect();
+    assert_eq!(attempts.len(), 4);
+    assert_eq!(attempts[..3].iter().collect::<std::collections::BTreeSet<_>>().len(), 3);
+    assert_eq!((attempts[2], attempts[3]), (node.port, node.port));
+    assert_eq!(node.status, "ok");
+    assert_eq!((node.send_mbps, node.recv_mbps), (Some(420.0), Some(420.0)));
+    println!("CLI report: ports {attempts:?}, successful port {}, {} at 420 Mbps both directions", node.port, node.status);
 }

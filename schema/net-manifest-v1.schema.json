@@ -20,11 +20,24 @@
           "protocol": { "enum": ["https", "http", "iperf3", "tcp_rtt"] },
           "host": { "type": "string", "minLength": 1, "maxLength": 253 },
           "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "port_max": {
+            "type": "integer", "minimum": 1, "maximum": 65535,
+            "description": "Inclusive iperf3 pool end, at least port (checked by the CLI)."
+          },
           "url": { "type": "string", "format": "uri" },
           "upload_url": { "type": "string", "format": "uri" },
           "ipv4": { "type": "boolean" },
           "ipv6": { "type": "boolean" }
         },
+        "allOf": [
+          {
+            "if": { "required": ["port_max"] },
+            "then": {
+              "required": ["port"],
+              "properties": { "protocol": { "const": "iperf3" } }
+            }
+          }
+        ],
         "if": { "properties": { "protocol": { "enum": ["https", "http"] } } },
         "then": { "required": ["url"] },
         "else": {

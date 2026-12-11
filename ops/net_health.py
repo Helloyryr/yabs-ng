@@ -16,6 +16,15 @@ def endpoint_key(node):
     return node["region"], node["provider"], host, port
 
 
+def configured_key(record, batch):
+    region, provider, host, port = endpoint_key(record)
+    for node in batch:
+        key = endpoint_key(node)
+        if key[:3] == (region, provider, host) and key[3] <= port <= (node.get("port_max") or key[3]):
+            return key
+    return None
+
+
 def probe(binary, out, label, nodes):
     groups = {}
     for node in nodes:
@@ -39,7 +48,10 @@ def probe(binary, out, label, nodes):
         except (subprocess.SubprocessError, ValueError, KeyError) as error:
             print(f"{label} batch {index + 1}: {error}")
             continue
-        observed.update((endpoint_key(node), node) for node in records)
+        for node in records:
+            key = configured_key(node, batch)
+            if key is not None:
+                observed[key] = node
     return observed
 
 
@@ -131,6 +143,7 @@ def render_summary(assessment):
             status += " on retry"
         node = node or {}
         _, _, host, port = endpoint_key(configured)
+        port = node.get("port", port)
         endpoint = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
         cells = [
             configured["region"], configured["provider"], endpoint, configured["protocol"],

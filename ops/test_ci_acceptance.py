@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from net_health import assess, endpoint_key, main, needs_retry, render_summary
+from net_health import assess, configured_key, endpoint_key, main, needs_retry, render_summary
 from verify_linux_e2e import check_html
 
 
@@ -82,6 +82,15 @@ class NetworkHealthTest(unittest.TestCase):
         results = {endpoint_key(configured): refusal}
         preview = render_summary(assess([configured], results, results))
         self.assertIn("| unreachable twice | connection refused |", preview)
+
+    def test_rotated_port_is_matched_to_pool_and_displayed(self):
+        configured = dict(self.regional[0], port=5200, port_max=5209)
+        tested = dict(configured, port=5207, status="ok", send_mbps=10, recv_mbps=25)
+        key = configured_key(tested, [configured])
+        self.assertEqual(key, endpoint_key(configured))
+        self.assertIsNone(configured_key(dict(tested, port=5210), [configured]))
+        preview = render_summary(assess([configured], {key: tested}, {}))
+        self.assertIn("| r0.example.invalid:5207 | iperf3 |", preview)
 
     def test_main_publishes_the_same_summary_to_stdout_and_step_summary(self):
         with tempfile.TemporaryDirectory() as directory:
