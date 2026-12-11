@@ -267,3 +267,21 @@ fn short_window_flags_throughput_dip_without_claiming_sustained_decay() {
         .iter()
         .any(|watch| watch.contains("decay 0.0%")));
 }
+#[test]
+fn missing_psi_limits_pressure_verification_without_fabricating_contention() {
+    use yabs_core::metric::UnavailReason;
+    for missing in [Metric::Unavailable(UnavailReason::KernelUnexposed), Metric::PermissionDenied] {
+        let tel = StabilityTelemetry {
+            psi_cpu_some_pct: missing,
+            psi_mem_some_pct: missing,
+            psi_io_some_pct: missing,
+            avg_steal_pct: Metric::Measured(0.0),
+            ..Default::default()
+        };
+        let verdict = evaluate_context(&base_ctx(&tel));
+        assert_eq!(verdict.scorecard.cpu.health, HealthStatus::Watch);
+        assert_eq!(verdict.scorecard.memory.health, HealthStatus::Watch);
+        assert!(verdict.warnings.is_empty() && !verdict.downgraded);
+        assert!(verdict.final_title.contains("[WATCH]"));
+    }
+}

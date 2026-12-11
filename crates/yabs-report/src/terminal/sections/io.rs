@@ -1,6 +1,6 @@
 use crate::format::{
     format_bw_mbps, format_iops, format_lat_ms, format_metric, format_net_mbps,
-    format_retransmits, net_note, net_region, net_status,
+    format_retransmits, net_note, net_region, net_status, show_network_throughput,
 };
 use crate::terminal::primitives::{
     color_net_status, wrap_ansi_text, write_kv_plain, write_kv_segments, write_section_header,
@@ -9,6 +9,7 @@ use crate::terminal::table::{
     render_disk_compact_cards, render_net_compact_cards, render_table, render_table_if_fits, table_fits, Align,
 };
 use crate::terminal::RenderCtx;
+use crate::style::visible_width;
 use std::fmt::Write;
 use yabs_core::bench_model::ReportV1;
 
@@ -25,7 +26,7 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
             st.bold_cyan("▸ DISK I/O"),
             st.dim(&format!("({reason})"))
         );
-        if compact {
+        if visible_width(&line) > width {
             for wrapped in wrap_ansi_text(&line, width, width.saturating_sub(2)) {
                 let _ = writeln!(out, "{wrapped}");
             }
@@ -142,7 +143,7 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
     let compact = ctx.compact;
     let st = ctx.st;
 
-    let throughput = report.network.has_throughput();
+    let throughput = show_network_throughput(&report.network);
     if report.network.offline_skipped {
         let line = format!(
             "{} {}",

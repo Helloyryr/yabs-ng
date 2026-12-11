@@ -46,7 +46,10 @@ pub fn run_inspect_env(seed: u64, probe_secs: u64, no_redact: bool) -> ExitCode 
     let mut fp = NativePlatform.fingerprint(&cwd);
     let mut envelope =
         yabs_pal::build_envelope(env!("CARGO_PKG_VERSION"), seed, redact_enabled, &fp);
-    let preflight = yabs_pal::preflight::build_preflight_plan(&fp);
+    let mut preflight = yabs_pal::preflight::build_preflight_plan(&fp);
+    let requested = preflight.disk_test_size_mb;
+    let disk_space = yabs_pal::storage::DiskSpace::at(&cwd).unwrap_or_default();
+    yabs_pal::preflight::apply_disk_space(&mut preflight, requested, disk_space);
 
     if probe_secs > 0 {
         let harness_cpu = envelope.isolation_mode.harness_cpu();

@@ -1301,7 +1301,7 @@ fn network_reports_one_way_results_and_distinguishes_handshake_from_transfer() {
         NetworkNodeProbe { region: "US-West".into(), status: "NodeUnreachable".into(), ..Default::default() },
     ];
     let simple = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
-    assert!(simple.contains("TCP 194 ms") && simple.contains("transfer failed"), "{simple}");
+    assert!(simple.contains("TCP 194 ms │ failed"), "{simple}");
     assert!(simple.contains("Up 430 Mbps") && simple.contains("Down N/A (timeout)"), "{simple}");
     assert!(simple.contains("Up N/A (busy)") && simple.contains("Down 440 Mbps"), "{simple}");
     assert!(simple.contains("Global (Anycast)") && !simple.contains("NodeUnreachable"));
@@ -1316,10 +1316,12 @@ fn network_reports_one_way_results_and_distinguishes_handshake_from_transfer() {
         }), true),
     ] {
         assert!(!text.contains("NodeUnreachable"), "{text}");
-        assert!(text.contains("transfer failed"), "{text}");
+        assert!(!text.contains("transfer failed"), "{text}");
         if compact {
+            assert!(text.contains("[failed]"), "{text}");
             assert!(text.contains("N/A (busy)") && text.contains("N/A (timeout)"), "{text}");
         } else {
+            assert!(text.lines().any(|line| line.contains("AP-East") && line.ends_with("│ failed")), "{text}");
             assert_eq!(text.lines().filter(|line| line.ends_with("partial") && line.contains("failed")).count(), 2, "{text}");
         }
     }
@@ -1505,8 +1507,8 @@ fn audit_network_keeps_one_line_per_node_at_88_columns() {
         ("EU-West", "Clouvider", "partial/v4", Some(87.0), None, Some(530.0), Some(Failed), None),
         ("US-East", "Leaseweb", "Busy", Some(32.0), None, None, Some(Busy), Some(Busy)),
         ("AP-East", "Leaseweb", "Timeout", Some(194.0), None, None, Some(Timeout), Some(Timeout)),
-        ("US-West", "Clouvider", "ok/v4", Some(55.0), Some(476.0), Some(810.0), None, None),
-        ("SA-BR", "Edgoo", "NodeUnreachable", None, None, None, Some(Failed), Some(Failed)),
+        ("US-West", "Clouvider", "NodeUnreachable", Some(55.0), None, None, Some(Failed), Some(Failed)),
+        ("US-East", "Clouvider", "NodeUnreachable", None, None, None, Some(Failed), Some(Failed)),
     ].into_iter().map(|(region, provider, status, rtt_ms, send_mbps, recv_mbps, send_failure, recv_failure)| NetworkNodeProbe {
         region: region.into(), provider: provider.into(), engine: Some("iperf3".into()), status: status.into(),
         reachable: rtt_ms.is_some(), rtt_ms, send_mbps, recv_mbps, send_failure, recv_failure,
@@ -1521,6 +1523,8 @@ fn audit_network_keeps_one_line_per_node_at_88_columns() {
         assert_eq!(&cells[2..4], &["--", "--"], "{row}");
     }
     assert!(table.lines().any(|line| line.ends_with("partial") && line.contains("failed")));
+    assert!(table.lines().any(|line| line.contains("US-West") && line.ends_with("│ failed")));
+    assert!(table.contains("│ Provider") && table.contains("│ Status"));
     assert_snapshot("full_hybrid_network_88.txt", table);
 
     let narrow = render_terminal_with_options(&report, &[], RenderOptions {

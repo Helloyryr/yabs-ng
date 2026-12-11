@@ -37,6 +37,7 @@ pub struct NetBenchConfig {
 #[derive(Debug, Clone, Copy)]
 enum NodeFailure {
     Busy,
+    ConnectionRefused,
     NodeUnreachable,
     Timeout,
 }
@@ -45,6 +46,7 @@ impl NodeFailure {
     fn label(self) -> &'static str {
         match self {
             Self::Busy => "Busy",
+            Self::ConnectionRefused => "ConnectionRefused",
             Self::NodeUnreachable => "NodeUnreachable",
             Self::Timeout => "Timeout",
         }
@@ -54,7 +56,7 @@ impl NodeFailure {
         match self {
             Self::Busy => NetworkTransferFailure::Busy,
             Self::Timeout => NetworkTransferFailure::Timeout,
-            Self::NodeUnreachable => NetworkTransferFailure::Failed,
+            Self::ConnectionRefused | Self::NodeUnreachable => NetworkTransferFailure::Failed,
         }
     }
 }
@@ -164,7 +166,9 @@ fn publish_probe(
     probe: NetworkNodeProbe,
     update: &mut impl FnMut(NetworkBenchResult),
 ) {
-    result.iperf3_used |= probe.engine.as_deref() == Some("iperf3");
+    // This report flag tracks measured throughput. The node keeps its protocol on failure.
+    result.iperf3_used |= probe.engine.as_deref() == Some("iperf3")
+        && (probe.send_mbps.is_some() || probe.recv_mbps.is_some());
     if probe.is_download_only_fallback() {
         result.note = Some(DOWNLOAD_ONLY_FALLBACK_NOTE.into());
     }
@@ -206,9 +210,17 @@ fn measure_node(
     iperf: Option<&str>,
     deadline: Instant,
 ) -> NetworkNodeProbe {
+    // Keep the selected protocol even when no TCP connection or transfer succeeds.
+    let engine = match (cfg.rtt_only, node.protocol) {
+        (true, _) | (_, Protocol::TcpRtt) => "tcp_rtt",
+        (false, Protocol::Http) => "http",
+        (false, Protocol::Https) => "https",
+        (false, Protocol::Iperf3) => "iperf3",
+    };
     let mut result = NetworkNodeProbe {
         region: node.region.clone(),
         provider: node.provider.clone(),
+        engine: Some(engine.into()),
         ..Default::default()
     };
     let inner = || -> Result<(String, u16, IpFamily), NodeFailure> {
@@ -232,8 +244,7 @@ fn measure_node(
         let (rtt, address) = probe_rtt(&result.host, port, family, connect_deadline)?;
         result.rtt_ms = Some(rtt.p50_ms);
         result.rtt = Some(rtt);
-        if cfg.rtt_only || node.protocol == Protocol::TcpRtt {
-            result.engine = Some("tcp_rtt".into());
+        if engine == "tcp_rtt" {
             return Ok(());
         }
         match node.protocol {
@@ -260,14 +271,6 @@ fn measure_node(
                 if result.send_mbps.is_none() && result.recv_mbps.is_none() {
                     return Err(download.err().unwrap_or(NodeFailure::NodeUnreachable));
                 }
-                result.engine = Some(
-                    if node.protocol == Protocol::Https {
-                        "https"
-                    } else {
-                        "http"
-                    }
-                    .into(),
-                );
                 Ok(())
             }
             Protocol::Iperf3 => {
@@ -311,7 +314,6 @@ fn measure_node(
                 }
                 result.retransmits =
                     combine_retransmits(result.send_retransmits, result.recv_retransmits);
-                result.engine = Some("iperf3".into());
                 Ok(())
             }
             Protocol::TcpRtt => Ok(()),
@@ -320,7 +322,7 @@ fn measure_node(
     result.reachable = measured.is_ok();
     result.status = match measured {
         Err(failure) => failure.label().into(),
-        Ok(()) if result.engine.as_deref() == Some("tcp_rtt") => "rtt".into(),
+        Ok(()) if engine == "tcp_rtt" => "rtt".into(),
         Ok(())
             if matches!(node.protocol, Protocol::Http | Protocol::Https)
                 && node.upload_url.is_none() =>
@@ -368,6 +370,8 @@ fn probe_rtt(
     let mut chosen = None;
     let mut attempts = 0;
     let mut timed_out = false;
+    let mut refused = false;
+    let mut other_error = false;
     while attempts < 5 && !is_aborted() && !time_left(deadline).is_zero() {
         attempts += 1;
         let sample_ports = chosen.as_slice();
@@ -388,12 +392,18 @@ fn probe_rtt(
                     chosen = Some(address);
                     break;
                 }
-                Err(error) => timed_out |= error.kind() == std::io::ErrorKind::TimedOut,
+                Err(error) => match error.kind() {
+                    std::io::ErrorKind::TimedOut => timed_out = true,
+                    std::io::ErrorKind::ConnectionRefused => refused = true,
+                    _ => other_error = true,
+                },
             }
         }
     }
     let address = chosen.ok_or(if timed_out {
         NodeFailure::Timeout
+    } else if refused && !other_error {
+        NodeFailure::ConnectionRefused
     } else {
         NodeFailure::NodeUnreachable
     })?;
@@ -544,7 +554,7 @@ mod tests {
         let hosts: std::collections::BTreeSet<_> =
             built_in.iter().map(|node| node.endpoint().unwrap().0).collect();
         assert_eq!(hosts.len(), built_in.len());
-        for (reduced, expected_regions) in [(true, 3), (false, 5)] {
+        for (reduced, expected_regions) in [(true, 3), (false, 4)] {
             let routes = catalog::regional_sources(reduced);
             assert_eq!(
                 routes.iter().filter(|node| node.protocol == Protocol::Iperf3)
@@ -552,6 +562,12 @@ mod tests {
                 expected_regions
             );
         }
+        let catalog = builtin_net_manifest();
+        let west: Vec<_> = catalog.nodes.iter().filter(|node| node.region == "US-West" && node.protocol == Protocol::Iperf3).collect();
+        assert_eq!(west.len(), 1);
+        assert_eq!(west[0].host.as_deref(), Some("la.speedtest.clouvider.net"));
+        assert_eq!(west[0].port, Some(5200));
+        assert!(!catalog.nodes.iter().any(|node| node.protocol == Protocol::Iperf3 && node.region == "SA-BR"));
     }
 
     #[test]
@@ -568,6 +584,40 @@ mod tests {
         });
         assert!(res.offline_skipped);
         assert!(res.nodes.is_empty());
+    }
+
+    #[test]
+    fn failed_probes_keep_their_selected_protocols_without_claiming_throughput() {
+        let mut cfg = NetBenchConfig {
+            offline: false,
+            reduced: true,
+            rtt_only: false,
+            ip_family: IpFamily::Ipv4Only,
+            probe_timeout_ms: 300,
+            iperf_secs: 1,
+            iperf3_bin: None,
+            manifest: None,
+        };
+        let mut https = catalog::http_sources().remove(0);
+        let mut iperf = catalog::regional_sources(true).remove(0);
+        https.ipv4 = Some(false);
+        iperf.ipv4 = Some(false);
+        let mut report = NetworkBenchResult::default();
+        for (node, engine) in [(&https, "https"), (&iperf, "iperf3")] {
+            // The requested IP family is disabled, so neither probe can dial.
+            let probe = measure_node(node, &cfg, None, Instant::now());
+            assert_eq!(probe.status, "NodeUnreachable");
+            assert_eq!(probe.engine.as_deref(), Some(engine));
+            assert!(!probe.reachable);
+            publish_probe(&mut report, probe, &mut |_| {});
+        }
+        assert!(report.used_http() && report.used_iperf3());
+        assert!(!report.iperf3_used && !report.has_throughput());
+        assert_eq!(report.unverified, Some(true));
+
+        cfg.rtt_only = true;
+        let probe = measure_node(&iperf, &cfg, None, Instant::now());
+        assert_eq!(probe.engine.as_deref(), Some("tcp_rtt"));
     }
 
     #[test]

@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 use yabs_core::bench_model::DiskAdaptiveProfile;
 use yabs_core::metric::{Metric, UnavailReason};
 
-const SAFE_RESERVE_MIB: u64 = 128;
 const MIN_FILE_MIB: u64 = 4;
 const SLOW_MAX_FILE_MIB: u64 = 32;
 
@@ -19,20 +18,12 @@ pub struct DiskEstimate {
     pub read_iops: Option<f64>,
 }
 
-pub fn can_fit_disk_workload(free_mib: u64) -> bool {
-    max_file_size(free_mib) >= MIN_FILE_MIB
-}
-
-fn max_file_size(free_mib: u64) -> u64 {
-    (free_mib / 2).min(free_mib.saturating_sub(SAFE_RESERVE_MIB))
-}
-
 pub(super) fn select_profile(
     estimate: DiskEstimate,
     requested_mib: u64,
     explicit: bool,
     audit: bool,
-    free_mib: u64,
+    max_safe_mib: u64,
 ) -> DiskAdaptiveProfile {
     let (speed_class, adaptive_size) = match (estimate.write_mbps, estimate.read_iops) {
         (Some(bw), Some(iops)) if bw >= 150.0 && iops >= 500.0 => {
@@ -49,12 +40,7 @@ pub(super) fn select_profile(
     } else {
         requested_mib.min(adaptive_size)
     };
-    let limit = max_file_size(free_mib);
-    let actual_mib = if limit >= MIN_FILE_MIB {
-        selected.min(limit)
-    } else {
-        0
-    };
+    let actual_mib = selected.min(max_safe_mib);
     DiskAdaptiveProfile {
         requested_mib,
         low_ram_scaled_from_mib: None,
@@ -83,6 +69,11 @@ fn small_working_set(write_mbps: Option<f64>) -> u64 {
 }
 
 pub fn probe_storage(workdir: &Path, seed: u64) -> DiskEstimate {
+    if !yabs_pal::storage::DiskSpace::at(workdir).is_ok_and(|space| space.skip_reason().is_none())
+        || yabs_pal::storage::is_tmpfs(workdir)
+    {
+        return DiskEstimate::default();
+    }
     let probe = workdir.join("probe.bin");
     let result = do_probe(&probe, seed, open_direct_rw, |file, buf, offset, _| {
         read_exact_at(file, buf, offset)
@@ -148,11 +139,10 @@ mod tests {
         let profile = select_profile(slow, 256, false, false, 4096);
         assert_eq!(profile.actual_mib, 32);
         assert!(profile.adaptive_downscaled && !profile.space_limited);
-        let profile = select_profile(slow, 256, true, true, 180);
+        let profile = select_profile(slow, 256, true, true, 52);
         assert_eq!(profile.actual_mib, 52);
         assert!(!profile.adaptive_downscaled && profile.space_limited);
-        assert!(!can_fit_disk_workload(80));
-        assert_eq!(select_profile(slow, 256, false, false, 80).actual_mib, 0);
+        assert_eq!(select_profile(slow, 256, false, false, 0).actual_mib, 0);
     }
 
     #[test]

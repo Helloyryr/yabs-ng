@@ -400,6 +400,26 @@ mod tests {
         assert_eq!(report.sustained_ops_p50, Metric::Measured(1000.0));
         assert_eq!(report.sustained_ops_p05, Metric::default());
     }
+
+    #[test]
+    fn missing_or_denied_psi_and_proc_stat_remain_unmeasured_after_aggregation() {
+        for reason in [Metric::Unavailable(UnavailReason::KernelUnexposed), Metric::PermissionDenied] {
+            let samples = (0..8).map(|_| TelemetrySample {
+                psi_cpu_some_us: reason,
+                psi_mem_some_us: reason,
+                psi_io_some_us: reason,
+                steal_pct: reason.map(|value| value as f64),
+                ..sample(1000)
+            }).collect();
+            let report = summarize(samples, false, Metric::default(), false);
+            let absent = reason.map(|value| value as f64);
+            assert_eq!(report.summary.psi_cpu_some_pct, absent);
+            assert_eq!(report.summary.psi_mem_some_pct, absent);
+            assert_eq!(report.summary.psi_io_some_pct, absent);
+            assert_eq!(report.summary.avg_steal_pct, absent);
+            assert!(report.sustained_ops_p50.value().is_some());
+        }
+    }
 }
 
 #[cfg(test)]

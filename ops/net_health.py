@@ -1,5 +1,6 @@
 """Probe all built-in endpoints and summarize their reachability in Markdown."""
 import argparse
+from html import escape
 import json
 from pathlib import Path
 import subprocess
@@ -43,7 +44,11 @@ def probe(binary, out, label, nodes):
 
 
 def needs_retry(node):
-    return node is None or (node.get("rtt_ms") is None and node["status"] in {"Timeout", "NodeUnreachable"})
+    return node is None or (
+        not available(node) and node.get("status", "").lower() in {
+            "timeout", "connectionrefused", "nodeunreachable", "unreachable", "failed"
+        }
+    )
 
 
 def available(node):
@@ -71,10 +76,31 @@ def assess(catalog, first, retry):
     if reached == 0:
         reasons.append("All built-in HTTP(S) endpoints were unavailable.")
     if persistent * 5 > len(regional) * 3:
-        reasons.append("More than 60% of the regional iperf3 endpoints were unreachable on both attempts.")
+        reasons.append("More than 60% of the regional iperf3 endpoints produced no throughput on both attempts.")
     if incomplete:
         reasons.append(f"{incomplete} endpoints did not produce all required observations.")
     return reached, len(http), persistent, len(regional), rows, reasons
+
+
+def failure_detail(node):
+    directions = [
+        f"{label} {node[key].replace('_', ' ')}"
+        for label, key in (("send", "send_failure"), ("recv", "recv_failure"))
+        if node.get(key)
+    ]
+    if directions:
+        return "; ".join(directions)
+    status = node.get("status", "").lower()
+    connected = node.get("rtt_ms") is not None
+    if status == "connectionrefused":
+        return "connection refused"
+    if status == "timeout":
+        return "transfer timed out" if connected else "TCP probe timed out"
+    if status in {"nodeunreachable", "unreachable", "failed"}:
+        return "transfer failed after TCP handshake" if connected else "TCP connect failed (no RTT)"
+    if status == "busy":
+        return "endpoint busy"
+    return "no probe result" if not node else "—"
 
 
 def render_summary(assessment):
@@ -82,9 +108,9 @@ def render_summary(assessment):
     lines = [
         "## Built-in network endpoint health", "",
         f"- HTTP(S) with a measured transfer: **{reached}/{http_total}**",
-        f"- Regional iperf3 unreachable on both attempts: **{persistent}/{regional_total}**",
-        "", "| Region | Provider | Protocol | TCP RTT | Send | Recv | Status |",
-        "| --- | --- | --- | ---: | ---: | ---: | --- |",
+        f"- Regional iperf3 unavailable on both attempts: **{persistent}/{regional_total}**",
+        "", "| Region | Provider | Endpoint | Protocol | TCP RTT | Send | Recv | Status | Detail |",
+        "| --- | --- | --- | --- | ---: | ---: | ---: | --- | --- |",
     ]
 
     def measurement(node, field, unit):
@@ -93,18 +119,25 @@ def render_summary(assessment):
 
     for configured, node, failed_twice, retried in rows:
         status = (node or {}).get("status", "not tested")
-        status = {"Busy": "busy", "NodeUnreachable": "unreachable", "Timeout": "timeout"}.get(status, status)
+        status = {
+            "Busy": "busy", "ConnectionRefused": "unreachable",
+            "NodeUnreachable": "unreachable", "Timeout": "timeout",
+        }.get(status, status)
+        if status == "unreachable" and node.get("rtt_ms") is not None:
+            status = "failed"
         if failed_twice:
             status += " twice"
         elif retried:
             status += " on retry"
         node = node or {}
+        _, _, host, port = endpoint_key(configured)
+        endpoint = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
         cells = [
-            configured["region"], configured["provider"], configured["protocol"],
+            configured["region"], configured["provider"], endpoint, configured["protocol"],
             measurement(node, "rtt_ms", "ms"), measurement(node, "send_mbps", "Mbps"),
-            measurement(node, "recv_mbps", "Mbps"), status,
+            measurement(node, "recv_mbps", "Mbps"), status, failure_detail(node),
         ]
-        lines.append("| " + " | ".join(cell.replace("|", "\\|") for cell in cells) + " |")
+        lines.append("| " + " | ".join(escape(" ".join(cell.split())).replace("|", "&#124;") for cell in cells) + " |")
     lines.extend(["", *(f"- {reason}" for reason in reasons), ""])
     return "\n".join(lines)
 
@@ -126,8 +159,10 @@ def main():
         node for node in regional if needs_retry(first.get(endpoint_key(node)))
     ])
     assessment = assess(catalog, first, retry)
+    summary = render_summary(assessment)
     with args.summary.open("a", encoding="utf-8") as output:
-        output.write(render_summary(assessment))
+        output.write(summary)
+    print(summary, end="")
     return int(bool(assessment[-1]))
 
 

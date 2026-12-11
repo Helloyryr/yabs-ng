@@ -69,6 +69,17 @@ fn http_measurement(address: SocketAddr) -> NetworkBenchResult {
 }
 
 #[test]
+fn closed_loopback_port_records_connection_refused() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    assert!(matches!(
+        probe_rtt("127.0.0.1", address.port(), IpFamily::Ipv4Only, Instant::now() + Duration::from_secs(1)),
+        Err(NodeFailure::ConnectionRefused)
+    ));
+}
+
+#[test]
 fn built_in_http_records_five_connects_and_measured_download() {
     let (address, server) = mock_server(200, false);
     let report = http_measurement(address);

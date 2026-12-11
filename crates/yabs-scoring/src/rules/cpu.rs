@@ -1,4 +1,4 @@
-use super::{fmt_opt_pct, Findings, RatingContext};
+use super::{fmt_opt_pct, pressure_unobservable, Findings, RatingContext};
 use crate::thresholds::cpu_grade;
 use yabs_core::rating::{Grade, HealthStatus, SubScore};
 
@@ -26,6 +26,14 @@ pub(super) fn evaluate(
         .map_or(HealthStatus::Pass, |signal| signal.2);
     let mut cpu_warn = contention == HealthStatus::Warn;
     let mut cpu_watch = contention == HealthStatus::Watch || ctx.unoptimized_cpu || ctx.single_score <= 0.0;
+    if ctx.single_score > 0.0
+        && pressure_unobservable(tel.psi_cpu_some_pct)
+        && ![tel.idle_cpu_psi_pct, tel.single_core_cpu_psi_pct, tel.multi_core_cpu_psi_pct]
+            .into_iter().flatten().any(|pressure| pressure.value().is_some())
+    {
+        cpu_watch = true;
+        watches.push("System CPU PSI unavailable; contention verification is limited".into());
+    }
     if ctx.multi_core_capped {
         cpu_watch = true;
         watches.push("Multi-core CPU benchmark did not complete (wall-clock cap reached)".into());

@@ -5,6 +5,7 @@ mod net;
 mod verdict;
 
 use yabs_core::rating::{ScoreScale, Scorecard, StabilityTelemetry, Verdict};
+use yabs_core::metric::{Metric, UnavailReason};
 
 pub struct RatingContext<'a> {
     pub scale: ScoreScale,
@@ -59,6 +60,13 @@ fn fmt_opt_pct(v: Option<f64>) -> String {
         Some(x) => format!("{x:.1}%"),
         None => "N/A".to_string(),
     }
+}
+
+fn pressure_unobservable(pressure: Metric<f64>) -> bool {
+    matches!(
+        pressure,
+        Metric::PermissionDenied | Metric::Unavailable(UnavailReason::KernelUnexposed)
+    )
 }
 
 pub fn evaluate_context(ctx: &RatingContext<'_>) -> Verdict {

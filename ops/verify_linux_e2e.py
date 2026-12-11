@@ -106,8 +106,36 @@ def verify_arm64(out):
     print(f"ARM64 dispatch: NEON, {expected_sha}")
 
 
+def verify_disk_safety(out):
+    low = report_contract(out, "low-disk")
+    reason = low["disk"]["skipped_reason"]
+    require("insufficient free disk space" in reason and "preserving 128.0 MiB" in reason, reason)
+    require(low["preflight"]["skip_disk"] and low["preflight"]["disk_test_size_mb"] == 0,
+            "low-space preflight did not skip")
+    require(any(reason in note for note in low["preflight"]["notes"]), "missing low-space note")
+    require(not low["disk"]["blocks"] and not any(
+        stage["stage"] == "disk_probe" for stage in low["timings"]["stages"]
+    ), "low-space test issued a disk probe or workload")
+    require(low["verdict"]["scorecard"]["disk"]["health"].lower() == "skip", "low-space disk was graded")
+    print(f"300 MiB tmpfs: {reason}")
+
+    resized = report_contract(out, "resized-disk")
+    disk = resized["disk"]
+    profile = disk["adaptive_profile"]
+    require(profile["requested_mib"] == 2048 and profile["actual_mib"] == 320
+            and profile["space_limited"], "explicit size did not respect the half-free limit")
+    require(resized["preflight"]["disk_test_size_mb"] == 320
+            and any("reduced 2048 MiB to 320 MiB" in note for note in resized["preflight"]["notes"]),
+            "missing resize disclosure")
+    require(disk["blocks"] and not disk["direct_io_effective"]
+            and resized["verdict"]["scorecard"]["disk"]["health"].lower() == "watch",
+            "tmpfs workload must complete as ungraded buffered I/O")
+    print("640 MiB tmpfs: explicit 2048 MiB request limited to 320 MiB")
+
+
 def main():
-    checks = {"full": verify_full, "constrained": verify_constrained, "arm64": verify_arm64}
+    checks = {"full": verify_full, "constrained": verify_constrained, "arm64": verify_arm64,
+              "disk-safety": verify_disk_safety}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=checks)
     parser.add_argument("out", type=Path)

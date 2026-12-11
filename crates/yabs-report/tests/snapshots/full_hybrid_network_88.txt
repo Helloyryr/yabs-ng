@@ -5,6 +5,6 @@
   EU-West │ Clouvider             │    failed │ 530 Mbps │   -- │  87.0 ms │ partial
   US-East │ Leaseweb              │        -- │       -- │   -- │  32.0 ms │ busy
   AP-East │ Leaseweb              │        -- │       -- │   -- │ 194.0 ms │ timeout
-  US-West │ Clouvider             │  476 Mbps │ 810 Mbps │   -- │  55.0 ms │ ok
-  SA-BR   │ Edgoo                 │        -- │       -- │   -- │       -- │ unreachable
+  US-West │ Clouvider             │        -- │       -- │   -- │  55.0 ms │ failed
+  US-East │ Clouvider             │        -- │       -- │   -- │       -- │ unreachable
 

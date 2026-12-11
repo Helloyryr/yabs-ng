@@ -24,6 +24,57 @@ fn linux_report() -> ReportV1 {
 }
 
 #[test]
+fn unredacted_host_kernel_and_manifest_text_cannot_inject_html_or_svg() {
+    let mut report = linux_report();
+    report.envelope.redacted = false;
+    report.system.host.hostname = "<script>alert(1)</script>".into();
+    report.envelope.kernel_release = "\"><svg onload=alert(1)>".into();
+    report.system.kernel_release = report.envelope.kernel_release.clone();
+    report.envelope.timestamp_utc = "{{NET_SECTION}}".into();
+    report.network.nodes = vec![NetworkNodeProbe {
+        engine: Some("https".into()),
+        region: "East & West <script>alert(1)</script>".into(),
+        provider: "O'Reilly\"><svg onload=alert(1)>".into(),
+        recv_mbps: Some(1.0),
+        status: "ok".into(),
+        ..Default::default()
+    }];
+    let html = render_html(&report);
+    assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt; /"));
+    assert!(html.contains("&quot;&gt;&lt;svg onload=alert(1)&gt; ("));
+    assert!(html.contains("East &amp; West &lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(html.contains("O&#39;Reilly&quot;&gt;&lt;svg onload=alert(1)&gt;"));
+    assert!(html.contains("Audit Report · {{NET_SECTION}}</title>"));
+    for raw in ["<script", "<svg onload", "\"><svg onload", "East & West", "O'Reilly"] {
+        assert!(!html.contains(raw), "{raw} escaped its text context");
+    }
+    assert!(html.contains("<svg"));
+}
+
+#[test]
+fn cgroup_quota_and_missing_psi_render_without_measured_zeros() {
+    let mut report = linux_report();
+    report.stability.psi_cpu_some_pct = Metric::Unavailable(UnavailReason::KernelUnexposed);
+    report.stability.psi_mem_some_pct = Metric::PermissionDenied;
+    report.stability.psi_io_some_pct = Metric::Unavailable(UnavailReason::KernelUnexposed);
+    report.envelope.cgroup_cpu_quota = Some(1.0);
+    for output in audit_formats(&report) {
+        assert!(output.contains("1.00 vCPU"));
+        assert!(output.contains("System CPU PSI"));
+        assert!(output.contains("N/A (not exposed)"));
+        assert!(output.contains("N/A (permission denied)"));
+        assert!(!output.contains("System CPU PSI 0.0%"));
+        assert!(!output.contains("System Mem PSI 0.0%"));
+    }
+
+    report.envelope.cgroup_cpu_quota = None;
+    report.system.virt.layers.as_mut().unwrap().resource_controls.cgroup_cpu_unlimited = Some(true);
+    let [audit, html, markdown] = audit_formats(&report);
+    assert!(audit.contains("no CPU quota") && markdown.contains("no CPU quota"));
+    assert!(html.contains("<th>Cgroup CPU Quota</th><td class=\"mono\">unlimited</td>"));
+}
+
+#[test]
 fn capped_cpu_memory_and_disk_agree_across_report_formats() {
     let mut report = linux_report();
     report.cpu.duration_secs = 30;
@@ -138,6 +189,57 @@ fn network_failover_keeps_protocol_and_direction_labels_consistent_in_all_format
             assert!(!output.contains("NodeUnreachable") && !output.contains("Busy"));
         }
         assert!(render_html(&report).contains("N/A (not configured)"));
+    }
+}
+
+#[test]
+fn hybrid_reports_keep_protocols_and_spaced_columns_when_all_iperf_nodes_fail() {
+    let mut report = linux_report();
+    report.network = NetworkBenchResult {
+        nodes: vec![NetworkNodeProbe {
+            region: "Global".into(), provider: "Cloudflare (anycast)".into(),
+            engine: Some("https".into()), status: "ok".into(), reachable: true,
+            send_mbps: Some(1400.0), recv_mbps: Some(1600.0), rtt_ms: Some(9.0),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    report.network.nodes.extend([
+        ("US-East", "Busy", Some(32.0)),
+        ("AP-East", "Timeout", None),
+        ("EU-West", "NodeUnreachable", Some(194.0)),
+        ("US-West", "NodeUnreachable", None),
+        ("SA-BR", "Busy", Some(95.0)),
+    ].into_iter().map(|(region, status, rtt_ms)| NetworkNodeProbe {
+        region: region.into(), provider: "Clouvider".into(),
+        engine: Some("iperf3".into()), status: status.into(), rtt_ms,
+        ..Default::default()
+    }));
+    for http_succeeded in [true, false] {
+        if !http_succeeded {
+            let primary = &mut report.network.nodes[0];
+            primary.send_mbps = None;
+            primary.recv_mbps = None;
+            primary.status = "Timeout".into();
+            primary.reachable = false;
+            report.network.unverified = Some(true);
+        }
+        let [audit, html, markdown] = audit_formats(&report);
+        for text in [&audit, &markdown] {
+            assert!(text.contains("Mode: Net-Hybrid"));
+            let network = text.split_once("▸ NETWORK THROUGHPUT (HTTP(S) / iperf3)").unwrap().1;
+            let table = network.split_once("▸ FINAL VERDICT").unwrap().0;
+            let rows: Vec<_> = table.lines().filter(|line| line.contains('│')).collect();
+            assert_eq!(rows.len(), 7);
+            assert!(rows[0].contains("│ Provider"), "{table}");
+            assert!(table.contains("─┼─"));
+            assert!(rows.iter().all(|line| yabs_report::style::visible_width(line) <= 88));
+            assert!(rows.iter().any(|line| line.contains("EU-West") && line.ends_with("│ failed")));
+            assert!(!table.contains("transfer failed"));
+        }
+        assert!(html.contains("Net-Hybrid") && html.contains("<td>failed</td>"));
+        assert!(!html.contains("transfer failed"));
+        assert!(html.contains("<th class=\"num\">Send</th>"));
     }
 }
 

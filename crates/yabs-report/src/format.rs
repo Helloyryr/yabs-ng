@@ -139,7 +139,7 @@ pub(crate) fn network_mode(report: &ReportV1) -> &'static str {
         if uploaded { "Local-GB (GB-Upload)" } else { "Offline-First (No-Upload)" }
     } else if report.network.used_iperf3() && report.network.used_http() {
         if uploaded { "Net-Hybrid (GB-Upload)" } else { "Net-Hybrid" }
-    } else if report.network.used_iperf3() {
+    } else if report.network.used_iperf3() && report.network.has_throughput() {
         if uploaded { "Net-iperf3 (GB-Upload)" } else { "Net-iperf3 (No-Upload)" }
     } else if report.network.has_throughput() {
         "Net-HTTP(S)"
@@ -148,6 +148,10 @@ pub(crate) fn network_mode(report: &ReportV1) -> &'static str {
     } else {
         "Net-RTT (No-Upload)"
     }
+}
+
+pub(crate) fn show_network_throughput(network: &NetworkBenchResult) -> bool {
+    network.has_throughput() || (network.used_http() && network.used_iperf3())
 }
 
 pub(crate) fn official_result_link(url: &str) -> String {
@@ -230,7 +234,8 @@ pub(crate) fn net_status(node: &NetworkNodeProbe) -> &'static str {
         status if status.starts_with("partial") => "partial",
         "Busy" | "busy" => "busy",
         "Timeout" | "timeout" => "timeout",
-        _ if has_rtt => "transfer failed",
+        "Failed" | "failed" => "failed",
+        _ if has_rtt => "failed",
         _ => "unreachable",
     }
 }
