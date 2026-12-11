@@ -903,9 +903,11 @@ name = "yabs-cli"
 version = "0.9.3-dev"
 dependencies = [
  "clap",
+ "flate2",
  "libc",
  "serde",
  "serde_json",
+ "ureq",
  "yabs-bench",
  "yabs-core",
  "yabs-pal",
@@ -946,6 +948,7 @@ name = "yabs-report"
 version = "0.9.3-dev"
 dependencies = [
  "libc",
+ "serde",
  "serde_json",
  "unicode-width",
  "yabs-core",

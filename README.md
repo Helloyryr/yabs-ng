@@ -91,7 +91,7 @@ yabs-ng run --max-duration 45 --disk-size 128
    - 离线也可采集本地 TCP 拥塞算法（`bbr` / `cubic`）、qdisc、MTU 与双栈路由。
    - 内置 HTTP(S) 首先用 Cloudflare Anycast 测上传和下载。主源双向完成后结束 HTTP(S) 探测。主源失败或只测得单向时，按顺序尝试 Hetzner Falkenstein、Vultr Los Angeles 和 OVHcloud Roubaix 的公开下载端点。备用源只提供下载，报告会标注 `download-only fallback (upload not configured)`，并按来源分别记录已测方向。
    - 双栈 HTTP(S) 优先尝试 IPv6，握手 250 毫秒未完成就并发尝试 IPv4。同一轮测速会记住已成功回退的地址族。
-   - `--net` / `--full` 优先复用本机可用的 `iperf3`。缺失时，Linux 尝试使用系统包管理器静默安装（需要 root 或免密 `sudo -n`），macOS 尝试使用当前用户的 Homebrew。Debian/Ubuntu 优先选择仅客户端包，并为旧版预置禁启守护进程。安装后清理相关服务的运行状态和开机启用配置。
+   - `--net` / `--full` 优先复用本机可用的 `iperf3`。缺失时，Linux 尝试使用系统包管理器静默安装（需要 root 或免密 `sudo -n`），macOS 尝试使用当前用户的 Homebrew。Debian/Ubuntu 优先选择仅客户端包，并为旧版预置禁启守护进程。安装后清理相关服务的运行状态和开机启用配置。安装预算上限为 60 秒，并受整次运行的剩余墙钟预算约束。
    - 使用 `--no-auto-install` 或 `YABS_NO_AUTO_INSTALL=1` 禁止改动系统软件包。普通 Quick、`--offline` / `--skip-net` 和 `--rtt-only` 均不启动安装器。独立的 `--fetch-tools` 仍按已有的签名和 SHA256 策略工作。无法获取 `iperf3` 时保留内置 HTTP(S) 测速，并在报告中说明原因。
    - 使用 `iperf3` 时默认尝试所有配置区域。可用 `--reduce-net` 缩减覆盖，或用 `--net-manifest <本地JSON或HTTPS>` 指定其他节点。公网节点全部不可用时，网络验收状态为 `UNVERIFIED`。`yabs-ng net-catalog` 可离线导出内置清单。自定义 `iperf3` 节点可通过 `port` 和可选 `port_max` 指定端口池，明确返回 busy 时最多尝试三个不同端口。
 6. **综合评级与落地建议（`VERDICT`）**
@@ -99,6 +99,18 @@ yabs-ng run --max-duration 45 --disk-size 128
    - 只要检测到活跃超售争抢、高测量方差或存储严重尾延迟，立即动态降级并给出明确的生产部署建议。
 
 ---
+
+## 在线报告分享
+
+`--net` 和联网的 `--full` 默认把脱敏 JSON 和 88 列终端快照上传到 `https://yabs-ng.vps-craft.com`。终端会显示 `Share URL`，例如 `https://yabs-ng.vps-craft.com/s/<id>`。持有链接的人可以读取报告。删除令牌只显示在 stderr，保留令牌即可向 `/api/v1/reports/<id>` 发送带 `Authorization: Bearer <token>` 的 DELETE 请求。
+
+- `--offline` / `--skip-net` 优先关闭联网和分享。未显式启用网络时，默认 Quick 与单独 `--audit` 同样保持离线。
+- `--no-upload`、`YABS_NO_UPLOAD=1` 或 `YABS_SHARE=0` 关闭报告分享，保留已启用的网络测速。Geekbench 的 `--upload` 控制独立的官方上传。
+- `--share-endpoint <URL>` 覆盖 `YABS_SHARE_ENDPOINT`。自托管可以提供 HTTPS Origin 或完整的 `/api/v1/reports` 地址。测试可使用数字环回地址的 HTTP，例如 `http://127.0.0.1:8080`。
+- `--no-redact` 仅作用于本地输出。共享副本重新脱敏，排除本地报告目录与文件链接，并在成功时提示 `Shared copy redacted`。
+- 上传使用 gzip，经 DNS/TCP 短超时和最多 6 秒的总预算约束，也服从整次运行墙钟预算。服务暂停、限流或连接失败时保留本地报告和原有退出码。`--json-out -` 仍只在 stdout 输出报告 JSON，分享状态走 stderr。
+- 网页的 88 列 ANSI 快照与本地渲染使用同一套分段函数和配色。短报告直接展示，完整 Audit 报告可按模块切换。终端的宽度、ASCII 或颜色选项仍由本地 CLI 控制。
+
 
 ## 安装方式
 

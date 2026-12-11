@@ -5,6 +5,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const SYSTEM_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
+const INSTALL_LIMIT: Duration = Duration::from_secs(60);
 const CLEANUP_TIME: Duration = Duration::from_secs(5);
 const VERSION_TIME: Duration = Duration::from_secs(1);
 const DEBCONF: &[u8] = b"iperf3 iperf3/start_daemon boolean false\n";
@@ -221,6 +222,7 @@ fn run_quiet(mut command: Command, input: Option<&[u8]>, deadline: Instant) -> b
 }
 
 pub(super) fn install_iperf3(window: Duration) -> Result<(PathBuf, &'static str), &'static str> {
+    let window = window.min(INSTALL_LIMIT);
     let deadline = Instant::now() + window;
     let root = unsafe { libc::geteuid() == 0 };
     match std::env::consts::OS {

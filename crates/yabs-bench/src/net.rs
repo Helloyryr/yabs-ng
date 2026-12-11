@@ -24,6 +24,12 @@ pub enum IpFamily {
     Ipv6Only,
 }
 
+/// A direct HTTP agent with bounded DNS and connect time, dual-stack fallback,
+/// TLS validation, and no automatic redirects.
+pub fn bounded_http_agent(timeout: Duration, family: IpFamily) -> ureq::Agent {
+    http::agent(timeout, &Dialer::default().with_family(family))
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct NetBenchConfig {
     pub offline: bool,

@@ -140,13 +140,13 @@ pub(crate) fn network_mode(report: &ReportV1) -> &'static str {
     } else if report.network.used_iperf3() && report.network.used_http() {
         if uploaded { "Net-Hybrid (GB-Upload)" } else { "Net-Hybrid" }
     } else if report.network.used_iperf3() && report.network.has_throughput() {
-        if uploaded { "Net-iperf3 (GB-Upload)" } else { "Net-iperf3 (No-Upload)" }
+        if uploaded { "Net-iperf3 (GB-Upload)" } else { "Net-iperf3" }
     } else if report.network.has_throughput() {
         "Net-HTTP(S)"
     } else if uploaded {
         "Net-RTT (GB-Upload)"
     } else {
-        "Net-RTT (No-Upload)"
+        "Net-RTT"
     }
 }
 

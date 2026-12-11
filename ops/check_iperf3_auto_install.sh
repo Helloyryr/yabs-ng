@@ -92,7 +92,7 @@ for distro in ubuntu alpine; do
         -v "$binary:/cli/yabs-ng:ro" -v "$work:/test:ro" -v "$work/out:/out" \
         "$@" "$image" sh -eu -c '
             if command -v iperf3 >/dev/null; then exit 1; fi
-            set -- --skip-disk --skip-mem --cpu-secs 1 --net-manifest /test/net.json \
+            set -- --skip-disk --skip-mem --cpu-secs 1 --no-upload --net-manifest /test/net.json \
                 --color never --no-html --no-md --json-out /out/result.json
             case "$DISTRO" in
                 ubuntu) /cli/yabs-ng run --net "$@" ;;
@@ -170,7 +170,7 @@ for scenario in offline disabled env-disabled rtt-only failed nonroot; do
                 env-disabled) export YABS_NO_AUTO_INSTALL=1 ;;
                 rtt-only) set -- "$@" --rtt-only ;;
             esac
-            /cli/yabs-ng run "$@" --skip-disk --skip-mem --cpu-secs 1 --color never \
+            /cli/yabs-ng run "$@" --skip-disk --skip-mem --cpu-secs 1 --no-upload --color never \
                 --no-html --no-md --json-out /out/mock.json >/out/mock.txt
             if command -v iperf3 >/dev/null; then exit 1; fi
         '

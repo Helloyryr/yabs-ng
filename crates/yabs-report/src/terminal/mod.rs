@@ -7,13 +7,15 @@ mod tests;
 
 use crate::format::{format_utc_banner_time, network_mode, resolve_run_profile};
 use crate::style::{
-    detect_color_enabled, detect_terminal_width, ColorMode, Styler, MAX_RENDER_WIDTH,
+    detect_color_enabled, detect_terminal_width, visible_width, ColorMode, Styler, TerminalPalette, TERMINAL_PALETTE, MAX_RENDER_WIDTH,
     MIN_RENDER_WIDTH, NARROW_MIN_WIDTH,
 };
+use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthChar;
 use yabs_core::bench_model::ReportV1;
+use yabs_core::rating::{HealthStatus, SubScore};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct RenderOptions {
     pub width: usize,
     pub color: bool,
@@ -21,7 +23,7 @@ pub struct RenderOptions {
     pub ascii: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TerminalView {
     #[default]
     Auto,
@@ -81,6 +83,123 @@ pub fn render_terminal_with_options(
     artifacts: &[(&str, String)],
     opts: RenderOptions,
 ) -> String {
+    render_sections(report, artifacts, opts).full_text()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LayoutHint {
+    Single,
+    Tabs,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TerminalSection {
+    pub id: &'static str,
+    pub label: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub badge: Option<&'static str>,
+    pub ansi: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TerminalSnapshot {
+    pub version: u8,
+    pub width: usize,
+    pub layout_hint: LayoutHint,
+    pub palette: TerminalPalette,
+    pub header_ansi: String,
+    pub verdict_ansi: String,
+    pub sections: Vec<TerminalSection>,
+    pub full_ansi: String,
+}
+
+struct RenderedSections {
+    width: usize,
+    header: String,
+    details: Vec<TerminalSection>,
+    verdict: String,
+    timing: String,
+    footer: String,
+}
+
+impl RenderedSections {
+    fn full_text(&self) -> String {
+        let mut text = self.header.clone();
+        for section in &self.details {
+            text.push_str(&section.ansi);
+        }
+        text.push_str(&self.verdict);
+        text.push_str(&self.timing);
+        text.push_str(&self.footer);
+        text
+    }
+}
+
+/// Render a share snapshot from an already redacted report, using the same
+/// section renderers as stdout and omitting local artifact paths.
+pub fn render_terminal_view(report: &ReportV1, opts: RenderOptions) -> TerminalSnapshot {
+    let mut rendered = render_sections(report, &[], opts);
+    let full_ansi = rendered.full_text();
+    rendered.details.retain(|section| {
+        !section.ansi.trim().is_empty()
+            && match section.id {
+                "memory" => report.memory.is_some(),
+                "disk" => !report.preflight.skip_disk,
+                "network" => !report.network.offline_skipped,
+                _ => true,
+            }
+    });
+    let effective_sections = rendered.details.len();
+    let timing = rendered.timing + &rendered.footer;
+    if !timing.trim().is_empty() {
+        rendered.details.push(TerminalSection {
+            id: "timing",
+            label: "Timing",
+            badge: None,
+            ansi: timing,
+        });
+    }
+    let layout_hint = if effective_sections <= 3 || full_ansi.lines().count() <= 45 {
+        LayoutHint::Single
+    } else {
+        LayoutHint::Tabs
+    };
+    TerminalSnapshot {
+        version: 1,
+        width: rendered.width,
+        layout_hint,
+        palette: TERMINAL_PALETTE,
+        header_ansi: rendered.header,
+        verdict_ansi: rendered.verdict,
+        sections: rendered.details,
+        full_ansi,
+    }
+}
+
+/// Keep a fitting share URL intact on narrow screens by putting it below its
+/// label when it cannot fit beside it.
+pub fn render_share_status(label: &str, value: &str, opts: RenderOptions) -> String {
+    use std::fmt::Write;
+    let width = opts.width.clamp(NARROW_MIN_WIDTH, MAX_RENDER_WIDTH);
+    let prefix = format!("  {label} : ");
+    let mut out = String::new();
+    if visible_width(&prefix) + visible_width(value) <= width {
+        let _ = writeln!(out, "{prefix}{value}");
+    } else {
+        let _ = writeln!(out, "{}", prefix.trim_end());
+        for line in primitives::wrap_plain_text(value, width - 2, width - 2) {
+            let _ = writeln!(out, "  {line}");
+        }
+    }
+    if opts.ascii { ascii_report(&out) } else { out }
+}
+
+fn render_sections(
+    report: &ReportV1,
+    artifacts: &[(&str, String)],
+    opts: RenderOptions,
+) -> RenderedSections {
     let compact = opts.width < MIN_RENDER_WIDTH;
     let width = if compact {
         opts.width.max(NARROW_MIN_WIDTH)
@@ -88,7 +207,6 @@ pub fn render_terminal_with_options(
         opts.width.clamp(MIN_RENDER_WIDTH, MAX_RENDER_WIDTH)
     };
     let st = Styler::new(opts.color && !opts.ascii);
-    let mut out = String::with_capacity(4096);
 
     let env = &report.envelope;
     let cpu = &report.cpu;
@@ -113,19 +231,53 @@ pub fn render_terminal_with_options(
         privacy_str,
     };
 
-    sections::system::render_banner(&mut out, report, &ctx);
-    if full_audit {
-        sections::system::render_envelope(&mut out, report, &ctx);
-        sections::compute::render_cpu(&mut out, report, &ctx);
-        sections::compute::render_memory(&mut out, report, &ctx);
-        sections::io::render_disk(&mut out, report, &ctx);
-        sections::io::render_network(&mut out, report, &ctx);
-        sections::verdict::render_verdict_and_footer(&mut out, report, artifacts, &ctx);
+    let render = |renderer: fn(&mut String, &ReportV1, &RenderCtx)| {
+        let mut text = String::new();
+        renderer(&mut text, report, &ctx);
+        if opts.ascii { ascii_report(&text) } else { text }
+    };
+    let mut footer = String::new();
+    let (details, verdict, timing) = if full_audit {
+        let card = &report.verdict.scorecard;
+        let section = |id, label, score: Option<&SubScore>, renderer| TerminalSection {
+            id,
+            label,
+            badge: score.filter(|score| score.health != HealthStatus::Skip).map(SubScore::status_label),
+            ansi: render(renderer),
+        };
+        sections::verdict::render_artifacts(&mut footer, artifacts, &ctx);
+        (
+            vec![
+                section("system", "System", None, sections::system::render_envelope),
+                section("cpu", "CPU", Some(&card.cpu), sections::compute::render_cpu),
+                section("memory", "Memory", Some(&card.memory), sections::compute::render_memory),
+                section("disk", "Disk", Some(&card.disk), sections::io::render_disk),
+                section("network", "Network", Some(&card.network), sections::io::render_network),
+            ],
+            render(sections::verdict::render_verdict),
+            render(sections::verdict::render_timing),
+        )
     } else {
-        simple::render(&mut out, report, artifacts, &ctx);
+        simple::render_footer(&mut footer, artifacts, &ctx);
+        (
+            vec![TerminalSection {
+                id: "summary",
+                label: "Performance Summary",
+                badge: None,
+                ansi: render(simple::render_summary),
+            }],
+            render(simple::render_verdict),
+            render(simple::render_timing),
+        )
+    };
+    RenderedSections {
+        width,
+        header: render(sections::system::render_banner),
+        details,
+        verdict,
+        timing,
+        footer: if opts.ascii { ascii_report(&footer) } else { footer },
     }
-
-    if opts.ascii { ascii_report(&out) } else { out }
 }
 
 fn ascii_report(text: &str) -> String {

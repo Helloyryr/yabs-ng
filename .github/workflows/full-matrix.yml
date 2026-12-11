@@ -203,7 +203,7 @@ jobs:
           bench_args=(run --full --audit --color never --disk-dir /work
                       --json-out /out/report.json --html-out /out/report.html --md-out /out/report.md)
           if [[ "$LIVE_NET" == true ]]; then
-            bench_args+=(--net --reduce-net)
+            bench_args+=(--net --reduce-net --no-upload)
           else
             docker_args+=(--network none)
             bench_args+=(--offline)

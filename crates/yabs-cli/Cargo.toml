@@ -9,6 +9,8 @@ name = "yabs-ng"
 path = "src/main.rs"
 
 [dependencies]
+ureq.workspace = true
+flate2.workspace = true
 clap.workspace = true
 libc.workspace = true
 serde.workspace = true

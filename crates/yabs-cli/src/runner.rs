@@ -54,6 +54,8 @@ fn run(args: RunArgs) -> ExitCode {
         net,
         offline,
         no_auto_install,
+        no_upload,
+        share_endpoint,
         max_duration,
         net_manifest,
         reduce_net,
@@ -95,6 +97,7 @@ fn run(args: RunArgs) -> ExitCode {
     let profile_name = format_run_profile(full, gb, cpu_secs.is_some() || disk_mb.is_some() || threads.is_some());
     let effective_net = !offline && (net || full);
     let offline_net = !effective_net;
+    let share_mode = crate::share::ShareMode::from_run(offline, effective_net, no_upload, share_endpoint);
     if offline_net && (fetch_tools || gb.is_some() || upload) {
         eprintln!("[yabs-ng] --fetch-tools, --gb and --upload require network opt-in with --net or --full");
         return ExitCode::from(2);
@@ -283,8 +286,7 @@ fn run(args: RunArgs) -> ExitCode {
     // Stop provisioning early enough to leave time for benchmarks and for the
     // package manager's child-process and service cleanup.
     let install_window = need_iperf3.then(|| budget.remaining()
-        .saturating_sub(Duration::from_secs(15))
-        .min(Duration::from_secs(35)));
+        .saturating_sub(Duration::from_secs(15)));
     let resolved_tools = resolve_external_tools(&ToolResolveConfig {
         fetch_missing: fetch_tools,
         offline: offline_net,
@@ -652,6 +654,7 @@ fn run(args: RunArgs) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    let share_deadline = Instant::now() + budget.remaining();
     let mut report = ReportV1 {
         schema_version: REPORT_SCHEMA_VERSION.into(),
         tool_version: envelope.tool_version.clone(),
@@ -686,8 +689,9 @@ fn run(args: RunArgs) -> ExitCode {
     report.verdict = evaluate(&report);
     report.timings.total_ms = run_t0.elapsed().as_millis() as u64;
     emit_run_outputs(
-        &mut report,
+        &report,
         &cwd,
+        &disk_workdir,
         OutputOptions {
             full,
             redact_enabled,
@@ -710,6 +714,9 @@ fn run(args: RunArgs) -> ExitCode {
             color,
             fail_on_downgrade,
             show_progress,
+            share_mode,
+            share_deadline,
+            share_family: ip_family,
         },
     )
 }

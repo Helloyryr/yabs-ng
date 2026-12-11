@@ -1,6 +1,6 @@
 ╭──────────────────────────────────────────────────────────────────────────────────────╮
 │  YABS-NG v0.8.4-dev [Full · Low RAM] · Performance Instrument  2026-12-07 02:00 UTC  │
-│  Mode: Net-iperf3 (No-Upload)    │ Privacy: Redacted   │ Seed: 0x59414253            │
+│  Mode: Net-iperf3                │ Privacy: Redacted   │ Seed: 0x59414253            │
 ╰──────────────────────────────────────────────────────────────────────────────────────╯
 
 ▸ MEASUREMENT ENVELOPE (Environment & Provenance)

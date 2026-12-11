@@ -616,7 +616,7 @@ jobs:
           {"version":1,"nodes":[{"region":"Global","provider":"Cloudflare","protocol":"https","url":"https://speed.cloudflare.com/__down?bytes=8000000"}]}
           JSON
           mkdir -p "$RUNNER_TEMP/real-network"
-          YABS_WIDTH=88 dist/yabs-ng-x86_64-unknown-linux-musl run --quick --net --net-manifest "$RUNNER_TEMP/public-endpoint.json" \
+          YABS_WIDTH=88 dist/yabs-ng-x86_64-unknown-linux-musl run --quick --net --no-upload --net-manifest "$RUNNER_TEMP/public-endpoint.json" \
             --skip-disk --skip-mem --cpu-secs 2 --max-duration 25 --color never --json-out "$RUNNER_TEMP/real-network/report.json" \
             > "$RUNNER_TEMP/real-network/report.txt"
           python3 - "$RUNNER_TEMP/real-network/report.json" <<'PY'

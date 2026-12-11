@@ -41,7 +41,7 @@ def probe(binary, out, label, nodes):
         try:
             with report.open("w", encoding="utf-8") as output:
                 subprocess.run([
-                    str(binary), "run", "--net", "--skip-mem", "--skip-disk", "--cpu-secs", "2",
+                    str(binary), "run", "--net", "--no-upload", "--skip-mem", "--skip-disk", "--cpu-secs", "2",
                     "--max-duration", "70", "--net-manifest", str(manifest), "--json-out", "-",
                 ], stdout=output, check=True, timeout=80)
             records = json.loads(report.read_text(encoding="utf-8"))["network"]["nodes"]

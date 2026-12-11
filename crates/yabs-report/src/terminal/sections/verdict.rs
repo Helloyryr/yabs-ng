@@ -1,15 +1,17 @@
-use std::fmt::Write;
 use crate::format::{execution_phases, format_duration_ms};
-use crate::style::{Styler};
-use crate::terminal::primitives::{format_subscore_badge, wrap_plain_text, write_box_row, write_box_segments, write_kv_plain, write_kv_segments, write_section_header};
-use crate::terminal::table::{render_verdict_compact};
-use yabs_core::bench_model::{ReportV1, StageState};
+use crate::style::Styler;
+use crate::terminal::primitives::{
+    format_subscore_badge, write_box_row, write_box_segments, write_kv_plain, write_kv_segments,
+    write_section_header,
+};
+use crate::terminal::table::render_verdict_compact;
 use crate::terminal::RenderCtx;
+use std::fmt::Write;
+use yabs_core::bench_model::{ReportV1, StageState};
 
-pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, artifacts: &[(&str, String)], ctx: &RenderCtx) {
+pub(crate) fn render_verdict(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
     let width = ctx.width;
     let compact = ctx.compact;
-    let full_audit = ctx.full_audit;
     let st = ctx.st;
     let sep = ctx.sep.as_str();
 
@@ -67,15 +69,9 @@ pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, art
 
         for (i, w) in report.verdict.warnings.iter().enumerate() {
             let lbl = format!("Alert {:<3} : ", i + 1);
-            write_box_row(
-                out,
-                width,
-                st,
-                box_style_fn,
-                &st.bold_red(&lbl),
-                w,
-                |s| st.red(s),
-            );
+            write_box_row(out, width, st, box_style_fn, &st.bold_red(&lbl), w, |s| {
+                st.red(s)
+            });
         }
         for (i, w) in report.verdict.watches.iter().enumerate() {
             let lbl = format!("Watch {:<3} : ", i + 1);
@@ -91,15 +87,9 @@ pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, art
         }
         for (i, n) in report.verdict.notes.iter().enumerate() {
             let lbl = format!("Note {:<4} : ", i + 1);
-            write_box_row(
-                out,
-                width,
-                st,
-                box_style_fn,
-                &st.dim(&lbl),
-                n,
-                |s| st.dim(s),
-            );
+            write_box_row(out, width, st, box_style_fn, &st.dim(&lbl), n, |s| {
+                st.dim(s)
+            });
         }
         write_box_row(
             out,
@@ -112,48 +102,75 @@ pub(crate) fn render_verdict_and_footer(out: &mut String, report: &ReportV1, art
         );
         let _ = writeln!(out, "  {}", box_style_fn(&st, &format!("╰{box_border}╯")));
     }
+}
 
+pub(crate) fn render_timing(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
+    let width = ctx.width;
+    let compact = ctx.compact;
+    let st = ctx.st;
+    let sep = ctx.sep.as_str();
     // 7. EXECUTION TIMING (1-line dim footer in Quick mode vs full section in Full mode)
-    let capped: Vec<_> = report.timings.stages.iter()
+    let capped: Vec<_> = report
+        .timings
+        .stages
+        .iter()
         .filter(|stage| stage.state == StageState::BudgetCapped)
-        .map(|stage| stage.stage.as_str()).collect();
+        .map(|stage| stage.stage.as_str())
+        .collect();
     if !capped.is_empty() {
-        write_kv_plain(out, width, compact, st, "Wall-clock cap", &capped.join(", "), |text| st.yellow(text));
+        write_kv_plain(
+            out,
+            width,
+            compact,
+            st,
+            "Wall-clock cap",
+            &capped.join(", "),
+            |text| st.yellow(text),
+        );
     }
     if report.timings.total_ms > 0 {
         let total = format_duration_ms(report.timings.total_ms);
         let [pre_plain, cpu_plain, mem_plain, disk_plain, net_plain] = execution_phases(report);
 
-        if full_audit {
-            let _ = writeln!(out);
-            write_section_header(out, width, compact, st, "▸ EXECUTION TIMING");
-            let timing_segs = vec![
-                format!("Total {}", st.bold(&total)),
-                format!("Pre {}", st.dim(&pre_plain)),
-                format!("CPU {}", st.cyan(&cpu_plain)),
-                format!("Mem {}", if mem_plain == "skip" { st.dim("skip") } else { st.cyan(&mem_plain) }),
-                format!("Disk {}", if disk_plain == "skip" { st.dim("skip") } else { st.cyan(&disk_plain) }),
-                format!("Net {}", if net_plain == "skip" { st.dim("skip") } else { st.cyan(&net_plain) }),
-            ];
-            write_kv_segments(
-                out,
-                width,
-                compact,
-                st,
-                "Elapsed      ",
-                &timing_segs,
-                sep,
-            );
-        } else {
-            let footer = format!(
-                "Elapsed {total} (CPU {cpu_plain} · Mem {mem_plain} · Disk {disk_plain} · Net {net_plain}) · pass --full for audit",
-            );
-            for line in wrap_plain_text(&footer, width.saturating_sub(2), width.saturating_sub(4)) {
-                let _ = writeln!(out, "  {}", st.dim(&line));
-            }
-        }
+        let _ = writeln!(out);
+        write_section_header(out, width, compact, st, "▸ EXECUTION TIMING");
+        let timing_segs = vec![
+            format!("Total {}", st.bold(&total)),
+            format!("Pre {}", st.dim(&pre_plain)),
+            format!("CPU {}", st.cyan(&cpu_plain)),
+            format!(
+                "Mem {}",
+                if mem_plain == "skip" {
+                    st.dim("skip")
+                } else {
+                    st.cyan(&mem_plain)
+                }
+            ),
+            format!(
+                "Disk {}",
+                if disk_plain == "skip" {
+                    st.dim("skip")
+                } else {
+                    st.cyan(&disk_plain)
+                }
+            ),
+            format!(
+                "Net {}",
+                if net_plain == "skip" {
+                    st.dim("skip")
+                } else {
+                    st.cyan(&net_plain)
+                }
+            ),
+        ];
+        write_kv_segments(out, width, compact, st, "Elapsed      ", &timing_segs, sep);
     }
+}
 
+pub(crate) fn render_artifacts(out: &mut String, artifacts: &[(&str, String)], ctx: &RenderCtx) {
+    let width = ctx.width;
+    let compact = ctx.compact;
+    let st = ctx.st;
     if !artifacts.is_empty() {
         let _ = writeln!(out);
         write_section_header(out, width, compact, st, "▸ ARTIFACTS GENERATED");

@@ -161,7 +161,7 @@ wait
 
     for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
         let mut process = RunningBenchmark::start(benchmark().args([
-            "run", "--net", "--no-auto-install", "--skip-disk", "--skip-mem", "--cpu-secs", "2",
+            "run", "--net", "--no-auto-install", "--no-upload", "--skip-disk", "--skip-mem", "--cpu-secs", "2",
             "--no-json", "--no-html", "--no-md", "--net-manifest",
         ]).arg(&manifest).env("PATH", &path).env("YABS_TEST_PIDS", &pids));
         let ids = process.wait_for(|| std::fs::read_to_string(&pids).ok());
@@ -395,7 +395,7 @@ printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}'
         ),
     ).unwrap();
     let output = benchmark()
-        .args(["run", "--net", "--no-auto-install", "--skip-mem", "--skip-disk", "--cpu-secs", "2",
+        .args(["run", "--net", "--no-auto-install", "--no-upload", "--skip-mem", "--skip-disk", "--cpu-secs", "2",
             "--max-duration", "12", "--json-out", "-", "--net-manifest"])
         .arg(&manifest)
         .env("PATH", search_path)

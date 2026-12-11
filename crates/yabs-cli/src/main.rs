@@ -3,6 +3,7 @@ mod commands;
 mod diff;
 mod output;
 mod runner;
+mod share;
 mod stage;
 
 use clap::Parser;
