@@ -140,10 +140,20 @@ jobs:
           work="$RUNNER_TEMP/yabs-full"
           mkdir -p "$work/out"
           chmod 0777 "$work/out"
+          dmi_mounts=()
+          for field in product_uuid product_serial board_serial; do
+            if [ -e "/sys/class/dmi/id/$field" ]; then
+              target="$(readlink -f "/sys/class/dmi/id/$field")"
+              rm -f "$work/no-$field"
+              touch "$work/no-$field"
+              chmod 0000 "$work/no-$field"
+              dmi_mounts+=(-v "$work/no-$field:$target:ro")
+            fi
+          done
           docker run --rm --network none --cpus 1 --user 1000:1000 \
             -e LC_ALL=C -e NO_COLOR=1 -e YABS_WIDTH=50 \
             -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
-            -v "$work/out:/out" ubuntu:24.04 sh -eu -c '
+            -v "$work/out:/out" "${dmi_mounts[@]}" ubuntu:24.04 sh -eu -c '
               test "$(id -u)" -eq 1000
               for field in product_uuid product_serial board_serial; do
                 if [ -r "/sys/class/dmi/id/$field" ]; then
