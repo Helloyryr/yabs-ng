@@ -76,6 +76,9 @@ impl Dialer {
     }
 
     fn resolve(&self, endpoint: &Endpoint, deadline: Instant) -> io::Result<Resolved> {
+        if is_aborted() || time_left(deadline).is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         if let Some(resolved) = self.endpoints.lock().unwrap().get(endpoint).cloned() {
             return Ok(resolved);
         }
@@ -131,9 +134,15 @@ impl Dialer {
         let endpoint = self.endpoint(host, port);
         let resolved = self.resolve(&endpoint, deadline)?;
         let (stream, address, elapsed) = race(&resolved, deadline, self.start)?;
-        if address.is_ipv4() && resolved.addresses.iter().any(SocketAddr::is_ipv6) {
+        let prefer_ipv4 = address.is_ipv4();
+        if prefer_ipv4 != resolved.prefer_ipv4
+            && resolved
+                .addresses
+                .iter()
+                .any(|candidate| candidate.is_ipv4() != prefer_ipv4)
+        {
             if let Some(cached) = self.endpoints.lock().unwrap().get_mut(&endpoint) {
-                cached.prefer_ipv4 = true;
+                cached.prefer_ipv4 = prefer_ipv4;
             }
         }
         Ok((stream, elapsed))
@@ -279,6 +288,9 @@ fn race(
                 continue;
             }
             return Err(error);
+        }
+        if is_aborted() || time_left(deadline).is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
         }
         let mut failed = Vec::new();
         for (index, descriptor) in descriptors.iter().enumerate() {

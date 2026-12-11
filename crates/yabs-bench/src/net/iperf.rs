@@ -20,14 +20,16 @@ pub(super) fn measure(
     result: &mut NetworkNodeProbe,
 ) -> Result<(), NodeFailure> {
     let first = result.port;
-    let last = node.port_max.unwrap_or(first).max(first);
+    let last = program.and(node.port_max).unwrap_or(first).max(first);
     let count = u32::from(last) - u32::from(first) + 1;
     // Spread independent benchmark processes across a public server's pool.
     let start = RandomState::new().hash_one((&result.host, first)) % u64::from(count);
     let mut failure = NodeFailure::Timeout;
     let mut partial = None;
     for index in 0..count.min(MAX_ATTEMPTS) {
-        if is_aborted() || time_left(deadline) < MIN_ATTEMPT + CLEANUP_ALLOWANCE {
+        if is_aborted()
+            || (program.is_some() && time_left(deadline) < MIN_ATTEMPT + CLEANUP_ALLOWANCE)
+        {
             break;
         }
         let port = first + ((start as u32 + index) % count) as u16;

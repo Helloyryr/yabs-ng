@@ -22,6 +22,10 @@ fn simulated_connect(address: SocketAddr) -> io::Result<(Socket, bool)> {
     if address.is_ipv4() {
         return start_socket(address);
     }
+    stalled_connect()
+}
+
+fn stalled_connect() -> io::Result<(Socket, bool)> {
     // This socket never becomes writable while its peer holds the unread
     // data. Poll therefore sees exactly what a stalled TCP handshake exposes.
     let (mut stalled, peer) = UnixStream::pair()?;
@@ -35,6 +39,19 @@ fn simulated_connect(address: SocketAddr) -> io::Result<(Socket, bool)> {
     }
     BLACK_HOLES.with_borrow_mut(|peers| peers.push(peer));
     Ok((Socket::from(OwnedFd::from(stalled)), false))
+}
+
+fn assert_stalled_sockets_closed(expected: usize) {
+    BLACK_HOLES.with_borrow_mut(|peers| {
+        assert_eq!(peers.len(), expected);
+        for mut peer in peers.drain(..) {
+            peer.set_nonblocking(true).unwrap();
+            assert!(
+                io::copy(&mut peer, &mut io::sink()).unwrap() > 0,
+                "pending socket did not close"
+            );
+        }
+    });
 }
 
 #[test]
@@ -124,14 +141,7 @@ fn ipv6_black_hole_falls_back_with_verified_tls_and_remembers_ipv4() {
         "{elapsed:?}"
     );
     ATTEMPTS.with_borrow(|attempts| assert_eq!(*attempts, [addr_v6, addr_v4]));
-    BLACK_HOLES.with_borrow_mut(|peers| {
-        let mut peer = peers.pop().unwrap();
-        peer.set_nonblocking(true).unwrap();
-        assert!(
-            io::copy(&mut peer, &mut io::sink()).unwrap() > 0,
-            "losing socket did not close"
-        );
-    });
+    assert_stalled_sockets_closed(1);
 
     let mut response = agent.get(&url).call().unwrap();
     assert_eq!(response.body_mut().read_to_string().unwrap(), "yabs");
@@ -166,4 +176,83 @@ fn single_stack_and_forced_families_preserve_tcp_connectivity() {
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AddrNotAvailable);
     }
+}
+
+#[test]
+fn a_short_deadline_does_not_launch_ipv4_and_closes_the_pending_socket() {
+    let ipv4 = "127.0.0.1:443".parse().unwrap();
+    let ipv6 = "[::1]:443".parse().unwrap();
+    let resolved = Resolved {
+        addresses: [ipv4, ipv6].into(),
+        prefer_ipv4: false,
+    };
+    let began = Instant::now();
+    let budget = Duration::from_millis(125);
+    let error = race(&resolved, began + budget, |address| {
+        assert_eq!(address, ipv6);
+        stalled_connect()
+    })
+    .unwrap_err();
+    let elapsed = began.elapsed();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert!(
+        (budget..Duration::from_millis(500)).contains(&elapsed),
+        "{elapsed:?}"
+    );
+    assert_stalled_sockets_closed(1);
+    println!(
+        "Short TCP deadline: one attempt, pending socket closed in {} ms",
+        elapsed.as_millis()
+    );
+}
+
+#[test]
+fn healthy_ipv6_wins_and_replaces_a_stale_ipv4_preference() {
+    let listener = match TcpListener::bind(("::1", 0)) {
+        Ok(listener) => listener,
+        Err(error)
+            if error.kind() == io::ErrorKind::AddrNotAvailable
+                || matches!(
+                    error.raw_os_error(),
+                    Some(libc::EAFNOSUPPORT | libc::EPROTONOSUPPORT)
+                ) =>
+        {
+            return
+        }
+        Err(error) => panic!("IPv6 loopback: {error}"),
+    };
+    let ipv6 = listener.local_addr().unwrap();
+    let ipv4 = SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), ipv6.port());
+    let dialer = Dialer {
+        start: |address| {
+            ATTEMPTS.with_borrow_mut(|attempts| attempts.push(address));
+            if address.is_ipv4() {
+                stalled_connect()
+            } else {
+                start_socket(address)
+            }
+        },
+        ..Dialer::default()
+    };
+    let endpoint = dialer.endpoint(TEST_HOST, ipv6.port());
+    dialer.endpoints.lock().unwrap().insert(
+        endpoint.clone(),
+        Resolved {
+            addresses: [ipv4, ipv6].into(),
+            prefer_ipv4: true,
+        },
+    );
+    for _ in 0..2 {
+        let (stream, _) = dialer
+            .dial(
+                TEST_HOST,
+                ipv6.port(),
+                Instant::now() + Duration::from_secs(1),
+            )
+            .unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), ipv6);
+    }
+    ATTEMPTS.with_borrow(|attempts| assert_eq!(*attempts, [ipv4, ipv6, ipv6]));
+    assert!(!dialer.endpoints.lock().unwrap()[&endpoint].prefer_ipv4);
+    assert_stalled_sockets_closed(1);
 }

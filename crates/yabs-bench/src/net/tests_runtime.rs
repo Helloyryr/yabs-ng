@@ -323,14 +323,28 @@ fn iperf_pool_case(mode: &str, budget: Duration) -> (NetworkNodeProbe, Vec<u16>,
     let ports = test_port_pool(5);
     let script = r#"#!/bin/sh
 mode=$(cat "$0.mode")
+reverse=0
 while [ "$#" -gt 0 ]; do
     if [ "$1" = "-p" ]; then
         shift
         printf '%s\n' "$1" >> "$0.ports"
+    elif [ "$1" = "-R" ]; then
+        reverse=1
     fi
     shift
 done
 case "$mode" in
+    reverse_ok|reverse_exhausted)
+        case "$(wc -l < "$0.ports" | tr -d ' ')" in
+            1) printf '%s\n' '{"end":{"sum_sent":{"bits_per_second":90000000,"retransmits":5}}}'; exit 0 ;;
+            2) ;;
+            *)
+                if [ "$mode" = reverse_ok ]; then
+                    bps=$((230000000 + reverse * 80000000))
+                    printf '{"end":{"sum_sent":{"bits_per_second":%s,"retransmits":2}}}\n' "$bps"
+                    exit 0
+                fi ;;
+        esac ;;
     refused) printf '%s\n' 'iperf3: error - Connection refused' >&2; exit 1 ;;
     unreachable) printf '%s\n' 'iperf3: error - Network is unreachable' >&2; exit 1 ;;
     timeout) printf '%s\n' 'iperf3: error - Connection timed out' >&2; exit 1 ;;
@@ -347,7 +361,7 @@ exit 1
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(path.with_extension("mode"), mode).unwrap();
-    let program = path.to_str().unwrap();
+    let program = (mode != "not-installed").then(|| path.to_str().unwrap());
     let cfg = NetBenchConfig {
         offline: false,
         reduced: true,
@@ -371,8 +385,13 @@ exit 1
         ipv6: Some(false),
     };
     let start = Instant::now();
-    let report = measure_node(&node, &cfg, Some(program), &Dialer::default(), start + budget);
+    let report = measure_node(&node, &cfg, program, &Dialer::default(), start + budget);
     let elapsed = start.elapsed();
+    if program.is_none() {
+        assert_eq!(report.port, node.port.unwrap());
+        assert!(!path.with_extension("ports").exists());
+        return (report, Vec::new(), elapsed);
+    }
     let ports: Vec<_> = std::fs::read_to_string(path.with_extension("ports")).unwrap()
         .lines().map(|line| line.parse().unwrap()).collect();
     assert!(ports.iter().all(|port| (node.port.unwrap()..=node.port_max.unwrap()).contains(port)));
@@ -417,4 +436,36 @@ fn iperf_non_busy_errors_do_not_switch_ports() {
         assert!(ports.iter().all(|&port| port == report.port));
         assert_eq!(report.status, status);
     }
+}
+
+#[test]
+fn iperf_reverse_busy_retries_without_mixing_measurements_from_different_ports() {
+    let (report, ports, _) = iperf_pool_case("reverse_ok", Duration::from_secs(3));
+    assert_eq!(ports.len(), 4);
+    assert_eq!(ports[0], ports[1]);
+    assert_ne!(ports[1], ports[2]);
+    assert_eq!(ports[2], ports[3]);
+    assert_eq!(report.port, ports[2]);
+    assert_eq!(report.status, "ok");
+    assert_eq!((report.send_mbps, report.recv_mbps), (Some(230.0), Some(310.0)));
+    assert_eq!(report.retransmits, Some(4));
+
+    let (report, ports, _) = iperf_pool_case("reverse_exhausted", Duration::from_secs(3));
+    assert_eq!(ports.len(), 4);
+    assert_eq!(ports[0], ports[1]);
+    assert_eq!(ports.iter().collect::<std::collections::BTreeSet<_>>().len(), 3);
+    assert_eq!(report.port, ports[0]);
+    assert_eq!(report.status, "partial");
+    assert_eq!((report.send_mbps, report.recv_mbps), (Some(90.0), None));
+    assert_eq!(report.recv_failure, Some(NetworkTransferFailure::Busy));
+    assert_eq!(report.retransmits, Some(5));
+}
+
+#[test]
+fn iperf_pool_without_an_installed_binary_probes_only_the_configured_port() {
+    let (report, ports, _) = iperf_pool_case("not-installed", Duration::from_millis(500));
+    assert!(ports.is_empty());
+    assert!(report.rtt.is_some());
+    assert_eq!(report.send_failure, Some(NetworkTransferFailure::Unavailable));
+    assert_eq!(report.recv_failure, Some(NetworkTransferFailure::Unavailable));
 }
