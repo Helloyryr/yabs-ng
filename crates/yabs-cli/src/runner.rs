@@ -250,6 +250,11 @@ fn run(args: RunArgs) -> ExitCode {
         };
         disk_reason = yabs_pal::preflight::apply_disk_space(&mut preflight, planned_disk_mib, disk_space);
         if disk_reason.is_some() {
+            if disk_tmpfs {
+                preflight
+                    .notes
+                    .push(format!("{} is on tmpfs (in-memory)", disk_workdir.display()));
+            }
             disk_unavail = Some(UnavailReason::InsufficientDiskSpace);
         } else if disk_tmpfs {
             let mem_cap = fp.memory.effective_available_bytes.map_or(32, |bytes| bytes / (4 << 20));

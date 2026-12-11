@@ -138,17 +138,27 @@ jobs:
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/yabs-full"
+          mkdir -p "$work/out"
+          chmod 0777 "$work/out"
           docker run --rm --network none --cpus 1 --user 1000:1000 \
             -e LC_ALL=C -e NO_COLOR=1 -e YABS_WIDTH=50 \
             -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
             -v "$work/out:/out" ubuntu:24.04 sh -eu -c '
               test "$(id -u)" -eq 1000
               for field in product_uuid product_serial board_serial; do
-                test ! -r "/sys/class/dmi/id/$field"
+                if [ -r "/sys/class/dmi/id/$field" ]; then
+                  echo "Unexpectedly readable DMI field: /sys/class/dmi/id/$field" >&2
+                  ls -la "/sys/class/dmi/id/$field" >&2 || true
+                  exit 1
+                fi
               done
               exec yabs-ng run --audit --offline --skip-mem --skip-disk --no-redact \
                 --cpu-secs 2 --threads 999 --seed 0x59414253 --json-out /out/nonroot.json
-            ' > "$work/out/nonroot.txt"
+            ' > "$work/out/nonroot.txt" || {
+              echo "=== nonroot.txt ===" >&2
+              cat "$work/out/nonroot.txt" >&2 || true
+              exit 1
+            }
           /usr/bin/python3 ops/verify_report_contract.py "$work/out/nonroot.json" \
             --terminal "$work/out/nonroot.txt" --width 50 --platform linux --strict-fields
           /usr/bin/python3 - "$work/out/nonroot.json" "$work/out/nonroot.txt" <<'PY'
@@ -524,12 +534,12 @@ jobs:
             started=$SECONDS
             timeout 44s docker run --name "$name" --network none --read-only --cpus=1 --memory=256m --memory-swap=256m --pids-limit=64 \
               --cap-drop=ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
-              -e TMPDIR=/work -e YABS_WIDTH=88 \
+              -w /work -e TMPDIR=/work -e YABS_WIDTH=88 \
               -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
               -v "$base/restricted:/restricted:ro" -v "$base/work:/work" -v "$base/results:/results" \
               ubuntu:24.04 sh -eu -c 'grep -Eq "^Seccomp:[[:space:]]+2$" /proc/self/status
                 status=0
-                yabs-ng run "--$1" --work-dir /restricted --color never --json-out "/results/$1.json" || status=$?
+                yabs-ng run "--$1" --color never --json-out "/results/$1.json" || status=$?
                 cat /sys/fs/cgroup/memory.events > "/results/$1.memory-events"
                 exit "$status"' yabs "$mode" > "$base/results/$mode.txt"
             elapsed=$((SECONDS - started))
@@ -552,9 +562,21 @@ jobs:
           memory = report["system"]["memory"]
           assert memory["cgroup_limit_bytes"] == 256 * 1024 * 1024, memory
           notes = report["preflight"]["notes"]
-          assert any(note.startswith("/restricted unavailable") for note in notes), notes
+          assert any("/work" in note for note in notes) or report["disk"]["blocks"], (notes, report["disk"])
           PY
           done
+          mode="restricted-ro"
+          rc=0
+          docker run --rm --network none --read-only --cpus=1 --memory=256m --memory-swap=256m --pids-limit=64 \
+            --cap-drop=ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+            -w /work -e TMPDIR=/work -e YABS_WIDTH=88 \
+            -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
+            -v "$base/restricted:/restricted:ro" -v "$base/work:/work" \
+            ubuntu:24.04 yabs-ng run --quick --work-dir /restricted --color never \
+            > "$base/results/restricted.txt" 2> "$base/results/restricted.err" || rc=$?
+          cat "$base/results/restricted.err"
+          test "$rc" -eq 2
+          grep -Fq -- "--disk-dir /restricted" "$base/results/restricted.err"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
