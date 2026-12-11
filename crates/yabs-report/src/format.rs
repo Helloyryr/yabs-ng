@@ -205,6 +205,13 @@ pub fn format_net_mbps(mbps: Option<f64>) -> String {
     }
 }
 
+pub(crate) fn format_threads(threads: usize) -> String {
+    match threads {
+        1 => "1 thread".into(),
+        _ => format!("{threads} threads"),
+    }
+}
+
 pub(crate) fn net_region(node: &NetworkNodeProbe) -> &str {
     if node.is_default_http_primary() {
         "Global (Anycast)"

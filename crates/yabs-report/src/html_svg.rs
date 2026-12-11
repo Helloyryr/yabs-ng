@@ -1,7 +1,7 @@
 use crate::format::{
     cpu_score_text, cpu_topology, cpu_window_title, escape_html, execution_phases, format_bw_mbps,
     format_bytes, format_duration_ms, format_iops, format_lat_ms, format_metric,
-    memory_bandwidth_scope, memory_latency, memory_region, memory_status, net_direction, net_note, net_region,
+    format_threads, memory_bandwidth_scope, memory_latency, memory_region, memory_status, net_direction, net_note, net_region,
     net_status, network_mode, official_result_link, profile_badge, resolve_run_profile, short_hash, thp_backing,
     virt_controls, virt_environment,
 };
@@ -417,8 +417,8 @@ fn render_memory_html(report: &ReportV1) -> String {
         let _ = write!(body, "<p class=\"mono\">{}</p>", escape_html(reason));
     } else {
         let _ = write!(body,
-            "<p>{} threads · {} per array · {}</p><p>Read {:.2} GB/s · Write {:.2} GB/s · Copy {:.2} GB/s</p>",
-            mem.threads_used,
+            "<p>{} · {} per array · {}</p><p>Read {:.2} GB/s · Write {:.2} GB/s · Copy {:.2} GB/s</p>",
+            format_threads(mem.threads_used),
             mem.method.as_ref().map_or_else(|| format!("{} MiB", mem.buffer_mb), |method| format_bytes(method.bytes_per_bandwidth_array)),
             memory_bandwidth_scope(mem.l3_bypassed),
             mem.seq_read_gbps, mem.seq_write_gbps, mem.seq_copy_gbps,

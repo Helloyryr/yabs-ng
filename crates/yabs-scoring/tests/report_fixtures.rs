@@ -177,19 +177,26 @@ fn capped_multi_core_keeps_single_core_grade_with_watch_health() {
 }
 
 #[test]
-fn capped_disk_preparation_does_not_claim_a_throughput_workload() {
+fn capped_disk_reports_empty_throughput_even_if_latency_was_measured() {
     use yabs_core::bench_model::{StageExecution, StageState};
+    use yabs_core::rating::Grade;
     let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
     report.disk.blocks.clear();
-    report.disk.latency_4k.clear();
-    report.timings.disk_ms = 26_500;
-    report.timings.stages.push(StageExecution {
-        stage: "disk_probe".into(), state: StageState::BudgetCapped, elapsed_ms: 25_000,
-    });
-    let verdict = evaluate(&report);
-    assert_eq!(verdict.scorecard.disk.health, HealthStatus::Watch);
-    assert!(verdict.watches.iter().any(|line| line == "Disk benchmark timed out during preparation (wall-clock cap reached)"), "{verdict:?}");
-    assert!(verdict.watches.iter().all(|line| !line.contains("4K throughput workload")));
+    assert!(!report.disk.latency_4k.is_empty());
+    for stage in ["disk", "disk_probe"] {
+        report.timings.stages.push(StageExecution {
+            stage: stage.into(), state: StageState::BudgetCapped, elapsed_ms: 9300,
+        });
+        let verdict = evaluate(&report);
+        assert_eq!(verdict.scorecard.disk.health, HealthStatus::Watch);
+        assert_eq!(verdict.scorecard.disk.grade, Grade::Na);
+        assert!(verdict.watches.iter().any(|line| line ==
+            "Disk benchmark timed out before completing throughput workloads (wall-clock cap reached)"), "{verdict:?}");
+        assert!(verdict.watches.iter().all(|line| !line.contains("4K throughput workload")));
+        // A capped probe can also leave no latency samples.
+        report.timings.stages.pop();
+        report.disk.latency_4k.clear();
+    }
 }
 
 #[test]

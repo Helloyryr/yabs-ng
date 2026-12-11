@@ -32,7 +32,28 @@ fn column_widths(
 }
 
 pub(crate) fn table_fits(headers: &[(&str, Align, usize)], rows: &[Vec<String>], width: usize) -> bool {
-    2 + column_widths(headers, rows).iter().sum::<usize>() + headers.len().saturating_sub(1) * 3 <= width
+    required_width(headers, rows, " │ ") <= width
+}
+
+fn required_width(headers: &[(&str, Align, usize)], rows: &[Vec<String>], separator: &str) -> usize {
+    2 + column_widths(headers, rows).iter().sum::<usize>()
+        + headers.len().saturating_sub(1) * visible_width(separator)
+}
+
+pub(crate) fn render_table_if_fits(
+    out: &mut String,
+    st: Styler,
+    headers: &[(&str, Align, usize)],
+    rows: &[Vec<String>],
+    width: usize,
+) -> bool {
+    for separators in [(" │ ", "─┼─"), (" │", "─┼"), ("│", "┼")] {
+        if required_width(headers, rows, separators.0) <= width {
+            render_table_with_separators(out, st, headers, rows, Some(width), separators);
+            return true;
+        }
+    }
+    false
 }
 
 pub(crate) fn render_table(
@@ -42,11 +63,22 @@ pub(crate) fn render_table(
     rows: &[Vec<String>],
     target_width: Option<usize>,
 ) {
+    render_table_with_separators(out, st, headers, rows, target_width, (" │ ", "─┼─"));
+}
+
+fn render_table_with_separators(
+    out: &mut String,
+    st: Styler,
+    headers: &[(&str, Align, usize)],
+    rows: &[Vec<String>],
+    target_width: Option<usize>,
+    (separator, divider): (&str, &str),
+) {
     let mut col_w = column_widths(headers, rows);
 
     if let Some(tw) = target_width {
         let inner_target = tw.saturating_sub(2);
-        let sep_total = headers.len().saturating_sub(1) * 3;
+        let sep_total = headers.len().saturating_sub(1) * visible_width(separator);
         let natural_inner: usize = col_w.iter().sum::<usize>() + sep_total;
         if natural_inner < inner_target && headers.len() > 1 {
             let extra = inner_target - natural_inner;
@@ -71,7 +103,7 @@ pub(crate) fn render_table(
         }
     }
 
-    let sep = st.dim(" │ ");
+    let sep = st.dim(separator);
 
     let mut hdr_line = String::from("  ");
     for (j, (title, align, _)) in headers.iter().enumerate() {
@@ -96,7 +128,7 @@ pub(crate) fn render_table(
     let mut div_raw = String::from("  ");
     for (j, &w) in col_w.iter().enumerate() {
         if j > 0 {
-            div_raw.push_str("─┼─");
+            div_raw.push_str(divider);
         }
         div_raw.push_str(&"─".repeat(w));
     }

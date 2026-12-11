@@ -311,10 +311,28 @@ impl MemoryMethod {
         if point.region == Some(MemoryRegion::Dram) {
             return point.region;
         }
-        // Historical reports could label 2 MiB as L2 without measured coverage.
-        self.cache.cache_region(point.working_set_bytes).or_else(|| {
-            point.region.filter(|region| *region != MemoryRegion::L2)
-        })
+        let bytes = point.working_set_bytes;
+        let region = self.cache.cache_region(bytes);
+        // Some hypervisors advertise more L2 than the measured latency supports.
+        if region == Some(MemoryRegion::L2)
+            && bytes >= 2 * 1024 * 1024
+            && point.latency_ns.is_finite()
+            && point.latency_ns >= 20.0
+            && self.latency.iter().any(|baseline| {
+                baseline.working_set_bytes == 128 * 1024
+                    && baseline.latency_ns.is_finite()
+                    && baseline.latency_ns > 0.0
+                    && point.latency_ns >= 3.0 * baseline.latency_ns
+            })
+        {
+            return Some(if self.cache.llc_bytes.is_some_and(|llc| bytes > llc) {
+                MemoryRegion::Dram
+            } else {
+                MemoryRegion::Llc
+            });
+        }
+        // Historical reports could also label 2 MiB as L2 without known geometry.
+        region.or_else(|| point.region.filter(|region| *region != MemoryRegion::L2))
     }
 }
 

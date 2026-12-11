@@ -1,8 +1,10 @@
- THROUGHPUT (HTTP(S) / iperf3)
-  Region  │ Provider    │          Send │      Recv │   Retr │       RTT │ Status
-  ────────┼─────────────┼───────────────┼───────────┼────────┼───────────┼──────────────
-  HTTP    │ Test        │      222 Mbps │  500 Mbps │     -- │   32.0 ms │ ok
-  EU      │ Test        │  N/A (failed) │  530 Mbps │     -- │   32.0 ms │ partial
-  US      │ Test        │            -- │        -- │     -- │   32.0 ms │ busy
-  AP      │ Test        │            -- │        -- │     -- │        -- │ unreachable
+▸ NETWORK THROUGHPUT (HTTP(S) / iperf3)
+  Region  │ Provider              │      Send │     Recv │ Retr │      RTT │ Status
+  ────────┼───────────────────────┼───────────┼──────────┼──────┼──────────┼────────────
+  Global  │ Cloudflare (anycast)  │  221 Mbps │ 554 Mbps │   -- │   9.0 ms │ ok
+  EU-West │ Clouvider             │    failed │ 530 Mbps │   -- │  87.0 ms │ partial
+  US-East │ Leaseweb              │        -- │       -- │   -- │  32.0 ms │ busy
+  AP-East │ Leaseweb              │        -- │       -- │   -- │ 194.0 ms │ timeout
+  US-West │ Clouvider             │  476 Mbps │ 810 Mbps │   -- │  55.0 ms │ ok
+  SA-BR   │ Edgoo                 │        -- │       -- │   -- │       -- │ unreachable
 

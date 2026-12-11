@@ -130,12 +130,63 @@ fn network_failover_keeps_protocol_and_direction_labels_consistent_in_all_format
         for output in audit_formats(&report) {
             for expected in [
                 "Net-Hybrid", "download-only fallback (upload not configured)",
-                "Vultr (Los Angeles)", "N/A (not configured)", "busy",
+                "Vultr (Los Angeles)", "busy",
                 if primary_send.is_some() { "partial" } else { "unreachable" },
             ] {
                 assert!(output.contains(expected), "missing {expected}");
             }
             assert!(!output.contains("NodeUnreachable") && !output.contains("Busy"));
+        }
+        assert!(render_html(&report).contains("N/A (not configured)"));
+    }
+}
+
+#[test]
+fn memory_worker_count_is_singular_for_one_worker_across_formats() {
+    let mut report = linux_report();
+    for (threads, expected) in [(1, "1 thread"), (2, "2 threads")] {
+        report.memory.as_mut().unwrap().threads_used = threads;
+        for output in audit_formats(&report) {
+            assert!(output.contains(expected), "{output}");
+            assert!(!output.contains("1 threads"));
+        }
+    }
+}
+
+#[test]
+fn cache_labels_account_for_observed_latency_on_kvm_and_preserve_apple_l2() {
+    use yabs_core::bench_model::MemoryRegion::{Dram, Llc, L2};
+
+    let mut report = linux_report();
+    for (host, baseline, measured, l2_mib, llc_mib, expected, label) in [
+        ("RackNerd", 5.81, 138.60, 4, Some(16), Llc, "LLC"),
+        ("Ion", 4.13, 22.88, 4, Some(16), Llc, "LLC"),
+        ("M4 Pro", 4.13, 6.51, 16, Some(16), L2, "L2"),
+        ("LLC smaller than footprint", 5.81, 138.60, 4, Some(1), Dram, "DRAM working set"),
+    ] {
+        let method = report.memory.as_mut().unwrap().method.as_mut().unwrap();
+        method.cache.l1d_bytes = Some(32 << 10);
+        method.cache.l2_bytes = Some(l2_mib << 20);
+        method.cache.llc_bytes = llc_mib.map(|mib| mib << 20);
+        let sample = |working_set_bytes, latency_ns| {
+            let mut point = method.latency[0].clone();
+            point.working_set_bytes = working_set_bytes;
+            point.latency_ns = latency_ns;
+            point.min_latency_ns = latency_ns;
+            point.max_latency_ns = latency_ns;
+            point.transition_ratio = None;
+            point.region = Some(L2);
+            point
+        };
+        method.latency = vec![sample(128 << 10, baseline), sample(2 << 20, measured)];
+        assert_eq!(method.latency_region(&method.latency[1]), Some(expected), "{host}");
+        let [terminal, html, markdown] = audit_formats(&report);
+        assert!(html.contains(&format!("<td>{label}</td><td>2.0 MiB</td><td>{measured:.2} ns")), "{host}");
+        for output in [terminal, markdown] {
+            assert!(output.contains(&format!("{label} 2.0 MiB ({measured:.2} ns)")), "{host}");
+            if expected != L2 {
+                assert!(!output.contains("L2 2.0 MiB"), "{host}");
+            }
         }
     }
 }

@@ -1,4 +1,4 @@
-use crate::format::{cpu_score_text, cpu_window_title, format_bytes, format_duration_ms, format_metric, memory_bandwidth_scope, memory_latency, memory_region, memory_status, thp_backing};
+use crate::format::{cpu_score_text, cpu_window_title, format_bytes, format_duration_ms, format_metric, format_threads, memory_bandwidth_scope, memory_latency, memory_region, memory_status, thp_backing};
 use crate::terminal::primitives::{
     color_metric, compact_spaces, render_colored_sparkline, write_kv_plain, write_kv_segments,
     write_section_header,
@@ -285,7 +285,7 @@ pub(crate) fn render_memory(out: &mut String, report: &ReportV1, ctx: &RenderCtx
             format!("Read {:.2} GB/s", mem.seq_read_gbps),
             format!("Write {:.2} GB/s", mem.seq_write_gbps),
             format!("Copy {:.2} GB/s", mem.seq_copy_gbps),
-            format!("{} threads", mem.threads_used),
+            format_threads(mem.threads_used),
         ], sep);
         write_kv_plain(out, width, compact, st, "Bandwidth", memory_bandwidth_scope(mem.l3_bypassed), |s| st.dim(s));
     }

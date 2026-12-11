@@ -1,0 +1,5 @@
+▸ NETWORK THROUGHPUT (HTTP(S))
+  Region  │ Provider               │      Send │      Recv │  Retr │       RTT │ Status
+  ────────┼────────────────────────┼───────────┼───────────┼───────┼───────────┼────────
+  Global  │ Cloudflare (anycast)   │  221 Mbps │  554 Mbps │    -- │    9.0 ms │ ok
+

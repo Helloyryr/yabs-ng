@@ -5,7 +5,7 @@ use crate::stage::{with_disk_pressure, Budget, Work};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use yabs_bench::cpu::{
     resolve_cpu_topology, run_jitter_probe, CpuBenchConfig, NATIVE_OPS_PER_INDEX_PT,
 };
@@ -475,7 +475,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
             let estimate = budget
                 .execute_window(
                     "disk_probe",
-                    Duration::from_millis(500),
+                    crate::stage::disk_probe_window(disk_t0.elapsed()),
                     Work::DiskProbe {
                         directory: workspace.path().to_owned(),
                         seed,
@@ -484,7 +484,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
                 .unwrap_or_default();
             let result: Option<DiskBenchResult> = budget.execute_window(
                 "disk",
-                Duration::from_secs(25).saturating_sub(disk_t0.elapsed()),
+                crate::stage::disk_stage_window(disk_t0.elapsed()),
                 Work::Disk {
                     config: DiskBenchConfig {
                         workdir: disk_workdir.clone(),
@@ -680,6 +680,8 @@ fn unmeasured_cpu() -> (CpuBenchResult, yabs_telemetry::stats::TelemetryReport) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stage::{disk_probe_window, disk_stage_window};
+    use std::time::Duration;
 
     #[test]
     fn ion_full_preflight_discloses_the_reduced_targets() {
@@ -698,5 +700,25 @@ mod tests {
         );
         assert!(preflight.notes.iter().any(|note| note ==
             "Low available RAM (248.1 MiB): scaled --full workload to 8s CPU and 256 MiB disk"));
+    }
+
+    #[test]
+    fn dedirock_low_ram_full_keeps_the_standard_disk_budget() {
+        let mut system = SystemFingerprint::default();
+        system.cpu.available_cpus = vec![0];
+        system.memory.effective_available_bytes = Some(651 << 20);
+        system.storage.workdir_avail_bytes = 20 << 30;
+        let preflight = yabs_pal::preflight::build_preflight_plan(&system);
+        assert!(preflight.degraded);
+        assert_eq!(preflight.cpu_threads, 1);
+        assert_eq!(native_cpu_windows(true, preflight.degraded, None), (2, 6));
+        assert_eq!(disk_target_mib(true, preflight.degraded, None), 256);
+
+        let budget = Budget::new(Instant::now() - Duration::from_secs(15), 240);
+        let disk_window = disk_stage_window(Duration::ZERO).min(budget.remaining());
+        assert_eq!(disk_window, Duration::from_secs(25));
+        let probe = disk_probe_window(Duration::ZERO);
+        assert_eq!(probe, Duration::from_millis(500));
+        assert_eq!(disk_stage_window(probe), Duration::from_millis(24_500));
     }
 }

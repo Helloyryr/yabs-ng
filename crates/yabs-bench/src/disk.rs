@@ -166,7 +166,7 @@ pub fn run_disk_with_updates(
     if slow {
         run_cfg.force_native = true;
         run_cfg.iodepth = run_cfg.iodepth.min(8);
-        run_cfg.secs_per_block_size = run_cfg.secs_per_block_size.min(2);
+        run_cfg.secs_per_block_size = 1;
     }
     let mut snapshot = disk_unavailable(profile.actual_mib, "Disk preparation did not complete".into());
     snapshot.adaptive_profile = Some(profile.clone());
@@ -477,24 +477,29 @@ fn run_native_disk_benchmark(
     let engine_fallback_reason = None;
 
     let mut blocks = Vec::new();
-    let latency_4k = if direct_effective {
-        measure_low_queue_latency(&file, file_bytes, cfg.seed, |probes| {
-            update(native_report(file_size_mb, direct_effective, Vec::new(), probes.to_vec(),
-                engine_fallback_reason.clone(), Metric::default()), None);
-        })
-    } else {
-        Vec::new()
-    };
+    let mut latency_4k = Vec::new();
 
     for &(label, bs) in specs {
         if crate::cmd::is_aborted() {
             break;
         }
+        // Leave the base throughput results as checkpoints before running
+        // latency probes or large blocks on slow or unverified storage.
+        let latency_before = if slow { "512K" } else { "4K" };
+        if direct_effective && label == latency_before {
+            latency_4k = measure_low_queue_latency(&file, file_bytes, cfg.seed, |probes| {
+                update(native_report(file_size_mb, direct_effective, blocks.clone(), probes.to_vec(),
+                    engine_fallback_reason.clone(), Metric::default()), None);
+            });
+        }
         let qd = throughput_qd(cfg.iodepth, label);
         if (bs as u64) > file_bytes {
             continue;
         }
-        if slow {
+        // On slow disks a post-window I/O drain or flush can exceed 2.5 s.
+        // Use the outer disk deadline for the base pair and reserve the
+        // tighter per-operation guard for optional larger blocks.
+        if slow && !matches!(label, "4K" | "64K") {
             update(native_report(file_size_mb, direct_effective, blocks.clone(), latency_4k.clone(),
                 engine_fallback_reason.clone(), Metric::default()), Some(2500));
         }
@@ -969,6 +974,46 @@ mod tests {
         assert!(res.skipped_reason.is_none());
         assert_eq!(res.blocks.len(), 4);
         assert!(res.blocks[0].read_iops + res.blocks[0].write_iops > 0.0);
+    }
+
+    #[test]
+    fn slow_full_checkpoints_base_throughput_before_latency_and_optional_workloads() {
+        let root = std::env::temp_dir();
+        let workspace = DiskWorkdir::new(&root).unwrap();
+        let dir = workspace.path().to_owned();
+        let mut base_pair_checkpointed = false;
+        let mut optional_guards = 0;
+        let result = run_disk_with_updates(&DiskBenchConfig {
+            workdir: root,
+            seed: 7,
+            file_size_mb: 256,
+            explicit_size: false,
+            audit: true,
+            available_mib: Some(4096),
+            estimate: Some(DiskEstimate { write_mbps: Some(7.0), read_iops: Some(200.0) }),
+            iodepth: 16,
+            secs_per_block_size: 2,
+            force_native: false,
+            fio_bin: None,
+        }, &dir, |report, limit| {
+            if limit.is_some() || !report.latency_4k.is_empty() {
+                assert!(base_pair_checkpointed);
+            }
+            if let Some(ms) = limit {
+                assert_eq!(ms, 2500);
+                optional_guards += 1;
+            }
+            if limit.is_none() && report.blocks.len() == 2 {
+                assert_eq!(report.blocks[0].block_size, "4K");
+                assert_eq!(report.blocks[1].block_size, "64K");
+                base_pair_checkpointed = true;
+            }
+        });
+        assert!(base_pair_checkpointed);
+        assert_eq!(optional_guards, 2);
+        assert_eq!(result.test_file_size_mb, 26);
+        drop(workspace);
+        assert!(!dir.exists());
     }
 
     #[test]

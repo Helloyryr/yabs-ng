@@ -34,16 +34,18 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
         eff_mem_mib.filter(|&mib| mib < lite_threshold)
     {
         degraded = true;
-        cpu_threads = cpu_threads.min(2);
         let disk_mb = 256u64;
-        let threshold = if darwin {
-            format!("{lite_threshold} MiB")
-        } else {
-            "1.5 GiB".into()
-        };
-        notes.push(format!(
-            "Low RAM ({eff_mem_mib} MiB < {threshold}) limits CPU workers to {cpu_threads}"
-        ));
+        if cpu_threads > 2 {
+            cpu_threads = 2;
+            let threshold = if darwin {
+                format!("{lite_threshold} MiB")
+            } else {
+                "1.5 GiB".into()
+            };
+            notes.push(format!(
+                "Low RAM ({eff_mem_mib} MiB < {threshold}) limits CPU workers to {cpu_threads}"
+            ));
+        }
         ("native_lite".to_string(), disk_mb, 16usize)
     } else {
         // 内存充裕（>= 1.5 GiB 或非 Linux 开发环境返回 0）：统一按 2048 MiB / QD=32 规划，不受 aarch64 歧视
@@ -195,5 +197,22 @@ mod tests {
             plan.notes,
             ["Low RAM (1024 MiB < 1.5 GiB) limits CPU workers to 2"]
         );
+    }
+
+    #[test]
+    fn low_ram_does_not_claim_to_reduce_workers_already_at_the_limit() {
+        let mut fp = mock_fp("x86_64", 1, 1, 20);
+        fp.memory.effective_available_bytes = Some(256 << 20);
+        let plan = build_preflight_plan(&fp);
+        assert_eq!(plan.cpu_threads, 1);
+        assert_eq!(plan.disk_test_size_mb, 256);
+        assert!(plan.degraded);
+        assert!(plan.notes.is_empty());
+
+        fp.cpu.available_cpus = vec![0, 1, 2, 3];
+        fp.cgroup_cpu_quota = Some(1.0);
+        let plan = build_preflight_plan(&fp);
+        assert_eq!(plan.cpu_threads, 1);
+        assert!(plan.notes.iter().all(|note| !note.contains("Low RAM")));
     }
 }

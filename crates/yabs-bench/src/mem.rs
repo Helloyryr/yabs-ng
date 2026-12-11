@@ -439,20 +439,7 @@ pub fn run_memory_with_updates(
 
     let (latency_cpu, cache, mut latency) = latency.unwrap_or_default();
     mark_latency_transitions(&mut latency);
-    let latency_at = |region| {
-        latency
-            .iter()
-            .rev()
-            .find(|p: &&MemoryLatencySample| p.region == Some(region))
-            .map(|p| p.latency_ns)
-    };
-    result.l1_lat_ns = latency_at(MemoryRegion::L1);
-    result.l2_lat_ns = latency_at(MemoryRegion::L2);
-    if cache.llc_level == Some(3) {
-        result.l3_lat_ns = latency_at(MemoryRegion::Llc);
-    }
-    result.dram_lat_ns = latency_at(MemoryRegion::Dram);
-    result.method = Some(MemoryMethod {
+    let mut method = MemoryMethod {
         available_memory_bytes: cfg.avail_mem_bytes,
         allocation_budget_bytes: budget as u64,
         dram_target_bytes: dram_target(&cache),
@@ -463,7 +450,24 @@ pub fn run_memory_with_updates(
         latency_cpu,
         cache,
         latency,
-    });
+    };
+    for index in 0..method.latency.len() {
+        method.latency[index].region = method.latency_region(&method.latency[index]);
+    }
+    let latency_at = |region| {
+        method.latency
+            .iter()
+            .rev()
+            .find(|p: &&MemoryLatencySample| p.region == Some(region))
+            .map(|p| p.latency_ns)
+    };
+    result.l1_lat_ns = latency_at(MemoryRegion::L1);
+    result.l2_lat_ns = latency_at(MemoryRegion::L2);
+    if method.cache.llc_level == Some(3) {
+        result.l3_lat_ns = latency_at(MemoryRegion::Llc);
+    }
+    result.dram_lat_ns = latency_at(MemoryRegion::Dram);
+    result.method = Some(method);
     let mut partial = result.clone();
     partial.skipped_reason = Some(if partial.has_latency_samples() {
         "Memory bandwidth did not complete; latency samples retained"

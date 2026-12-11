@@ -14,6 +14,17 @@ use yabs_core::envelope::IsolationMode;
 use yabs_core::metric::Metric;
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 
+const DISK_STAGE_LIMIT: Duration = Duration::from_secs(25);
+const DISK_PROBE_LIMIT: Duration = Duration::from_millis(500);
+
+pub(crate) fn disk_stage_window(elapsed: Duration) -> Duration {
+    DISK_STAGE_LIMIT.saturating_sub(elapsed)
+}
+
+pub(crate) fn disk_probe_window(elapsed: Duration) -> Duration {
+    DISK_PROBE_LIMIT.min(disk_stage_window(elapsed))
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Work {
     Host {

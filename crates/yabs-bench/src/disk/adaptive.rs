@@ -11,6 +11,7 @@ use yabs_core::metric::{Metric, UnavailReason};
 
 const SAFE_RESERVE_MIB: u64 = 128;
 const MIN_FILE_MIB: u64 = 4;
+const SLOW_MAX_FILE_MIB: u64 = 32;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct DiskEstimate {
@@ -40,8 +41,8 @@ pub(super) fn select_profile(
         (Some(bw), Some(iops)) if bw >= 30.0 && iops >= 500.0 => {
             ("medium", if audit { 512 } else { 128 })
         }
-        (Some(_), Some(_)) => ("slow", if audit { 128 } else { 32 }),
-        _ => ("unverified", if audit { 128 } else { 32 }),
+        (Some(_), Some(_)) => ("slow", small_working_set(estimate.write_mbps)),
+        _ => ("unverified", small_working_set(estimate.write_mbps)),
     };
     let selected = if explicit {
         requested_mib
@@ -70,6 +71,15 @@ pub(super) fn select_profile(
         adaptive_downscaled: selected < requested_mib,
         space_limited: actual_mib < selected,
     }
+}
+
+fn small_working_set(write_mbps: Option<f64>) -> u64 {
+    // Target four seconds of prefill at the observed write rate. Leave time
+    // for mixed I/O and writeback even if the probe overestimated throughput.
+    write_mbps.map_or(SLOW_MAX_FILE_MIB, |mbps| {
+        let mib = (mbps * 4_000_000.0 / (1024.0 * 1024.0)) as u64;
+        mib.clamp(MIN_FILE_MIB, SLOW_MAX_FILE_MIB)
+    })
 }
 
 pub fn probe_storage(workdir: &Path, seed: u64) -> DiskEstimate {
@@ -138,11 +148,24 @@ mod tests {
         let profile = select_profile(slow, 256, false, false, 4096);
         assert_eq!(profile.actual_mib, 32);
         assert!(profile.adaptive_downscaled && !profile.space_limited);
-        let profile = select_profile(slow, 256, true, false, 180);
+        let profile = select_profile(slow, 256, true, true, 180);
         assert_eq!(profile.actual_mib, 52);
         assert!(!profile.adaptive_downscaled && profile.space_limited);
         assert!(!can_fit_disk_workload(80));
         assert_eq!(select_profile(slow, 256, false, false, 80).actual_mib, 0);
+    }
+
+    #[test]
+    fn dedirock_slow_full_prefill_fits_in_four_seconds_at_the_observed_rate() {
+        let estimate = DiskEstimate { write_mbps: Some(7.0), read_iops: Some(200.0) };
+        let full = select_profile(estimate, 256, false, true, 4096);
+        let quick = select_profile(estimate, 256, false, false, 4096);
+        assert_eq!(full.speed_class, "slow");
+        assert_eq!(full.actual_mib, 26);
+        assert_eq!(full.actual_mib, quick.actual_mib);
+        assert!(full.adaptive_downscaled && !full.space_limited);
+        assert!(full.actual_mib * (1 << 20) <= 28_000_000);
+        assert_eq!(select_profile(DiskEstimate::default(), 256, false, true, 4096).actual_mib, 32);
     }
 
     #[test]

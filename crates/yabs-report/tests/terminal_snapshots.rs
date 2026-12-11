@@ -1307,17 +1307,21 @@ fn network_reports_one_way_results_and_distinguishes_handshake_from_transfer() {
     assert!(simple.contains("Global (Anycast)") && !simple.contains("NodeUnreachable"));
     assert!(simple.contains("US-West │ unreachable"));
     assert_snapshot("network_one_way_anycast_88.txt", &simple);
-    for text in [
-        yabs_report::markdown::render_markdown(&report),
-        render_terminal_with_options(&report, &[], RenderOptions {
+    for (text, compact) in [
+        (yabs_report::markdown::render_markdown(&report), false),
+        (render_terminal_with_options(&report, &[], RenderOptions {
             width: 50,
             view: TerminalView::Audit,
             ..RenderOptions::plain_default()
-        }),
+        }), true),
     ] {
         assert!(!text.contains("NodeUnreachable"), "{text}");
         assert!(text.contains("transfer failed"), "{text}");
-        assert!(text.contains("N/A (busy)") && text.contains("N/A (timeout)"), "{text}");
+        if compact {
+            assert!(text.contains("N/A (busy)") && text.contains("N/A (timeout)"), "{text}");
+        } else {
+            assert_eq!(text.lines().filter(|line| line.ends_with("partial") && line.contains("failed")).count(), 2, "{text}");
+        }
     }
 }
 
@@ -1328,7 +1332,7 @@ fn full_preparation_cap_keeps_elapsed_disk_time_and_run_badge() {
     report.disk.blocks.clear();
     report.disk.latency_4k.clear();
     report.disk.skipped_reason = Some("Disk preparation did not complete".into());
-    report.verdict.watches = vec!["Disk benchmark timed out during preparation (wall-clock cap reached)".into()];
+    report.verdict.watches = vec!["Disk benchmark timed out before completing throughput workloads (wall-clock cap reached)".into()];
     report.timings.disk_ms = 26_500;
     report.timings.preflight_ms = 1_100;
     report.timings.cpu_ms = 31_200;
@@ -1352,7 +1356,7 @@ fn full_preparation_cap_keeps_elapsed_disk_time_and_run_badge() {
     let audit = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
     assert!(audit.lines().nth(1).unwrap().contains("[Full · Capped]"), "{audit}");
     assert!(audit.contains("Disk 26.5s (capped)") && !audit.contains("Disk skip"), "{audit}");
-    assert!(audit.contains("Disk benchmark timed out during preparation") && !audit.contains("4K throughput workload"));
+    assert!(audit.contains("Disk benchmark timed out before completing throughput workloads") && !audit.contains("4K throughput workload"));
     assert_snapshot("full_disk_preparation_cap_88.txt", &audit);
 }
 
@@ -1484,26 +1488,56 @@ fn capped_memory_announces_retained_latency_only_when_present() {
 }
 
 #[test]
-fn audit_hybrid_mode_uses_normalized_network_status_column() {
+fn audit_network_keeps_one_line_per_node_at_88_columns() {
+    use yabs_core::bench_model::NetworkTransferFailure::{Busy, Failed, Timeout};
+
     let mut report = v084_full_fixture();
-    report.network.nodes = [
-        ("HTTP", "https", "ok/v4", true, Some(222.0), Some(500.0)),
-        ("EU", "iperf3", "partial/v4", true, None, Some(530.0)),
-        ("US", "iperf3", "Busy", false, None, None),
-        ("AP", "iperf3", "NodeUnreachable", false, None, None),
-    ].into_iter().map(|(region, engine, status, reachable, send_mbps, recv_mbps)| NetworkNodeProbe {
-        region: region.into(), provider: "Test".into(), engine: Some(engine.into()), status: status.into(),
-        reachable, rtt_ms: (region != "AP").then_some(32.0), send_mbps, recv_mbps, ..Default::default()
-    }).collect();
+    report.network.iperf3_used = false;
+    report.network.nodes = vec![NetworkNodeProbe {
+        region: "Global".into(), provider: "Cloudflare (anycast)".into(), engine: Some("https".into()),
+        status: "ok/v4".into(), reachable: true, rtt_ms: Some(9.0), send_mbps: Some(221.0),
+        recv_mbps: Some(554.0), ..Default::default()
+    }];
+    let audit = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    assert!(audit.contains("Mode: Net-HTTP(S)"), "{audit}");
+    assert_snapshot("full_http_network_88.txt", audit_network_table(&audit, 1));
+    report.network.nodes.extend([
+        ("EU-West", "Clouvider", "partial/v4", Some(87.0), None, Some(530.0), Some(Failed), None),
+        ("US-East", "Leaseweb", "Busy", Some(32.0), None, None, Some(Busy), Some(Busy)),
+        ("AP-East", "Leaseweb", "Timeout", Some(194.0), None, None, Some(Timeout), Some(Timeout)),
+        ("US-West", "Clouvider", "ok/v4", Some(55.0), Some(476.0), Some(810.0), None, None),
+        ("SA-BR", "Edgoo", "NodeUnreachable", None, None, None, Some(Failed), Some(Failed)),
+    ].into_iter().map(|(region, provider, status, rtt_ms, send_mbps, recv_mbps, send_failure, recv_failure)| NetworkNodeProbe {
+        region: region.into(), provider: provider.into(), engine: Some("iperf3".into()), status: status.into(),
+        reachable: rtt_ms.is_some(), rtt_ms, send_mbps, recv_mbps, send_failure, recv_failure,
+        ..Default::default()
+    }));
     let audit = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
     assert!(audit.contains("Mode: Net-Hybrid"), "{audit}");
-    let network = audit.split_once("▸ NETWORK").unwrap().1.split_once("▸ FINAL VERDICT").unwrap().0;
-    assert!(network.contains("Status"), "{network}");
-    for status in ["ok", "partial", "busy", "unreachable"] {
-        assert!(network.lines().any(|line| line.ends_with(status)), "{network}");
+    let table = audit_network_table(&audit, 6);
+    for status in ["busy", "timeout", "unreachable"] {
+        let row = table.lines().find(|line| line.ends_with(status)).unwrap();
+        let cells: Vec<_> = row.split('│').map(str::trim).collect();
+        assert_eq!(&cells[2..4], &["--", "--"], "{row}");
     }
-    assert!(!network.contains("Busy") && !network.contains("NodeUnreachable"));
-    assert_snapshot("full_hybrid_network_88.txt", network);
+    assert!(table.lines().any(|line| line.ends_with("partial") && line.contains("failed")));
+    assert_snapshot("full_hybrid_network_88.txt", table);
+
+    let narrow = render_terminal_with_options(&report, &[], RenderOptions {
+        width: 50, view: TerminalView::Audit, ..RenderOptions::plain_default()
+    });
+    assert!(narrow.contains("Send 221 Mbps · Recv 554 Mbps"), "{narrow}");
+}
+
+fn audit_network_table(audit: &str, nodes: usize) -> &str {
+    let network_start = audit.find("▸ NETWORK").unwrap();
+    let network = audit[network_start..].split_once("▸ FINAL VERDICT").unwrap().0;
+    assert!(network.contains("Region") && network.contains("Status"), "{network}");
+    assert!(network.contains("─┼─") && !network.contains("Send 221 Mbps · Recv"), "{network}");
+    assert!(network.lines().all(|line| visible_width(line) <= 88), "{network}");
+    assert_eq!(network.lines().filter(|line| line.matches('│').count() == 6).count(), nodes + 1);
+    assert!(!network.contains("Global (Anycast)") && !network.contains("NodeUnreachable"));
+    network
 }
 
 #[test]

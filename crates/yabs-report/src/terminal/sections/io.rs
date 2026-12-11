@@ -1,12 +1,12 @@
 use crate::format::{
-    format_bw_mbps, format_iops, format_lat_ms, format_metric, format_retransmits,
-    net_direction, net_note, net_region, net_status,
+    format_bw_mbps, format_iops, format_lat_ms, format_metric, format_net_mbps,
+    format_retransmits, net_note, net_region, net_status,
 };
 use crate::terminal::primitives::{
     color_net_status, wrap_ansi_text, write_kv_plain, write_kv_segments, write_section_header,
 };
 use crate::terminal::table::{
-    render_disk_compact_cards, render_net_compact_cards, render_table, table_fits, Align,
+    render_disk_compact_cards, render_net_compact_cards, render_table, render_table_if_fits, table_fits, Align,
 };
 use crate::terminal::RenderCtx;
 use std::fmt::Write;
@@ -215,15 +215,21 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
                         Some(v) if v >= 2_000 => st.yellow(&retr_raw),
                         _ => st.dim(&retr_raw),
                     };
-                    let status = color_net_status(st, net_status(n));
+                    let status = net_status(n);
+                    let direction = |mbps: Option<f64>| match (status, mbps) {
+                        ("busy" | "timeout" | "unreachable", _) => st.dim("--"),
+                        ("partial", None) => st.dim("failed"),
+                        (_, None) => st.dim("--"),
+                        (_, Some(mbps)) => st.cyan(&format_net_mbps(Some(mbps))),
+                    };
                     vec![
-                        st.bold(net_region(n)),
+                        st.bold(&n.region),
                         n.provider.clone(),
-                        st.cyan(&net_direction(n, n.send_mbps, n.send_failure)),
-                        st.cyan(&net_direction(n, n.recv_mbps, n.recv_failure)),
+                        direction(n.send_mbps),
+                        direction(n.recv_mbps),
                         retr,
                         rtt,
-                        status,
+                        color_net_status(st, status),
                     ]
                 })
                 .collect();
@@ -232,13 +238,11 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
                     ("Provider", Align::Left, 8),
                     ("Send", Align::Right, 8),
                     ("Recv", Align::Right, 8),
-                    ("Retr", Align::Right, 5),
+                    ("Retr", Align::Right, 4),
                     ("RTT", Align::Right, 8),
                     ("Status", Align::Left, 6),
                 ];
-            if table_fits(&columns, &rows, width) {
-                render_table(out, st, &columns, &rows, Some(width));
-            } else {
+            if !render_table_if_fits(out, st, &columns, &rows, width) {
                 render_net_compact_cards(out, width, st, true, &report.network.nodes);
             }
         }

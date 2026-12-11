@@ -27,7 +27,7 @@ fn base_ctx<'a>(tel: &'a StabilityTelemetry) -> RatingContext<'a> {
         disk_psi_io_pct: Some(1.0),
 
         disk_skipped: false,
-        disk_preparation_capped: false,
+        disk_throughput_capped: false,
         net_offline: true,
         net_unverified: false,
         net_handshake_observed: false,
