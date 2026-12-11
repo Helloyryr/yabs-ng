@@ -109,11 +109,11 @@ struct Disabled {
 }
 
 /// Redact the structured identity and any copies of known local identifiers
-/// in free-text fields such as preflight notes or a user-provided node label.
+/// in free-text fields such as preflight notes or a user-provided node host.
 fn redacted_copy(mut report: ReportV1, directories: &[&Path]) -> ReportV1 {
     let host = &report.system.host;
+    let hostname = host.hostname.to_ascii_lowercase();
     let mut sensitive: Vec<String> = [
-        Some(host.hostname.as_str()),
         host.primary_ip.as_deref(),
         host.secondary_ip.as_deref(),
         host.product_uuid.as_deref(),
@@ -129,35 +129,17 @@ fn redacted_copy(mut report: ReportV1, directories: &[&Path]) -> ReportV1 {
             .filter(|value| value.len() > 1)
             .map(str::to_ascii_lowercase)
     }));
-    let scrub = |text: &mut String| scrub_text(text, &sensitive);
+    let scrub = |text: &mut String| scrub_text(text, &hostname, &sensitive);
     redact_full_report(&mut report);
 
     let host = &mut report.system.host;
     host.primary_ip = host.primary_ip.take().map(|_| "[REDACTED_IP]".into());
     host.secondary_ip = host.secondary_ip.take().map(|_| "[REDACTED_IP]".into());
 
-    // Scrub fields that can contain environment or manifest text. Leave
-    // categorical fields, timestamps, schema versions and measured data intact.
+    // Scrub free text that can carry local identifiers. Public labels and
+    // benchmark descriptions can legitimately contain the same words.
     let system = &mut report.system;
-    let cpu = &mut system.cpu;
     let verdict = &mut report.verdict;
-    let scorecard = &mut verdict.scorecard;
-    for text in [
-        &mut report.envelope.kernel_release,
-        &mut system.distro,
-        &mut system.kernel_release,
-        &mut cpu.model_name,
-        &mut cpu.mitigations_summary,
-        &mut system.virt.hypervisor,
-        &mut verdict.final_title,
-        &mut verdict.recommended_uses,
-        &mut scorecard.cpu.detail,
-        &mut scorecard.memory.detail,
-        &mut scorecard.disk.detail,
-        &mut scorecard.network.detail,
-    ] {
-        scrub(text);
-    }
     for text in [
         system.cgroup_v2_path.as_mut(),
         system
@@ -196,9 +178,7 @@ fn redacted_copy(mut report: ReportV1, directories: &[&Path]) -> ReportV1 {
         scrub(text);
     }
     for node in &mut report.network.nodes {
-        for text in [&mut node.region, &mut node.provider, &mut node.host] {
-            scrub(text);
-        }
+        scrub(&mut node.host);
     }
     if let Some(stack) = &mut report.network.local_stack {
         if let Metric::Measured(interfaces) = &mut stack.active_mtu {
@@ -210,23 +190,28 @@ fn redacted_copy(mut report: ReportV1, directories: &[&Path]) -> ReportV1 {
     report
 }
 
-fn scrub_text(text: &mut String, sensitive: &[String]) {
+fn scrub_text(text: &mut String, hostname: &str, sensitive: &[String]) {
     let folded = text.to_ascii_lowercase();
     let identifier_char = |ch: char| ch.is_alphanumeric() || matches!(ch, '.' | ':' | '-' | '_');
     let mut parts = String::new();
     let mut offset = 0;
-    while let Some((start, len)) = sensitive
-        .iter()
-        .filter_map(|needle| {
+    while let Some((start, len)) = std::iter::once((hostname, true))
+        .chain(
+            sensitive
+                .iter()
+                .map(|value| (value.as_str(), value.len() < 4)),
+        )
+        .filter(|(needle, _)| !needle.is_empty())
+        .filter_map(|(needle, needs_boundary)| {
             folded[offset..]
                 .match_indices(needle)
                 .find_map(|(relative, _)| {
                     let start = offset + relative;
                     let end = start + needle.len();
-                    let bounded = needle.len() >= 4
+                    let matches = !needs_boundary
                         || (!folded[..start].ends_with(identifier_char)
                             && !folded[end..].starts_with(identifier_char));
-                    bounded.then_some((start, needle.len()))
+                    matches.then_some((start, needle.len()))
                 })
         })
         .min_by_key(|(start, len)| (*start, std::cmp::Reverse(*len)))
@@ -308,12 +293,19 @@ fn clean_reason(reason: String) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-fn prepare_payload(report: &ReportV1, mut options: RenderOptions) -> Result<Vec<u8>, &'static str> {
+fn prepare_payload(report: &ReportV1, options: RenderOptions) -> Result<Vec<u8>, &'static str> {
     if !report.envelope.redacted {
         return Err("report must be redacted");
     }
-    options.width = MAX_RENDER_WIDTH;
-    let terminal_view = render_terminal_view(report, options);
+    let terminal_view = render_terminal_view(
+        report,
+        RenderOptions {
+            width: MAX_RENDER_WIDTH,
+            color: true,
+            ascii: false,
+            view: options.view,
+        },
+    );
     let json = serde_json::to_vec(&Payload {
         report,
         terminal_view,
@@ -426,7 +418,7 @@ mod tests {
         host.product_uuid = Some(uuid.into());
         host.bios_serial = Some(serial.into());
         report.preflight.notes.push(format!(
-            "{hostname} {ip} {ipv6} {} {serial} {path}",
+            "{hostname} peer_{ip} [{ipv6}] id_{}_backup serial_{serial}_backup {path}/report.json",
             uuid.to_uppercase()
         ));
 
@@ -457,6 +449,106 @@ mod tests {
         assert_eq!(report.system.host.hostname, hostname);
         assert_eq!(report.system.host.bios_serial.as_deref(), Some(serial));
         assert!(!report.envelope.redacted);
+    }
+
+    #[test]
+    fn common_hostnames_preserve_public_labels_and_match_only_whole_identifiers() {
+        for hostname in ["ubuntu", "epyc", "tokyo"] {
+            let mut report: ReportV1 =
+                serde_json::from_str(include_str!("../../../schema/fixtures/linux-kvm.json"))
+                    .unwrap();
+            report.system.host.hostname = hostname.into();
+            report.system.distro = format!("{hostname} LTS");
+            report.system.kernel_release = format!("Linux {hostname} release");
+            report.envelope.kernel_release = report.system.kernel_release.clone();
+            report.system.cpu.model_name = format!("AMD {hostname} server CPU");
+            report.system.cpu.mitigations_summary = format!("Mitigations for {hostname}");
+            report.system.virt.hypervisor = format!("{hostname} hypervisor");
+            report.verdict.final_title = format!("Suitable for {hostname}");
+            report.verdict.recommended_uses = format!("Builds on {hostname}");
+            for score in [
+                &mut report.verdict.scorecard.cpu,
+                &mut report.verdict.scorecard.memory,
+                &mut report.verdict.scorecard.disk,
+                &mut report.verdict.scorecard.network,
+            ] {
+                score.detail = format!("Measured on {hostname}");
+            }
+            report.network.nodes = vec![yabs_core::bench_model::NetworkNodeProbe {
+                host: hostname.into(),
+                region: format!("{hostname} region"),
+                provider: format!("{hostname} provider"),
+                ..Default::default()
+            }];
+            let uppercase = hostname.to_ascii_uppercase();
+            report.preflight.notes.push(format!(
+                "host ({uppercase}), keep {hostname}123, edge-{hostname}, edge_{hostname}, {hostname}.example"
+            ));
+            let before = serde_json::to_value(&report).unwrap();
+            let shared = redacted_copy(report, &[]);
+            assert_eq!(shared.system.host.hostname, "[REDACTED_HOST]");
+            assert_eq!(shared.network.nodes[0].host, "[REDACTED]");
+            assert_eq!(
+                shared.preflight.notes.last().unwrap(),
+                &format!(
+                    "host ([REDACTED]), keep {hostname}123, edge-{hostname}, edge_{hostname}, {hostname}.example"
+                ),
+            );
+            let after = serde_json::to_value(&shared).unwrap();
+            for field in [
+                "/system/distro",
+                "/system/kernel_release",
+                "/envelope/kernel_release",
+                "/system/cpu/model_name",
+                "/system/cpu/mitigations_summary",
+                "/system/virt/hypervisor",
+                "/verdict/final_title",
+                "/verdict/recommended_uses",
+                "/verdict/scorecard/cpu/detail",
+                "/verdict/scorecard/memory/detail",
+                "/verdict/scorecard/disk/detail",
+                "/verdict/scorecard/network/detail",
+                "/network/nodes/0/region",
+                "/network/nodes/0/provider",
+            ] {
+                assert_eq!(
+                    after.pointer(field).unwrap(),
+                    before.pointer(field).unwrap(),
+                    "{hostname}: {field}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn web_snapshot_is_colored_unicode_with_the_selected_view() {
+        let report: ReportV1 =
+            serde_json::from_str(include_str!("../../../schema/fixtures/linux-kvm.json")).unwrap();
+        let report = redacted_copy(report, &[]);
+        let options = RenderOptions {
+            width: 50,
+            color: false,
+            ascii: true,
+            view: TerminalView::Audit,
+        };
+        let gzip = prepare_payload(&report, options).unwrap();
+        let body: serde_json::Value =
+            serde_json::from_reader(GzDecoder::new(gzip.as_slice())).unwrap();
+        let view = &body["terminal_view"];
+        assert_eq!(view["width"], 88);
+        for field in ["header_ansi", "verdict_ansi", "full_ansi"] {
+            let ansi = view[field].as_str().unwrap();
+            assert!(ansi.contains("\x1b["), "{field} lost SGR");
+            assert!(!ansi.is_ascii(), "{field} lost Unicode layout");
+        }
+        assert!(view["verdict_ansi"]
+            .as_str()
+            .unwrap()
+            .contains("FINAL VERDICT"));
+
+        let local = yabs_report::terminal::render_terminal_with_options(&report, &[], options);
+        assert!(local.is_ascii() && !local.contains('\x1b'));
+        assert!(local.lines().all(|line| line.len() <= options.width));
     }
 
     #[test]
