@@ -493,6 +493,9 @@
               "retransmits": { "$ref": "#/definitions/optional_count" },
               "send_retransmits": { "$ref": "#/definitions/optional_count" },
               "recv_retransmits": { "$ref": "#/definitions/optional_count" },
+              "mirrors_tried": { "type": "integer", "minimum": 1, "maximum": 3 },
+              "busy_retries": { "type": "integer", "minimum": 0, "maximum": 6 },
+              "port_used": { "type": "integer", "minimum": 1, "maximum": 65535 },
               "failover_used": { "type": "boolean" },
               "engine": { "type": "string" },
               "rtt": {

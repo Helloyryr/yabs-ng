@@ -11,6 +11,10 @@ const MIN_ATTEMPT: Duration = Duration::from_millis(200);
 // Reserve the TERM/KILL grace periods and polling overhead in the node budget.
 const CLEANUP_ALLOWANCE: Duration = Duration::from_millis(450);
 
+pub(super) fn has_attempt_budget(deadline: Instant) -> bool {
+    time_left(deadline) >= MIN_ATTEMPT + CLEANUP_ALLOWANCE
+}
+
 pub(super) fn measure(
     node: &Node,
     cfg: &NetBenchConfig,
@@ -23,14 +27,23 @@ pub(super) fn measure(
     let last = program.and(node.port_max).unwrap_or(first).max(first);
     let count = u32::from(last) - u32::from(first) + 1;
     // Spread independent benchmark processes across a public server's pool.
-    let start = RandomState::new().hash_one((&result.host, first)) % u64::from(count);
+    let start = if cfg.manifest.is_some() {
+        0
+    } else {
+        RandomState::new().hash_one((&result.host, first)) % u64::from(count)
+    };
     let mut failure = NodeFailure::Timeout;
     let mut partial = None;
+    let mut busy_retries = 0;
     for index in 0..count.min(MAX_ATTEMPTS) {
         if is_aborted()
-            || (program.is_some() && time_left(deadline) < MIN_ATTEMPT + CLEANUP_ALLOWANCE)
+            || (program.is_some() && !has_attempt_budget(deadline))
         {
+            failure = NodeFailure::Timeout;
             break;
+        }
+        if index > 0 {
+            busy_retries += 1;
         }
         let port = first + ((start as u32 + index) % count) as u16;
         let mut attempt = NetworkNodeProbe {
@@ -39,6 +52,8 @@ pub(super) fn measure(
             region: result.region.clone(),
             provider: result.provider.clone(),
             engine: result.engine.clone(),
+            mirrors_tried: program.map(|_| 1),
+            busy_retries: program.map(|_| busy_retries),
             ..Default::default()
         };
         let outcome = measure_port(cfg, program, dialer, deadline, &mut attempt);
@@ -46,7 +61,7 @@ pub(super) fn measure(
             *result = attempt;
             return Ok(());
         }
-        if attempt.send_mbps.is_some() || attempt.recv_mbps.is_some() {
+        if partial.is_none() && (attempt.send_mbps.is_some() || attempt.recv_mbps.is_some()) {
             partial = Some(attempt.clone());
         }
         *result = attempt;
@@ -59,12 +74,14 @@ pub(super) fn measure(
             Ok(()) => break,
         }
     }
-    if let Some(measured) = partial {
+    let outcome = if let Some(measured) = partial {
         *result = measured;
         Ok(())
     } else {
         Err(failure)
-    }
+    };
+    result.busy_retries = program.map(|_| busy_retries);
+    outcome
 }
 
 fn measure_port(
@@ -89,9 +106,14 @@ fn measure_port(
     };
     let ip = address.ip().to_string();
     let transfer = |reverse| {
-        let timeout = time_left(deadline)
-            .saturating_sub(CLEANUP_ALLOWANCE)
-            .min(Duration::from_secs(5));
+        let remaining = time_left(deadline).saturating_sub(CLEANUP_ALLOWANCE);
+        let directional_budget = if reverse || remaining < MIN_ATTEMPT * 2 + CLEANUP_ALLOWANCE {
+            remaining
+        } else {
+            // Leave room to finish the reverse direction and reap both commands.
+            remaining.saturating_sub(CLEANUP_ALLOWANCE) / 2
+        };
+        let timeout = directional_budget.min(Duration::from_secs(7));
         if is_aborted() || timeout < MIN_ATTEMPT {
             return Err(NodeFailure::Timeout);
         }
@@ -109,9 +131,11 @@ fn measure_port(
         )
     };
     let sent = transfer(false);
-    if let Err(NodeFailure::Busy) = sent {
-        result.send_failure = Some(NetworkTransferFailure::Busy);
-        return Err(NodeFailure::Busy);
+    if let Err(failure) = sent {
+        if failure != NodeFailure::Failed {
+            result.send_failure = Some(failure.transfer_failure());
+            return Err(failure);
+        }
     }
     let received = transfer(true);
     match sent {

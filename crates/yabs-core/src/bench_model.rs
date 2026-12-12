@@ -468,6 +468,15 @@ pub struct NetworkNodeProbe {
     #[serde(default)]
     pub recv_retransmits: Option<u64>,
     pub failover_used: bool,
+    /// Candidate iperf3 mirrors actually probed for this result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirrors_tried: Option<u16>,
+    /// Additional ports probed after a public server reported that it was busy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy_retries: Option<u16>,
+    /// Port that produced the retained throughput, including partial results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_used: Option<u16>,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rtt: Option<TcpRttStats>,
@@ -492,6 +501,10 @@ impl NetworkNodeProbe {
 
     pub fn used_http(&self) -> bool {
         matches!(self.engine.as_deref(), Some("http" | "https"))
+    }
+
+    pub fn is_busy_iperf3_pool(&self) -> bool {
+        self.engine.as_deref() == Some("iperf3") && self.status.eq_ignore_ascii_case("busy")
     }
 
     pub fn has_tcp_rtt(&self) -> bool {

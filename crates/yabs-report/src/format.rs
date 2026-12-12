@@ -235,6 +235,7 @@ pub(crate) fn net_status(node: &NetworkNodeProbe) -> &'static str {
         "Busy" | "busy" => "busy",
         "Timeout" | "timeout" => "timeout",
         "Failed" | "failed" => "failed",
+        "unreachable" => "unreachable",
         _ if has_rtt => "failed",
         _ => "unreachable",
     }
@@ -254,7 +255,11 @@ pub(crate) fn disk_fallback_note(disk: &DiskBenchResult) -> Option<String> {
 }
 
 pub(crate) fn iperf3_note(note: &str) -> bool {
-    note.contains(IPERF3_MISSING_NOTE) || note.contains("iperf3 source:") || note.contains("iperf3 auto-install")
+    note.contains(IPERF3_MISSING_NOTE)
+        || note.contains("iperf3 source:")
+        || note.contains("iperf3 auto-install")
+        || note.contains("iperf3 failover:")
+        || note.contains("Network probe budget exhausted")
 }
 
 pub(crate) fn net_note(network: &NetworkBenchResult) -> Option<&str> {

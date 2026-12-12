@@ -356,12 +356,13 @@ fn native_audit_cpu_only_reports_measured_slices() {
 }
 
 #[test]
-fn cli_iperf_busy_pool_reports_the_third_port_and_its_throughput() {
+fn cli_iperf_port_retry_and_all_busy_rating_are_preserved_in_the_report() {
     use std::os::unix::fs::PermissionsExt;
 
     let _cpu_run = NATIVE_CPU_RUN.lock().unwrap_or_else(|err| err.into_inner());
     let work = yabs_bench::cmd::TempDirGuard::new("yabs-cli-iperf-pool").unwrap();
     let (min, max, _listeners) = consecutive_loopback_ports();
+    let (backup_min, backup_max, _backup_listeners) = consecutive_loopback_ports();
     let path = work.path().join("iperf3");
     std::fs::write(&path, r#"#!/bin/sh
 if [ "$1" = "--version" ]; then
@@ -375,7 +376,7 @@ while [ "$#" -gt 0 ]; do
     fi
     shift
 done
-if [ "$(wc -l < "$0.ports")" -lt 3 ]; then
+if [ "$YABS_TEST_IPERF_ALL_BUSY" = yes ] || [ "$(wc -l < "$0.ports")" -lt 3 ]; then
     printf '%s\n' 'iperf3: error - the server is busy running a test. try again later' >&2
     exit 1
 fi
@@ -387,6 +388,9 @@ printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}'
         "version": 1, "nodes": [{
             "region": "Local", "provider": "Test pool", "protocol": "iperf3",
             "host": "127.0.0.1", "port": min, "port_max": max
+        }, {
+            "region": "Local", "provider": "Backup", "protocol": "iperf3",
+            "host": "127.0.0.1", "port": backup_min, "port_max": backup_max
         }]
     }).to_string()).unwrap();
     let search_path = std::env::join_paths(
@@ -394,14 +398,18 @@ printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}'
             std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         ),
     ).unwrap();
-    let output = benchmark()
-        .args(["run", "--net", "--no-auto-install", "--no-upload", "--skip-mem", "--skip-disk", "--cpu-secs", "2",
-            "--max-duration", "12", "--json-out", "-", "--net-manifest"])
-        .arg(&manifest)
-        .env("PATH", search_path)
-        .output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let report: yabs_core::bench_model::ReportV1 = serde_json::from_slice(&output.stdout).unwrap();
+    let run = |all_busy| {
+        let output = benchmark()
+            .args(["run", "--net", "--no-auto-install", "--no-upload", "--skip-mem", "--skip-disk", "--cpu-secs", "2",
+                "--max-duration", "12", "--json-out", "-", "--net-manifest"])
+            .arg(&manifest)
+            .env("PATH", &search_path)
+            .env("YABS_TEST_IPERF_ALL_BUSY", all_busy)
+            .output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice::<yabs_core::bench_model::ReportV1>(&output.stdout).unwrap()
+    };
+    let report = run("no");
     assert_eq!(report.schema_version, "1.4.0");
     assert_eq!(report.suite_revision, 9);
     assert!(report.network.iperf3_used);
@@ -413,5 +421,18 @@ printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}'
     assert_eq!((attempts[2], attempts[3]), (node.port, node.port));
     assert_eq!(node.status, "ok");
     assert_eq!((node.send_mbps, node.recv_mbps), (Some(420.0), Some(420.0)));
-    println!("CLI report: ports {attempts:?}, successful port {}, {} at 420 Mbps both directions", node.port, node.status);
+    assert_eq!(node.mirrors_tried, Some(1));
+    assert_eq!(node.busy_retries, Some(2));
+    assert_eq!(node.port_used, Some(node.port));
+
+    let busy = run("yes");
+    assert!(!busy.network.iperf3_used);
+    assert_ne!(busy.network.unverified, Some(true));
+    let node = &busy.network.nodes[0];
+    assert_eq!(node.status, "busy");
+    assert_eq!((node.mirrors_tried, node.busy_retries, node.port_used), (Some(2), Some(4), None));
+    assert_eq!(busy.verdict.scorecard.network.health, yabs_core::rating::HealthStatus::Skip);
+    assert!(busy.verdict.notes.iter().any(|note| note ==
+        "1 regional iperf3 pool(s) busy on public mirrors; excluded from health penalty"));
+    assert!(!busy.verdict.watches.iter().any(|watch| watch.contains("endpoints")));
 }

@@ -1,0 +1,58 @@
+name: Public network mirror health
+
+on:
+  schedule:
+    - cron: '17 3 * * 2,5'
+  workflow_dispatch:
+    inputs:
+      strict_fail_on_region_down:
+        description: Fail when a whole region is unavailable
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  network-health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Install iperf3 and report validator dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y iperf3 python3-jsonschema
+      - name: Build the network engine
+        id: build
+        run: cargo build --release --locked -p yabs-cli
+      - name: Probe every public mirror
+        env:
+          STRICT_FAIL_ON_REGION_DOWN: ${{ github.event_name != 'workflow_dispatch' || inputs.strict_fail_on_region_down }}
+        run: |
+          /usr/bin/python3 ops/probe_network_mirrors.py target/release/yabs-ng \
+            "$RUNNER_TEMP/network-health" "$GITHUB_STEP_SUMMARY" \
+            --strict-fail-on-region-down "$STRICT_FAIL_ON_REGION_DOWN"
+      - name: Smoke test the default network run and validate its report
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/network-health"
+          report="$RUNNER_TEMP/network-health/smoke.json"
+          target/release/yabs-ng run --net --no-upload --skip-mem --skip-disk \
+            --cpu-secs 2 --max-duration 65 --json-out "$report"
+          /usr/bin/python3 ops/verify_report_contract.py --strict-fields "$report"
+          /usr/bin/python3 - "$report" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as report:
+              network = json.load(report)["network"]
+          if network["offline_skipped"] or not any(node.get("engine") == "iperf3" for node in network["nodes"]):
+              raise SystemExit("The online smoke run did not exercise the regional iperf3 engine")
+          PY
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: network-health-reports
+          path: ${{ runner.temp }}/network-health
+          retention-days: 30
