@@ -52,7 +52,7 @@ pub enum StageState {
     Failed,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TelemetryPoint {
     pub elapsed_ms: u64,
     #[serde(default)]
@@ -65,6 +65,19 @@ pub struct TelemetryPoint {
     pub avg_freq_mhz: Metric<u32>,
     #[serde(default, deserialize_with = "deserialize_legacy_metric")]
     pub cgroup_throttled_ms: Metric<f64>,
+    /// Number of raw points represented by an aggregated bucket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_steal_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ops_score_floor: Option<f64>,
+}
+
+impl TelemetryPoint {
+    pub fn peak_steal(&self) -> Option<f64> {
+        self.peak_steal_pct.or(self.steal_pct.value())
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -102,6 +115,9 @@ pub struct CpuBenchResult {
     pub burst_to_sustained_decay_pct: Metric<f64>,
     pub duration_secs: u64,
     pub telemetry_samples: usize,
+    /// Measured native jitter window appended to official Geekbench runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jitter_probe_window_ms: Option<u64>,
     #[serde(default)]
     pub result_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,7 +199,49 @@ impl Confidence {
     }
 }
 
+pub const LONG_CPU_WINDOW_MS: u64 = 45_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CpuObservationWindow {
+    Sustained(u64),
+    SingleCore(u64),
+}
+
+impl CpuObservationWindow {
+    pub fn is_long(self) -> bool {
+        matches!(self, Self::Sustained(ms) if ms >= LONG_CPU_WINDOW_MS)
+    }
+
+    pub fn label(self) -> String {
+        let (ms, scope) = match self {
+            Self::Sustained(ms) => (ms, "sustained"),
+            Self::SingleCore(ms) => (ms, "single-core"),
+        };
+        let tenths = ms.saturating_add(50) / 100;
+        let duration = if tenths.is_multiple_of(10) {
+            (tenths / 10).to_string()
+        } else {
+            format!("{}.{:01}", tenths / 10, tenths % 10)
+        };
+        format!("{duration}s {scope} window")
+    }
+}
+
 impl CpuBenchResult {
+    pub fn observation_window(&self) -> Option<CpuObservationWindow> {
+        if let Some(ms) = self.jitter_probe_window_ms.filter(|&ms| ms > 0) {
+            return Some(CpuObservationWindow::Sustained(ms));
+        }
+        let method = self.method.as_ref()?;
+        if self.multi_core_score > 0.0 && method.multi_window_ms > 0 {
+            Some(CpuObservationWindow::Sustained(method.multi_window_ms))
+        } else if self.single_core_score > 0.0 && method.single_window_ms > 0 {
+            Some(CpuObservationWindow::SingleCore(method.single_window_ms))
+        } else {
+            None
+        }
+    }
+
     pub fn scaling(&self) -> Option<f64> {
         if self.threads_used <= 1 {
             return None;

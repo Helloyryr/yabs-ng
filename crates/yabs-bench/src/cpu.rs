@@ -36,7 +36,7 @@ const IDS: [&str; 6] = [
     "fp_raytrace",
 ];
 const KERNELS: usize = IDS.len();
-const SLICES_PER_ROUND: usize = KERNELS * 2;
+pub const SLICES_PER_ROUND: usize = KERNELS * 2;
 const ROUND: Duration = Duration::from_secs(3);
 const MIN_SLICE: Duration = Duration::from_millis(90);
 const WARMUP_PER_KERNEL: Duration = Duration::from_millis(8);
@@ -520,6 +520,7 @@ pub fn run_cpu_with_updates(
         .collect();
     if let Some(method) = &mut result.method {
         method.single_slice_scores = single.samples.iter().map(|sample| sample.score).collect();
+        method.single_window_ms = single.samples.last().unwrap().elapsed_ms;
     }
     let remaining = crate::cmd::worker_time_remaining().unwrap_or(Duration::MAX);
     let schedule = Schedule::new(
@@ -571,7 +572,7 @@ pub fn run_cpu_with_updates(
     result.telemetry_samples = multi.samples.len();
     if let Some(method) = &mut result.method {
         method.multi_slice_scores = multi.samples.iter().map(|sample| sample.score).collect();
-        method.multi_window_ms = mc_phase.window_ms;
+        method.multi_window_ms = multi.samples.last().unwrap().elapsed_ms;
         method.multi_warmup_ms = mc_phase.warmup_ms;
         method.multi_throughput_cv_pct = multi.cv.map_or(Metric::default(), Metric::Measured);
     }

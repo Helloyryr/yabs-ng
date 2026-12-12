@@ -34,7 +34,7 @@ pub enum TerminalView {
 impl TerminalView {
     fn is_audit(self, run_profile: &str) -> bool {
         match self {
-            Self::Auto => run_profile.starts_with("Full"),
+            Self::Auto => run_profile.starts_with("Full") || run_profile == "Soak",
             Self::Simple => false,
             Self::Audit => true,
         }

@@ -150,6 +150,7 @@ pub fn run_demo_verdict() -> ExitCode {
         native_v2: false,
         single_score: 1920.0,
         cpu_max_cv_pct: None,
+        cpu_observation_window: None,
         unoptimized_cpu: false,
         multi_core_capped: false,
         telemetry: &sample,

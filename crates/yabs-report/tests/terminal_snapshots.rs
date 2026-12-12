@@ -182,6 +182,7 @@ fn quick_pass_fixture() -> ReportV1 {
             burst_to_sustained_decay_pct: Metric::default(),
             duration_secs: 10,
             telemetry_samples: 8,
+            jitter_probe_window_ms: None,
             result_url: None,
             method: None,
             subscores: None,
@@ -223,6 +224,7 @@ fn quick_pass_fixture() -> ReportV1 {
                 ops_score: Metric::Measured(1304.0),
                 avg_freq_mhz: Metric::Measured(2600),
                 cgroup_throttled_ms: Metric::Measured(0.0),
+                ..Default::default()
             })
             .collect(),
         verdict: Verdict {
@@ -569,6 +571,7 @@ fn full_warn_fixture() -> ReportV1 {
             ops_score: Metric::Measured(4800.0),
             avg_freq_mhz: Metric::Measured(2510),
             cgroup_throttled_ms: Metric::Measured(0.0),
+            ..Default::default()
         })
         .collect();
 
@@ -1139,6 +1142,7 @@ fn audit_uses_visible_default_foreground_for_quiet_steal_samples() {
             ops_score: Metric::default(),
             avg_freq_mhz: Metric::default(),
             cgroup_throttled_ms: Metric::default(),
+            ..Default::default()
         }; count];
         let rendered = render_terminal_with_options(&report, &[], RenderOptions {
             color: true, ..RenderOptions::plain_default()
@@ -1665,8 +1669,7 @@ fn share_snapshot_uses_the_same_sections_and_ansi_as_the_local_terminal() {
     }
 }
 
-#[test]
-fn native_v2_cpu_sections_fit_88_columns() {
+fn native_v2_report_fixture() -> ReportV1 {
     use yabs_core::bench_model::{CpuKernelCategory, CpuKernelResult, CpuMethod, CpuSubscores, NativeCpuKernel};
     let mut report = quick_pass_fixture();
     report.suite_revision = 10;
@@ -1693,7 +1696,12 @@ fn native_v2_cpu_sections_fit_88_columns() {
             checksum: "0123456789abcdef".into(), single_round_ops_per_sec: vec![420.0],
             multi_round_ops_per_sec: vec![1400.0; 2],
         }).collect();
+    report
+}
 
+#[test]
+fn native_v2_cpu_sections_fit_88_columns() {
+    let report = native_v2_report_fixture();
     for view in [TerminalView::Simple, TerminalView::Audit] {
         let output = render_terminal_with_options(&report, &[], RenderOptions { width: 88, view, ..RenderOptions::plain_default() });
         assert_max_width(&output, 88);
@@ -1711,4 +1719,34 @@ fn native_v2_cpu_sections_fit_88_columns() {
             assert_snapshot("native_v2_simple_cpu_88.txt", &cpu_text);
         }
     }
+}
+
+#[test]
+fn soak_banner_and_observation_window_fit_88_columns_when_cpu_only() {
+    let mut report = native_v2_report_fixture();
+    report.envelope.run_profile = "Soak".into();
+    report.cpu.duration_secs = 126;
+    let method = report.cpu.method.as_mut().unwrap();
+    method.single_window_ms = 6000;
+    method.multi_window_ms = 120_012;
+    for kernel in &mut report.cpu.kernels {
+        kernel.single_round_ops_per_sec = vec![420.0; 2];
+        kernel.multi_round_ops_per_sec = vec![1400.0; 40];
+    }
+    report.memory = None;
+    report.disk.blocks.clear();
+    report.disk.skipped_reason = Some("skipped by --skip-disk".into());
+    report.network.offline_skipped = true;
+    report.verdict.final_title = "Mid-Range · [PASS] No instability observed (120s sustained window)".into();
+    let rendered = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    assert_max_width(&rendered, 88);
+    assert!(rendered.contains("[Soak]"));
+    assert!(rendered.contains("CPU Rounds") && rendered.contains("MC 40"));
+    assert!(rendered.contains("120s sustained window") && rendered.contains("No instability observed"));
+    assert_snapshot("soak_cpu_88.txt", &rendered);
+    let simple = render_terminal_with_options(&report, &[], RenderOptions {
+        view: TerminalView::Simple, ..RenderOptions::plain_default()
+    });
+    assert_max_width(&simple, 88);
+    assert!(simple.contains("[Soak]") && simple.contains("120s sustained window"));
 }

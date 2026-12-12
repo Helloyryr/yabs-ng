@@ -53,7 +53,8 @@ checksums. Native scores from opt-level 0 are ungraded.
 
 Each phase warms up all kernels before measurement. A 3 s round executes the
 six kernels in order with two 250 ms slices each. Quick measures 3 s single-core
-and 6 s multi-core. Full measures 6 s and 24 s respectively. Reduced windows
+and 6 s multi-core. Full measures 6 s and 24 s respectively. Soak measures 6 s and 120 s
+by default, preserving the same per-worker memory limits. Reduced windows
 shorten all slices while retaining the full kernel order. At each slice, workers
 execute independent work units with shared immutable inputs and private scratch.
 Terminal view selection preserves the workload and artifact policy.
@@ -64,8 +65,11 @@ and multiply by the phase composite score. CV and IQR use these normalized
 slices. The report's timeline projects overlapping system observations onto
 the CPU slice grid. Steal and frequency are weighted by coverage, and throttle
 counter deltas are prorated by interval overlap. For four or more rounds,
-decay compares the first two rounds with the
-last two, and sustained statistics exclude the first two. The jitter count
+decay compares the first two rounds with the last two. At 45 seconds or
+more it compares the first two to the last four, and a decline of at least
+20% triggers a sustained slowdown warning. Sustained statistics exclude
+the first two rounds. Display timelines exceeding 120 points are grouped
+into round-sized or larger buckets. Raw slices still drive all statistics. The jitter count
 tracks sustained slices at least 15% below the sustained P75. The P95 floor
 is the nearest-rank P05. Frequency drop compares the measured peak in the
 first quarter of frequency slices with the median of the final half.

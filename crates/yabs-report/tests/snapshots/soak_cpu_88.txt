@@ -1,0 +1,55 @@
+╭──────────────────────────────────────────────────────────────────────────────────────╮
+│  YABS-NG v0.8.2 [Soak] · Deterministic Performance Instrument  2026-12-07 02:00 UTC  │
+│  Mode: Offline-First (No-Upload) │ Privacy: Redacted   │ Seed: 0x59414253            │
+╰──────────────────────────────────────────────────────────────────────────────────────╯
+
+▸ MEASUREMENT ENVELOPE (Environment & Provenance)
+  Binary SHA256     : 088570f3111122223333444455556666777788889999aaaabbbbccccdddd572b
+  Preflight note    : Low RAM (264 MiB < 1.5 GiB) -> lite mode (1T, 256 MiB disk)
+  Isolation         : Best effort (1 vCPU) │ Overhead: 0.0412%
+  Kernel / OS       : 6.12.38+deb13-amd64 (x86_64) │ Debian GNU/Linux 13 (trixie)
+  Cgroup Quota      : CPU N/A (unverified quota) (cpuset 0)
+                      Mem unlimited (Avail 264.8 MiB)
+  Governor/NUMA     : performance │ NUMA [0]
+  Mitigations       : 10 mitigated, 0 vuln (6 n/a)
+  Host              : [REDACTED_HOST] │ 100.75.200.0/24 (NAT) + 2602:fe54:102::/48
+  Report            : Schema 1.4.0 │ Suite revision 10 │ Clocksource tsc
+  Virt stack        : KVM
+
+▸ CPU BENCHMARK & STABILITY TELEMETRY (120s sustained window)
+  Processor         : Intel Xeon Processor (Skylake, IBRS) (1 logical available)
+                      AES ✔ · AVX2 ✔ · AVX-512 ✔
+  Score             : Single-Core 1480.0
+                      Multi-Core 4920.0 (4T) [Native v2 · 65/35 · NEON] │ 3.32x scaling
+  Subscores         : Int 1510 · FP 1425 (Multi Int 5010 · FP 4755)
+  CPU Rounds        : SC 2 │ MC 40 │ 12 slices per round
+  Kernel         │ Category                │           SC │          MC │        Scaling
+  ───────────────┼─────────────────────────┼──────────────┼─────────────┼───────────────
+  int_compress   │ Int                     │         1500 │        5000 │          3.33x
+  int_parse      │ Int                     │         1500 │        5000 │          3.33x
+  int_graph      │ Int                     │         1500 │        5000 │          3.33x
+  int_query      │ Int                     │         1500 │        5000 │          3.33x
+  fp_gemm_filter │ FP                      │         1500 │        5000 │          3.33x
+  fp_raytrace    │ FP                      │         1500 │        5000 │          3.33x
+  Sustained         : P50 1304.3 │ P95 floor 1297.7
+  CPU Windows       : Single warm-up 0ms / measured 6.0s
+                      Multi warm-up 0ms / measured 2m 00s
+  Host steal        : ▁▁▁▁▁▁▁▁ │ Avg 0.0% │ P95 0.0% │ Peak 0.0% │ 8 samples
+  Throttling        : cgroup 0.0% │ System CPU PSI 0.2% │ System Mem PSI 0.0%
+                      Freq drop 0.0%
+
+▸ DISK I/O (skipped by --skip-disk)
+
+▸ NETWORK (Skipped in offline mode; pass --net or --full to enable)
+
+▸ FINAL VERDICT
+  ╭────────────────────────────────────────────────────────────────────────────────────╮
+  │ SCORECARD : CPU [B · PASS] │ MEM [B · PASS] │ DISK [S · PASS] │ NET [RTT · PASS]   │
+  │ PROFILE   : Mid-Range · [PASS] No instability observed (120s sustained window)     │
+  │ Advice    : Web apps (WordPress/Node/Go), small-to-medium databases, Docker        │
+  │             microservices, staging                                                 │
+  ╰────────────────────────────────────────────────────────────────────────────────────╯
+
+▸ EXECUTION TIMING
+  Elapsed           : Total 22.4s │ Pre 4ms │ CPU 10.7s │ Mem skip │ Disk skip
+                      Net skip

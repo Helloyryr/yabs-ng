@@ -107,6 +107,12 @@ pub(super) fn render_summary(out: &mut String, report: &ReportV1, ctx: &RenderCt
         None
     };
     write_row(out, ctx, "Contention", &[contention_summary(&report.stability, jitter.as_deref())]);
+    if let Some(window) = cpu.observation_window() {
+        let label = window.label();
+        if !verdict.final_title.contains(&label) {
+            write_row(out, ctx, "Observation", &[label]);
+        }
+    }
     if let Some(mem) = &report.memory {
         if let Some(reason) = memory_status(report) {
             write_row(out, ctx, "Memory", &[reason.into()]);

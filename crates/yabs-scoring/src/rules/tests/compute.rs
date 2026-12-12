@@ -285,3 +285,29 @@ fn missing_psi_limits_pressure_verification_without_fabricating_contention() {
         assert!(verdict.final_title.contains("[WATCH]"));
     }
 }
+
+#[test]
+fn long_cpu_windows_warn_on_tail_decay_and_describe_the_observed_interval() {
+    for decay in [20.0, 35.0] {
+        let telemetry = StabilityTelemetry {
+            burst_to_sustained_decay_pct: Metric::Measured(decay),
+            ..Default::default()
+        };
+        let mut ctx = base_ctx(&telemetry);
+        ctx.cpu_observation_window = Some(CpuObservationWindow::Sustained(120_000));
+        let verdict = evaluate_context(&ctx);
+        assert_eq!(verdict.scorecard.cpu.health, HealthStatus::Warn);
+        assert!(verdict.final_title.contains("Sustained CPU slowdown"));
+        assert!(verdict.warnings.iter().any(|warning| {
+            warning.contains(&format!("{decay:.1}%")) && warning.contains("burst credit exhaustion")
+        }));
+    }
+    let telemetry = StabilityTelemetry::default();
+    for ms in [6_008, 24_014, 120_017] {
+        let mut ctx = base_ctx(&telemetry);
+        ctx.cpu_observation_window = Some(CpuObservationWindow::Sustained(ms));
+        let verdict = evaluate_context(&ctx);
+        assert!(verdict.final_title.contains(&format!("No instability observed ({}s sustained window)", ms / 1000)),
+                "{}", verdict.final_title);
+    }
+}

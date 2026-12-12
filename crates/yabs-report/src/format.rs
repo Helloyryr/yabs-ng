@@ -76,9 +76,13 @@ pub(crate) fn cpu_window_title(report: &ReportV1) -> String {
     }
     let duration = format_duration_ms(cpu.duration_secs * 1000);
     if cpu.score_label.starts_with("Geekbench") {
-        format!("{duration} Official {} + 10s Jitter Probe", cpu.score_label)
+        let probe = cpu.observation_window().map_or_else(|| "10s Jitter Probe".into(), |window| window.label());
+        format!("{duration} Official {} + {probe}", cpu.score_label)
     } else {
-        format!("{duration} Seeded Deterministic Suite")
+        cpu.observation_window().map_or_else(
+            || format!("{duration} Seeded Deterministic Suite"),
+            |window| window.label(),
+        )
     }
 }
 
@@ -174,6 +178,9 @@ pub(crate) fn official_result_link(url: &str) -> String {
 }
 
 pub(crate) fn profile_badge(report: &ReportV1, profile: &str, audit: bool) -> String {
+    if profile == "Soak" {
+        return profile.into();
+    }
     let full = profile.starts_with("Full");
     if full && (report.timings.has_budget_cap() || report.disk_budget_capped()) {
         return "Full · Capped".into();

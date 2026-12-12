@@ -45,6 +45,15 @@ curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh 
 curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- --full --offline
 ```
 
+**3. 长烤审计（`--soak`）** — 用于排查云主机前 1–2 分钟的突发积分耗尽与持续降频。默认单核 6 秒、多核 120 秒，磁盘健康且内存充足时延长每项磁盘测试，整轮默认封顶 360 秒。可用 `--cpu-secs` 调整多核时长（最长 600 秒），或用 `--max-duration` 设置整轮上限。磁盘大小仍遵循空间和低内存保护，`--disk-mb` 可覆盖目标大小。
+
+```bash
+yabs-ng run --soak --offline
+yabs-ng run --soak --cpu-secs 180 --offline --skip-disk --skip-mem
+```
+
+报告注明实际 CPU 观测窗口。长窗口比较最初两轮与最后四轮，定位持续下降。统计使用完整的 250ms 切片，长报告最多写入 120 个展示桶，保留平均吞吐、最低吞吐和峰值 CPU steal。
+
 ### 三、对标全网 Geekbench 6 榜单（可选）
 
 仅在需要横向对比官方 Geekbench 6 跑分时使用 — 现代 EPYC/Ryzen 约 **2–4 分钟**，老旧无 AVX2 低配 CPU 约 **10–20 分钟**｜全程附带 4Hz 遥测护航防超售

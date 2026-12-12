@@ -55,6 +55,18 @@ class WriterContractTest(unittest.TestCase):
         validator.validate(self.report)
         check_declared_fields(self.report, self.schema)
         native_v2_contract(self.report)
+        self.report["envelope"]["run_profile"] = "Soak"
+        self.report["network"]["manifest_source"] = "remote"
+        bucket = self.report["telemetry_series"][-1]
+        self.report["telemetry_series"] = [bucket]
+        bucket.update(sample_count=12, interval_us=3_000_000, ops_score_floor=5000, peak_steal_pct=0)
+        validator.validate(self.report)
+        check_declared_fields(self.report, self.schema)
+        native_v2_contract(self.report)
+        bucket["ops_score_floor"] = 4000
+        with self.assertRaisesRegex(ValueError, "incorrect compacted CPU throughput floor"):
+            native_v2_contract(self.report)
+        bucket["ops_score_floor"] = 5000
         cpu["kernels"][0]["checksum"] = "bad"
         self.assertFalse(validator.is_valid(self.report))
         cpu["method"]["single_slice_scores"].pop()

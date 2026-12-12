@@ -1,6 +1,6 @@
 mod telemetry;
 
-use crate::cli::{disk_target_mib, format_run_profile, native_cpu_windows, RunArgs};
+use crate::cli::{disk_target_mib, format_run_profile, RunArgs, RunProfile};
 use crate::commands::load_verified_manifest;
 use crate::output::{emit_run_outputs, OutputOptions, RunOutcome};
 use crate::stage::{with_disk_pressure, Budget, HostProbe, Work};
@@ -53,9 +53,13 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
 }
 
 fn run(args: RunArgs) -> RunOutcome {
+    let profile = args.profile();
+    let full = profile.extended();
+    let soak = profile == RunProfile::Soak;
     let RunArgs {
         quick: _,
-        full,
+        full: _,
+        soak: _,
         simple,
         audit,
         ascii,
@@ -103,12 +107,12 @@ fn run(args: RunArgs) -> RunOutcome {
         fail_on_downgrade,
     } = args;
 
-    let profile_name = format_run_profile(full, gb, cpu_secs.is_some() || disk_mb.is_some() || threads.is_some());
+    let profile_name = format_run_profile(profile, gb, cpu_secs.is_some() || disk_mb.is_some() || threads.is_some());
     let effective_net = !offline && (net || full);
     let offline_net = !effective_net;
     let share_mode = crate::share::ShareMode::from_run(offline, effective_net, no_upload, share_endpoint);
     if offline_net && (fetch_tools || gb.is_some() || upload) {
-        eprintln!("[yabs-ng] --fetch-tools, --gb and --upload require network opt-in with --net or --full");
+        eprintln!("[yabs-ng] --fetch-tools, --gb and --upload require network opt-in with --net, --full or --soak");
         return RunOutcome::BeforeCommit(ExitCode::from(2));
     }
     let ip_family = if ipv6 {
@@ -159,11 +163,7 @@ fn run(args: RunArgs) -> RunOutcome {
 
     // Phase 1: Preflight & External Tool Resolution
     let run_t0 = Instant::now();
-    let overall_secs = max_duration.unwrap_or_else(|| {
-        gb.map_or(if full { 240 } else { 60 }, |_| {
-            gb_timeout.saturating_add(240).min(86400)
-        })
-    });
+    let overall_secs = profile.wall_budget(max_duration, gb.map(|_| gb_timeout), cpu_secs);
     let mut budget = Budget::new(run_t0, overall_secs);
     let preflight_t0 = Instant::now();
     progress(&format!(
@@ -294,7 +294,7 @@ fn run(args: RunArgs) -> RunOutcome {
     }
 
     let (effective_single_secs, effective_cpu_secs) =
-        native_cpu_windows(full, preflight.degraded, cpu_secs);
+        profile.cpu_windows(preflight.degraded, cpu_secs);
     let memory_enabled = !skip_mem && !host_unavailable
         && (fp.memory.cgroup_limit_bytes.is_none() || fp.memory.effective_available_bytes.is_some());
     let need_iperf3 = effective_net && !rtt_only && !host_unavailable
@@ -334,7 +334,8 @@ fn run(args: RunArgs) -> RunOutcome {
         note_low_ram_reduction(
             &mut preflight,
             fp.memory.effective_available_bytes,
-            (gb.is_none() && cpu_secs.is_none()).then_some(effective_single_secs + effective_cpu_secs),
+            if soak { "--soak" } else { "--full" },
+            (!soak && gb.is_none() && cpu_secs.is_none()).then_some(effective_single_secs + effective_cpu_secs),
             low_ram_scaled_from_mib.map(|_| planned_disk_mib),
         );
     }
@@ -375,6 +376,7 @@ fn run(args: RunArgs) -> RunOutcome {
                 res.burst_to_sustained_decay_pct = jitter.burst_to_sustained_decay_pct;
 
                 let probe = jitter.telemetry;
+                res.jitter_probe_window_ms = probe.cpu_score_samples.last().map(|sample| sample.elapsed_ms);
                 let offset_ms = tel.samples.last().map_or(0, |sample| sample.elapsed_ms);
                 tel.samples
                     .extend(probe.samples.into_iter().map(|mut sample| {
@@ -422,7 +424,7 @@ fn run(args: RunArgs) -> RunOutcome {
         budget
             .execute(
                 "cpu",
-                if full { 70 } else { 12 },
+                if soak { total_cpu_s + 12 } else if full { 70 } else { 12 },
                 Work::Cpu {
                     config: CpuBenchConfig {
                         seed,
@@ -532,6 +534,7 @@ fn run(args: RunArgs) -> RunOutcome {
 
     // Phase 4: Disk I/O
     let disk_t0 = Instant::now();
+    let extended_disk = soak && !preflight.degraded;
     if !preflight.skip_disk {
         let space = DiskSpace::at(&disk_workdir).unwrap_or_default();
         if let Some(reason) = space.skip_reason() {
@@ -562,7 +565,7 @@ fn run(args: RunArgs) -> RunOutcome {
             let estimate = budget
                 .execute_window(
                     "disk_probe",
-                    crate::stage::disk_probe_window(disk_t0.elapsed()),
+                    crate::stage::disk_probe_window(disk_t0.elapsed(), extended_disk),
                     Work::DiskProbe {
                         directory: workspace.path().to_owned(),
                         seed,
@@ -571,7 +574,7 @@ fn run(args: RunArgs) -> RunOutcome {
                 .unwrap_or_default();
             let result: Option<DiskBenchResult> = budget.execute_window(
                 "disk",
-                crate::stage::disk_stage_window(disk_t0.elapsed()),
+                crate::stage::disk_stage_window(disk_t0.elapsed(), extended_disk),
                 Work::Disk {
                     config: DiskBenchConfig {
                         workdir: disk_workdir.clone(),
@@ -582,7 +585,7 @@ fn run(args: RunArgs) -> RunOutcome {
                         max_size_mib: Some(preflight.disk_test_size_mb),
                         estimate: Some(estimate),
                         iodepth: preflight.disk_iodepth,
-                        secs_per_block_size: 2,
+                        secs_per_block_size: if extended_disk { 8 } else { 2 },
                         force_native: force_native_disk || !full || preflight.degraded,
                         fio_bin: resolved_tools.fio_bin.clone(),
                     },
@@ -747,6 +750,7 @@ fn benchmark_reserve(cpu_window: u64, memory: bool, disk: bool, network: bool) -
 fn note_low_ram_reduction(
     preflight: &mut PreflightPlan,
     available_bytes: Option<u64>,
+    profile_flag: &str,
     cpu_secs: Option<u64>,
     disk_mib: Option<u64>,
 ) {
@@ -758,7 +762,7 @@ fn note_low_ram_reduction(
     if !targets.is_empty() {
         let mib = available as f64 / (1024.0 * 1024.0);
         preflight.notes.push(format!(
-            "Low available RAM ({mib:.1} MiB): scaled --full workload to {}",
+            "Low available RAM ({mib:.1} MiB): scaled {profile_flag} workload to {}",
             targets.join(" and "),
         ));
     }
@@ -792,8 +796,17 @@ fn posix_ascii_locale() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::native_cpu_windows;
     use crate::stage::{disk_probe_window, disk_stage_window};
     use std::time::Duration;
+
+    #[test]
+    fn soak_disk_budget_leaves_the_existing_probe_and_normal_cap_unchanged() {
+        let probe = disk_probe_window(Duration::ZERO, true);
+        assert_eq!(probe, Duration::from_millis(500));
+        assert_eq!(disk_stage_window(probe, true), Duration::from_millis(59_500));
+        assert_eq!(disk_stage_window(probe, false), Duration::from_millis(24_500));
+    }
 
     #[test]
     fn iperf_install_reserves_actual_cpu_windows_and_enabled_stages() {
@@ -820,6 +833,7 @@ mod tests {
         note_low_ram_reduction(
             &mut preflight,
             system.memory.effective_available_bytes,
+            "--full",
             Some(single + multi),
             Some(disk),
         );
@@ -840,10 +854,10 @@ mod tests {
         assert_eq!(disk_target_mib(true, preflight.degraded, None), 256);
 
         let budget = Budget::new(Instant::now() - Duration::from_secs(15), 240);
-        let disk_window = disk_stage_window(Duration::ZERO).min(budget.remaining());
+        let disk_window = disk_stage_window(Duration::ZERO, false).min(budget.remaining());
         assert_eq!(disk_window, Duration::from_secs(25));
-        let probe = disk_probe_window(Duration::ZERO);
+        let probe = disk_probe_window(Duration::ZERO, false);
         assert_eq!(probe, Duration::from_millis(500));
-        assert_eq!(disk_stage_window(probe), Duration::from_millis(24_500));
+        assert_eq!(disk_stage_window(probe, false), Duration::from_millis(24_500));
     }
 }

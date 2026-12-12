@@ -17,6 +17,7 @@ use yabs_core::model::{PreflightPlan, SystemFingerprint};
 use yabs_pal::storage::{self, DiskSpace};
 
 const DISK_STAGE_LIMIT: Duration = Duration::from_secs(25);
+const SOAK_DISK_STAGE_LIMIT: Duration = Duration::from_secs(60);
 const DISK_PROBE_LIMIT: Duration = Duration::from_millis(500);
 
 #[derive(Serialize, Deserialize)]
@@ -28,12 +29,13 @@ pub(crate) struct HostProbe {
     pub envelope: MeasurementEnvelope,
 }
 
-pub(crate) fn disk_stage_window(elapsed: Duration) -> Duration {
-    DISK_STAGE_LIMIT.saturating_sub(elapsed)
+pub(crate) fn disk_stage_window(elapsed: Duration, extended: bool) -> Duration {
+    let cap = if extended { SOAK_DISK_STAGE_LIMIT } else { DISK_STAGE_LIMIT };
+    cap.saturating_sub(elapsed)
 }
 
-pub(crate) fn disk_probe_window(elapsed: Duration) -> Duration {
-    DISK_PROBE_LIMIT.min(disk_stage_window(elapsed))
+pub(crate) fn disk_probe_window(elapsed: Duration, extended: bool) -> Duration {
+    DISK_PROBE_LIMIT.min(disk_stage_window(elapsed, extended))
 }
 
 #[derive(Serialize, Deserialize)]

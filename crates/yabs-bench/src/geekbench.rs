@@ -314,6 +314,7 @@ pub fn run_geekbench_with_telemetry(
         burst_to_sustained_decay_pct: Default::default(),
         duration_secs: elapsed_secs,
         telemetry_samples: tel_report.samples.len(),
+        jitter_probe_window_ms: None,
         method: None,
         subscores: None,
         kernels: Vec::new(),
