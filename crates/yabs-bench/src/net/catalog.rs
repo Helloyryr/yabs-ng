@@ -57,8 +57,8 @@ pub(super) fn regional_sources(reduced: bool) -> Vec<Node> {
             port_max: Some(node.port_max),
             url: None,
             upload_url: None,
-            ipv4: None,
-            ipv6: None,
+            ipv4: Some(node.ipv4),
+            ipv6: Some(node.ipv6),
         })
         .collect()
 }

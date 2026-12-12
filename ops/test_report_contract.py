@@ -28,6 +28,34 @@ class WriterContractTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, key):
                     check_declared_fields(report, self.schema)
 
+    def test_iperf_mirror_metadata_is_optional_and_declared(self):
+        node = {
+            "region": "EU-West", "provider": "Mock", "host": "example.test", "port": 5202,
+            "reachable": False, "engine": "iperf3", "status": "busy", "send_failure": "busy",
+            "mirrors_tried": 2, "busy_retries": 2,
+        }
+        self.report["network"]["nodes"] = [node]
+        validator = Draft7Validator(self.schema)
+        validator.validate(self.report)
+        check_declared_fields(self.report, self.schema)
+
+        node.update(status="partial", reachable=True, send_mbps=440.0, port_used=5202,
+                    recv_failure="failed")
+        node.pop("send_failure")
+        validator.validate(self.report)
+        check_declared_fields(self.report, self.schema)
+        node.update(status="unreachable", reachable=False, send_mbps=None)
+        del node["port_used"]
+        validator.validate(self.report)
+        check_declared_fields(self.report, self.schema)
+        node["mirrors_tried"] = 0
+        self.assertFalse(validator.is_valid(self.report))
+        for key in ["mirrors_tried", "busy_retries", "recv_failure"]:
+            del node[key]
+        node["status"] = "NodeUnreachable"
+        validator.validate(self.report)
+        check_declared_fields(self.report, self.schema)
+
 
 if __name__ == "__main__":
     unittest.main()

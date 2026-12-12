@@ -37,6 +37,7 @@ fn base_ctx<'a>(tel: &'a StabilityTelemetry) -> RatingContext<'a> {
         net_median_rtt_ms: None,
         net_max_retransmits: None,
         net_failed_nodes: 0,
+        net_busy_pools: 0,
         net_endpoint_failures: 0,
         net_partial_nodes: 0,
         net_partial_http_nodes: 0,

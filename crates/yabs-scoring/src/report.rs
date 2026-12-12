@@ -34,11 +34,13 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
             .map_or(0, |offset| offset + 1),
         _ => 0,
     };
+    let net_busy_pools = net_res.nodes.iter().filter(|node| node.is_busy_iperf3_pool()).count();
     let issue_nodes: Vec<_> = net_res.nodes.iter().enumerate()
         .filter(|(index, node)| {
             *index >= recovered || (node.reachable && node.recv_mbps.is_some())
         })
         .map(|(_, node)| node)
+        .filter(|node| !node.is_busy_iperf3_pool())
         .collect();
     let (net_failed_nodes, net_partial_nodes) =
         count_net_node_issues(issue_nodes.iter().copied(), net_res.has_throughput());
@@ -134,16 +136,17 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         disk_throughput_capped: report.disk_budget_capped() && disk_res.blocks.is_empty(),
         net_offline: net_res.offline_skipped,
         net_throughput_used: net_res.has_throughput(),
-        net_unverified: net_res.unverified == Some(true),
+        net_unverified: net_res.unverified == Some(true) && (net_busy_pools == 0 || net_failed_nodes > 0),
         net_handshake_observed: net_res.nodes.iter().any(NetworkNodeProbe::has_tcp_rtt),
         net_peak_mbps,
         net_median_mbps,
         net_median_rtt_ms,
         net_max_retransmits,
         net_failed_nodes,
+        net_busy_pools,
         net_endpoint_failures: issue_nodes.iter().filter(|node| {
             !node.reachable && matches!(
-                node.status.as_str(), "NodeUnreachable" | "ConnectionRefused" | "Busy" | "Timeout"
+                node.status.as_str(), "NodeUnreachable" | "ConnectionRefused" | "Busy" | "Timeout" | "unreachable" | "timeout"
             )
         }).count(),
         net_partial_nodes,
@@ -209,6 +212,7 @@ mod tests {
             recv_retransmits: None,
             failover_used: false,
             status: "ok".to_string(),
+            ..Default::default()
         };
 
         // RTT-only 模式：可达节点吞吐为 None 不应计为失败

@@ -357,6 +357,7 @@ fn quick_pass_fixture() -> ReportV1 {
                     recv_retransmits: None,
                     failover_used: false,
                     status: "rtt/v6".to_string(),
+                    ..Default::default()
                 },
                 NetworkNodeProbe {
                     rtt: None,
@@ -376,6 +377,7 @@ fn quick_pass_fixture() -> ReportV1 {
                     recv_retransmits: None,
                     failover_used: false,
                     status: "rtt/v6".to_string(),
+                    ..Default::default()
                 },
                 NetworkNodeProbe {
                     rtt: None,
@@ -395,6 +397,7 @@ fn quick_pass_fixture() -> ReportV1 {
                     recv_retransmits: None,
                     failover_used: false,
                     status: "rtt/v6".to_string(),
+                    ..Default::default()
                 },
             ],
         },
@@ -597,6 +600,7 @@ fn full_warn_fixture() -> ReportV1 {
                 recv_retransmits: Some(2138),
                 failover_used: false,
                 status: "partial/v4".to_string(),
+                ..Default::default()
             },
             NetworkNodeProbe {
                 rtt: None,
@@ -616,6 +620,7 @@ fn full_warn_fixture() -> ReportV1 {
                 recv_retransmits: Some(27_800),
                 failover_used: false,
                 status: "ok/v4".to_string(),
+                ..Default::default()
             },
             NetworkNodeProbe {
                 rtt: None,
@@ -635,6 +640,7 @@ fn full_warn_fixture() -> ReportV1 {
                 recv_retransmits: Some(4478),
                 failover_used: true,
                 status: "ok/v4 (fo)".to_string(),
+                ..Default::default()
             },
         ],
     };
@@ -1533,6 +1539,13 @@ fn audit_network_keeps_one_line_per_node_at_88_columns() {
     assert!(table.lines().any(|line| line.contains("US-West") && line.ends_with("│ failed")));
     assert!(table.contains("│ Provider") && table.contains("│ Status"));
     assert_snapshot("full_hybrid_network_88.txt", table);
+    report.network.note = Some(
+        "iperf3 failover: 2 regional pool(s) probed backups; 4 busy port retries".into(),
+    );
+    let settled = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    let note = settled.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(note.contains("iperf3 failover: 2 regional pool(s) probed backups; 4 busy port retries"), "{settled}");
+    assert_max_width(&settled, 88);
 
     let narrow = render_terminal_with_options(&report, &[], RenderOptions {
         width: 50, view: TerminalView::Audit, ..RenderOptions::plain_default()

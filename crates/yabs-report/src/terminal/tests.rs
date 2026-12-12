@@ -199,6 +199,7 @@ fn narrow_compact_cards_never_overflow_terminal_width() {
         recv_retransmits: Some(8_600),
         failover_used: false,
         status: "ok/v4".to_string(),
+        ..Default::default()
     }];
     let verdict = Verdict {
         tier: Tier::MidRange,

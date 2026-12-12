@@ -7,8 +7,14 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
         flags,
         warnings,
         watches,
-        ..
+        notes,
     } = findings;
+    if ctx.net_busy_pools > 0 {
+        notes.push(format!(
+            "{} regional iperf3 pool(s) busy on public mirrors; excluded from health penalty",
+            ctx.net_busy_pools
+        ));
+    }
     if !ctx.net_offline && (ctx.net_unverified || (ctx.net_total_nodes > 0 && ctx.net_failed_nodes == ctx.net_total_nodes)) {
         let detail = if ctx.net_handshake_observed { UNVERIFIED_NETWORK_TRANSFER } else { UNVERIFIED_NETWORK };
         watches.push(detail.into());
@@ -18,7 +24,7 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
         SubScore {
             grade: Grade::Na,
             health: HealthStatus::Skip,
-            detail: "offline".to_string(),
+            detail: if ctx.net_busy_pools > 0 { "public mirrors busy" } else { "offline" }.into(),
         }
     } else if !ctx.net_throughput_used {
         let partial_failed = ctx.net_failed_nodes > 0;

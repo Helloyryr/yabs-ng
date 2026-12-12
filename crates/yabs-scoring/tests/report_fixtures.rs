@@ -376,3 +376,40 @@ fn real_low_queue_stalls_still_warn_and_a_clean_measured_tail_passes() {
     report.disk.latency_4k[0].p99_ms = 25.47;
     assert_eq!(evaluate(&report).scorecard.disk.health, HealthStatus::Warn);
 }
+
+#[test]
+fn busy_iperf_pools_do_not_mask_real_failures_or_retransmits() {
+    use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe};
+
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    let node = |region: &str, status: &str| NetworkNodeProbe {
+        region: region.into(), engine: Some("iperf3".into()), status: status.into(),
+        ..Default::default()
+    };
+    let mut ok = node("EU-West", "ok");
+    ok.reachable = true;
+    ok.send_mbps = Some(850.0);
+    ok.recv_mbps = Some(850.0);
+    report.network = NetworkBenchResult {
+        iperf3_used: true, nodes: vec![ok], ..Default::default()
+    };
+    let baseline = evaluate(&report);
+    report.network.nodes.push(node("US-East", "busy"));
+    let busy = evaluate(&report);
+    assert_eq!(busy.scorecard.network, baseline.scorecard.network);
+    assert_eq!(busy.watches, baseline.watches);
+    assert_eq!(busy.warnings, baseline.warnings);
+    assert!(busy.notes.iter().any(|note| note.contains("excluded from health penalty")));
+
+    for status in ["timeout", "unreachable", "failed"] {
+        report.network.nodes.push(node("US-West", status));
+        let verdict = evaluate(&report);
+        assert!(matches!(verdict.scorecard.network.health, HealthStatus::Watch | HealthStatus::Warn));
+        assert!(verdict.watches.iter().chain(&verdict.warnings).any(|msg| msg.contains("1 of 2 endpoints")));
+        report.network.nodes.pop();
+    }
+    report.network.nodes[0].retransmits = Some(50_000);
+    let congested = evaluate(&report);
+    assert_eq!(congested.scorecard.network.health, HealthStatus::Warn);
+    assert!(congested.warnings.iter().any(|note| note.contains("Heavy TCP retransmissions")));
+}

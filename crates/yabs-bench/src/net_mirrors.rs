@@ -1,81 +1,107 @@
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct RegionalMirror {
     pub region: &'static str,
     pub provider: &'static str,
     pub host: &'static str,
     pub port_min: u16,
     pub port_max: u16,
+    pub ipv4: bool,
+    pub ipv6: bool,
 }
 
-/// 全球测速区域与同区主/备镜像池（保持地理一致性，避免跨大洲错误 Failover）
-pub fn default_regional_mirrors(reduced: bool) -> Vec<Vec<RegionalMirror>> {
-    let mut groups = vec![
-        vec![
-            RegionalMirror {
-                region: "EU-West",
-                provider: "Clouvider",
-                host: "lon.speedtest.clouvider.net",
-                port_min: 5200,
-                port_max: 5209,
-            },
-            RegionalMirror {
-                region: "EU-West",
-                provider: "Eranium",
-                host: "iperf-ams-nl.eranium.net",
-                port_min: 5201,
-                port_max: 5210,
-            },
-        ],
-        vec![
-            RegionalMirror {
-                region: "US-East",
-                provider: "Leaseweb",
-                host: "speedtest.nyc1.us.leaseweb.net",
-                port_min: 5201,
-                port_max: 5210,
-            },
-            RegionalMirror {
-                region: "US-East",
-                provider: "Clouvider",
-                host: "nyc.speedtest.clouvider.net",
-                port_min: 5200,
-                port_max: 5209,
-            },
-        ],
-        vec![
-            RegionalMirror {
-                region: "AP-East",
-                provider: "Leaseweb",
-                host: "speedtest.sin1.sg.leaseweb.net",
-                port_min: 5201,
-                port_max: 5210,
-            },
-            RegionalMirror {
-                region: "AP-East",
-                provider: "Leaseweb",
-                host: "speedtest.hkg12.hk.leaseweb.net",
-                port_min: 5201,
-                port_max: 5210,
-            },
-            RegionalMirror {
-                region: "AP-East",
-                provider: "Leaseweb",
-                host: "speedtest.tyo11.jp.leaseweb.net",
-                port_min: 5201,
-                port_max: 5210,
-            },
-        ],
-    ];
-
-    if !reduced {
-        groups.push(vec![RegionalMirror {
-            region: "US-West",
-            provider: "Clouvider",
-            host: "la.speedtest.clouvider.net",
-            port_min: 5200,
-            port_max: 5209,
-        }]);
+const fn dual_stack(
+    region: &'static str,
+    provider: &'static str,
+    host: &'static str,
+    port_min: u16,
+    port_max: u16,
+) -> RegionalMirror {
+    RegionalMirror {
+        region,
+        provider,
+        host,
+        port_min,
+        port_max,
+        ipv4: true,
+        ipv6: true,
     }
+}
 
-    groups
+// Port ranges come from the operators' public speed test catalogs. The
+// Eranium range is also documented by upstream YABS. Order is failover order.
+// The CLI's offline net-catalog export reads these same pools for CI.
+const REGIONAL_POOLS: &[&[RegionalMirror]] = &[
+    &[
+        dual_stack(
+            "EU-West",
+            "Clouvider",
+            "lon.speedtest.clouvider.net",
+            5200,
+            5209,
+        ),
+        dual_stack("EU-West", "Eranium", "iperf-ams-nl.eranium.net", 5201, 5210),
+    ],
+    &[
+        dual_stack(
+            "US-East",
+            "Leaseweb",
+            "speedtest.nyc1.us.leaseweb.net",
+            5201,
+            5210,
+        ),
+        dual_stack(
+            "US-East",
+            "Clouvider",
+            "nyc.speedtest.clouvider.net",
+            5200,
+            5209,
+        ),
+    ],
+    &[
+        dual_stack(
+            "AP-East",
+            "Leaseweb",
+            "speedtest.sin1.sg.leaseweb.net",
+            5201,
+            5210,
+        ),
+        dual_stack(
+            "AP-East",
+            "Leaseweb",
+            "speedtest.hkg12.hk.leaseweb.net",
+            5201,
+            5210,
+        ),
+        dual_stack(
+            "AP-East",
+            "Leaseweb",
+            "speedtest.tyo11.jp.leaseweb.net",
+            5201,
+            5210,
+        ),
+    ],
+    &[
+        dual_stack(
+            "US-West",
+            "Clouvider",
+            "la.speedtest.clouvider.net",
+            5200,
+            5209,
+        ),
+        dual_stack(
+            "US-West",
+            "Leaseweb",
+            "speedtest.lax12.us.leaseweb.net",
+            5201,
+            5210,
+        ),
+    ],
+];
+
+pub fn default_regional_mirrors(reduced: bool) -> Vec<Vec<RegionalMirror>> {
+    let count = REGIONAL_POOLS.len() - usize::from(reduced);
+    REGIONAL_POOLS[..count]
+        .iter()
+        .map(|pool| pool.to_vec())
+        .collect()
 }
