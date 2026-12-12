@@ -3,10 +3,11 @@ use yabs_core::metric::{Metric, UnavailReason};
 use yabs_telemetry::stats::{interpolated_quantile, CpuScoreSample};
 
 pub const BASE_SCORE: f64 = 2500.0;
-// Completed work units per second, in kernel order. See ops/calibrate_cpu_v2.py.
-// Provisional Apple M4 Pro anchor (3,750 SC), rounded to physical work units/s.
-// Across-machine calibration can update the roster without changing the formula.
-pub const REF_OPS: [f64; 6] = [6_111.0, 60_369.0, 12_473.0, 16_617.0, 10_374.0, 8_140.0];
+// Completed work units per second. Six-host log fit with a 3,600 M4 Pro
+// minimum on the shared scale. See docs/SPEC-METROLOGY.md for the inputs.
+pub const REF_OPS: [f64; 6] = [
+    7_513.53, 54_150.258, 14_678.829, 16_693.361, 15_139.704, 7_145.397_2,
+];
 
 #[derive(Clone, Copy)]
 pub(super) struct Slice {

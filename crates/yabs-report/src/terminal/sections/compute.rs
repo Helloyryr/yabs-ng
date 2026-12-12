@@ -200,7 +200,7 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
     if !macos {
     let mut steal_segments = vec![format!("Avg {}", metric(tel.avg_steal_pct, 2.0, 5.0))];
     if !steals.is_empty() {
-        if steals.len() >= 5 && steals.len() == report.telemetry_series.len() {
+        if steals.len() >= 5 {
             steal_segments.insert(
                 0,
                 render_colored_sparkline(&steals, if compact { 12 } else { 16 }, st),

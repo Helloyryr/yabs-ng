@@ -1,3 +1,5 @@
+mod telemetry;
+
 use crate::cli::{disk_target_mib, format_run_profile, native_cpu_windows, RunArgs};
 use crate::commands::load_verified_manifest;
 use crate::output::{emit_run_outputs, OutputOptions, RunOutcome};
@@ -15,7 +17,7 @@ use yabs_bench::net::{IpFamily, NetBenchConfig};
 use yabs_bench::tools::{resolve_external_tools, ToolResolveConfig};
 use yabs_core::bench_model::{
     CpuBenchResult, DiskBenchResult, MemoryBenchResult, NetworkBenchResult, ReportV1, StageState,
-    StageTimings, TelemetryPoint, REPORT_SCHEMA_VERSION, SUITE_REVISION,
+    StageTimings, REPORT_SCHEMA_VERSION, SUITE_REVISION,
 };
 use yabs_core::envelope::IsolationMode;
 use yabs_core::metric::{Metric, UnavailReason};
@@ -459,7 +461,7 @@ fn run(args: RunArgs) -> RunOutcome {
         .observer_cpu_overhead_pct
         .map(|v| (v * 10_000.0).round() / 10_000.0);
 
-    let telemetry_series = cpu_telemetry_points(&tel_report);
+    let telemetry_series = telemetry::cpu_telemetry_points(&tel_report);
 
     if yabs_bench::cmd::abort_signal().is_some() {
         return RunOutcome::BeforeCommit(ExitCode::FAILURE);
@@ -734,41 +736,6 @@ fn benchmark_reserve(cpu_window: u64, memory: bool, disk: bool, network: bool) -
     Duration::from_secs(
         cpu_and_reporting + 6 * u64::from(memory) + 6 * u64::from(disk) + 8 * u64::from(network),
     )
-}
-
-fn cpu_telemetry_points(report: &yabs_telemetry::stats::TelemetryReport) -> Vec<TelemetryPoint> {
-    let from_system = |s: &yabs_telemetry::stats::TelemetrySample| TelemetryPoint {
-        elapsed_ms: s.elapsed_ms,
-        interval_us: s.interval_us,
-        steal_pct: s.steal_pct.map(|v| (v * 10.0).round() / 10.0),
-        ops_score: Metric::default(),
-        avg_freq_mhz: s.avg_freq_mhz,
-        cgroup_throttled_ms: s.cgroup_throttled_us.map(|us| (us as f64 / 10.0).round() / 100.0),
-    };
-    let mut points = Vec::new();
-    let mut observations = report.samples.iter().peekable();
-    for sample in &report.cpu_score_samples {
-        // Associate nearby system observations once. Scaled CPU slices can
-        // run more frequently than the 4Hz observer and may lack an observation.
-        while observations.peek().is_some_and(|s| s.elapsed_ms + 80 < sample.elapsed_ms) {
-            points.push(from_system(observations.next().unwrap()));
-        }
-        let observation = observations.next_if(|s| s.elapsed_ms.abs_diff(sample.elapsed_ms) <= 80);
-        let mut point = observation.map(from_system).unwrap_or(TelemetryPoint {
-            elapsed_ms: 0,
-            interval_us: 0,
-            steal_pct: Metric::default(),
-            ops_score: Metric::default(),
-            avg_freq_mhz: Metric::default(),
-            cgroup_throttled_ms: Metric::default(),
-        });
-        point.elapsed_ms = sample.elapsed_ms;
-        point.interval_us = sample.interval_us;
-        point.ops_score = Metric::Measured(sample.score);
-        points.push(point);
-    }
-    points.extend(observations.map(from_system));
-    points
 }
 
 fn note_low_ram_reduction(

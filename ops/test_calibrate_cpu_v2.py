@@ -1,7 +1,7 @@
 import math
 import unittest
 
-from calibrate_cpu_v2 import KERNEL_IDS, fit, predict, read_rates
+from calibrate_cpu_v2 import KERNEL_IDS, apply_minimum, fit, predict, predict_scores, read_rates
 
 
 class CalibrateCpuV2Test(unittest.TestCase):
@@ -22,6 +22,18 @@ class CalibrateCpuV2Test(unittest.TestCase):
         constants = fit(observations)
         self.assertAlmostEqual(sum(math.log(predict(rates, constants) / score)
                                    for rates, score in observations), 0.0)
+
+    def test_minimum_moves_only_the_common_scale(self):
+        rates = (30, 20, 10, 20, 50, 10)
+        anchors = fit([(rates, 2500)])
+        recalibrated = apply_minimum(anchors, rates, 3600)
+        self.assertEqual(anchors, apply_minimum(anchors, rates, 2000))
+        for score in predict_scores(rates, recalibrated):
+            self.assertAlmostEqual(score, 3600)
+        for anchor, updated in zip(anchors, recalibrated):
+            self.assertAlmostEqual(updated / anchor, 2500 / 3600)
+        with self.assertRaisesRegex(ValueError, "positive"):
+            apply_minimum(anchors, rates, -1)
 
     def test_reject_legacy_partial_and_unoptimized_reports(self):
         report = {"suite_revision": 10, "cpu": {

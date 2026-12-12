@@ -47,11 +47,24 @@ def fit(observations):
     )) for i in range(len(KERNEL_IDS)))
 
 
+def predict_scores(rates, anchors):
+    logs = [math.log(rate / anchor) for rate, anchor in zip(rates, anchors)]
+    integer = BASE_SCORE * math.exp(fmean(logs[:4]))
+    floating = BASE_SCORE * math.exp(fmean(logs[4:]))
+    total = BASE_SCORE * math.exp(sum(weight * log for weight, log in zip(WEIGHTS, logs)))
+    return total, integer, floating
+
+
 def predict(rates, anchors):
-    return BASE_SCORE * math.exp(sum(
-        weight * math.log(rate / anchor)
-        for weight, rate, anchor in zip(WEIGHTS, rates, anchors)
-    ))
+    return predict_scores(rates, anchors)[0]
+
+
+def apply_minimum(anchors, rates, minimum):
+    """Impose a single lower bound on the shared scale, preserving kernel balance."""
+    if not math.isfinite(minimum) or minimum <= 0:
+        raise ValueError("minimum score must be positive and finite")
+    multiplier = max(1, minimum / predict(rates, anchors))
+    return tuple(anchor / multiplier for anchor in anchors)
 
 
 def main():
@@ -61,6 +74,10 @@ def main():
         metavar=("REPORT_JSON", "REFERENCE_SCORE"),
         help="repeat for each measured machine, using its independently observed single-core reference",
     )
+    parser.add_argument(
+        "--minimum", nargs=2, metavar=("REPORT_JSON", "MINIMUM_SCORE"),
+        help="require a minimum prediction on one calibration sample",
+    )
     args = parser.parse_args()
     try:
         observations = [
@@ -68,12 +85,21 @@ def main():
             for path, score in args.sample
         ]
         # Print exactly the values used for the predictions so the output is reproducible.
-        anchors = tuple(float(format(value, ".8g")) for value in fit(observations))
+        anchors = fit(observations)
+        if args.minimum:
+            anchor_path, minimum = args.minimum
+            matched = next((rates for (path, _), (rates, _) in zip(args.sample, observations)
+                            if Path(path) == Path(anchor_path)), None)
+            if matched is None:
+                raise ValueError("--minimum must refer to a --sample report")
+            anchors = apply_minimum(anchors, matched, float(minimum))
+        anchors = tuple(float(format(value, ".8g")) for value in anchors)
         print("REF_OPS = [" + ", ".join(str(value) for value in anchors) + "]")
         print()
         for (path, _), (rates, target) in zip(args.sample, observations):
-            predicted = predict(rates, anchors)
-            print(f"{path}: reference {target:.1f}, predicted {predicted:.1f}, error {(predicted / target - 1) * 100:+.2f}%")
+            predicted, integer, floating = predict_scores(rates, anchors)
+            print(f"{path}: ref {target:.1f}, total {predicted:.1f}, Int {integer:.1f}, FP {floating:.1f}, "
+                  f"error {(predicted / target - 1) * 100:+.2f}%")
     except (OSError, AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
         parser.exit(2, f"calibration failed: {exc}\n")
 

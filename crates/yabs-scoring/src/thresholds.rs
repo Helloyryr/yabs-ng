@@ -11,11 +11,17 @@ pub const NET_RTT_WATCH_MS: f64 = 220.0;
 pub const NET_RETR_WATCH: u64 = 2_000;
 pub const NET_RETR_WARN: u64 = 15_000;
 
+// Native v2 grade floors in ascending order, C through S+.
+const NATIVE_V2_GRADE_FLOORS: [f64; 5] = [850.0, 1100.0, 1450.0, 2150.0, 3500.0];
+
 pub fn cpu_tier(scale: ScoreScale, single_score: f64, native_v2: bool) -> (Tier, &'static str, &'static str) {
     let (low_max, mid_max, high_max) = match scale {
         ScoreScale::Geekbench5 => (750.0, 1350.0, 2000.0),
         ScoreScale::Geekbench6 | ScoreScale::Geekbench7 => (950.0, 1650.0, 2500.0),
-        ScoreScale::NativeIndex if native_v2 => (900.0, 1750.0, 2300.0),
+        ScoreScale::NativeIndex if native_v2 => {
+            let [c, _, a, s, _] = NATIVE_V2_GRADE_FLOORS;
+            (c, a, s)
+        }
         ScoreScale::NativeIndex => (800.0, 2200.0, 3400.0),
     };
     if single_score < low_max {
@@ -50,7 +56,8 @@ pub fn cpu_grade(scale: ScoreScale, single_score: f64, native_v2: bool) -> Grade
             score_to_grade_6(single_score, 600.0, 1050.0, 1650.0, 2400.0, 3200.0)
         }
         ScoreScale::NativeIndex if native_v2 => {
-            score_to_grade_6(single_score, 850.0, 1300.0, 1750.0, 2300.0, 3500.0)
+            let [c, b, a, s, apex] = NATIVE_V2_GRADE_FLOORS;
+            score_to_grade_6(single_score, c, b, a, s, apex)
         }
         // Native Index 6 档锚点：D <800 / C 800-1399 / B 1400-2199 / A 2200-3399 / S 3400-4799 / S+ >=4800
         ScoreScale::NativeIndex => {
@@ -198,8 +205,11 @@ mod tests {
 
     #[test]
     fn native_v2_anchors_grade_on_the_new_scale() {
-        for (score, grade) in [(650.0, Grade::D), (1100.0, Grade::C), (1500.0, Grade::B),
-            (2000.0, Grade::A), (2500.0, Grade::S), (3700.0, Grade::SPlus)] {
+        for (score, grade) in [
+            (650.0, Grade::D), (1050.0, Grade::C), (1226.7, Grade::B),
+            (1500.0, Grade::A), (1728.2, Grade::A), (1900.0, Grade::A),
+            (2008.3, Grade::A), (2300.0, Grade::S), (2457.5, Grade::S), (3600.0, Grade::SPlus),
+        ] {
             assert_eq!(cpu_grade(ScoreScale::NativeIndex, score, true), grade);
         }
         assert_eq!(cpu_grade(ScoreScale::NativeIndex, 2500.0, false), Grade::A);

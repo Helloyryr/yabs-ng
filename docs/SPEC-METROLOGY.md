@@ -29,10 +29,27 @@ Each completed work unit contributes to its kernel's physical throughput.
 The integer and FP subscores are geometric means of
 `2500 × kernel_ops_per_sec / REF_OPS[kernel]`. The same weighted geometric
 mean of the two subscores (65% integer and 35% FP) applies to single and
-multi-core results. [REF_OPS](../crates/yabs-bench/src/cpu/scoring.rs) is a
-provisional physical anchor. Runs record the active FP32 implementation, the
-build optimization level and seeded checksums. Native scores from opt-level
-0 are ungraded.
+multi-core results. [REF_OPS](../crates/yabs-bench/src/cpu/scoring.rs) uses
+the six observed throughputs below in kernel order. The fit minimizes
+per-kernel log error across equally weighted hosts, then applies the lowest
+scale adjustment that keeps the M4 Pro prediction at or above 3,600.
+A common set of constants changes the overall scale by the same factor on
+every host. Relative gaps between hosts are determined by their measured
+throughput.
+
+| CPU | Target | Compress | Parse | Graph | Query | GEMM/filter | Raytrace |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Apple M4 Pro (Full Release) | 3800 | 9108.2 | 90485.9 | 19220.4 | 26035.9 | 18625.8 | 12483.5 |
+| AMD EPYC 9V45 | 2300 | 7392.4 | 54481.8 | 15232.7 | 15023.9 | 18645.5 | 5658.0 |
+| AMD EPYC 9V74 | 1900 | 6358.4 | 42276.6 | 11977.4 | 12844.8 | 14097.4 | 4970.6 |
+| AMD EPYC 7763 | 1500 | 5210.1 | 33232.1 | 10353.6 | 11394.8 | 11623.5 | 4917.9 |
+| Intel Xeon 8573C | 1650 | 4690.3 | 36941.3 | 9636.1 | 10321.8 | 13041.8 | 5145.9 |
+| Intel Xeon Skylake | 1050 | 4587.3 | 26284.9 | 7627.1 | 9768.4 | 4328.2 | 3995.9 |
+
+Each throughput is measured in work units per second. GEMM/filter already
+completes a full work unit in about 54–231 µs on these hosts. Runs record
+the active FP32 implementation, the build optimization level and seeded
+checksums. Native scores from opt-level 0 are ungraded.
 
 Each phase warms up all kernels before measurement. A 3 s round executes the
 six kernels in order with two 250 ms slices each. Quick measures 3 s single-core
@@ -44,7 +61,10 @@ Terminal view selection preserves the workload and artifact policy.
 Per-kernel throughput uses completed work units and actual elapsed time.
 For each slice, divide its throughput by its kernel’s first-round throughput
 and multiply by the phase composite score. CV and IQR use these normalized
-slices. For four or more rounds, decay compares the first two rounds with the
+slices. The report's timeline projects overlapping system observations onto
+the CPU slice grid. Steal and frequency are weighted by coverage, and throttle
+counter deltas are prorated by interval overlap. For four or more rounds,
+decay compares the first two rounds with the
 last two, and sustained statistics exclude the first two. The jitter count
 tracks sustained slices at least 15% below the sustained P75. The P95 floor
 is the nearest-rank P05. Frequency drop compares the measured peak in the
@@ -121,7 +141,7 @@ gates. The source of the complete rule set is
 
 | Minimum score | C | B | A | S | S+ |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Native Index v2 | 850 | 1300 | 1750 | 2300 | 3500 |
+| Native Index v2 | 850 | 1100 | 1450 | 2150 | 3500 |
 | Native Index (revisions 7–9) | 800 | 1400 | 2200 | 3400 | 4800 |
 | Geekbench 5 | 500 | 850 | 1350 | 1950 | 2500 |
 | Geekbench 6 and 7 | 600 | 1050 | 1650 | 2400 | 3200 |

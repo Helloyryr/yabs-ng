@@ -154,6 +154,7 @@ impl Scratch {
         }
     }
 
+    // One counted unit is one image, with no batching across slice boundaries.
     pub fn run(&mut self, dispatch: Dispatch, images: &Images, unit: usize) -> u64 {
         self.filter(dispatch, images, unit);
         self.matrix
@@ -166,6 +167,18 @@ impl Scratch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_work_units_keep_the_calibrated_checksum() {
+        let images = input(0x5941_4253);
+        let mut scratch = Scratch::new();
+        for dispatch in [Dispatch::scalar(), Dispatch::detect()] {
+            let digest = [0, 17, 29].into_iter().fold(0, |digest, unit| {
+                mix(digest, scratch.run(dispatch, &images, unit))
+            });
+            assert_eq!(digest, 0xea75_93fe_8a4c_655c);
+        }
+    }
 
     #[test]
     fn detected_simd_matches_scalar_reference() {
