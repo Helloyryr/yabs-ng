@@ -4,6 +4,7 @@ mod mem;
 mod net;
 mod verdict;
 
+use yabs_core::bench_model::CpuObservationWindow;
 use yabs_core::rating::{ScoreScale, Scorecard, StabilityTelemetry, Verdict};
 use yabs_core::metric::{Metric, UnavailReason};
 
@@ -12,6 +13,7 @@ pub struct RatingContext<'a> {
     pub native_v2: bool,
     pub single_score: f64,
     pub cpu_max_cv_pct: Option<f64>,
+    pub cpu_observation_window: Option<CpuObservationWindow>,
     pub unoptimized_cpu: bool,
     pub multi_core_capped: bool,
     pub telemetry: &'a StabilityTelemetry,

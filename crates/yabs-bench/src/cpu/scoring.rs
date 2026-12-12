@@ -1,4 +1,5 @@
 use super::{round1, KERNELS, SLICES_PER_ROUND};
+use yabs_core::bench_model::LONG_CPU_WINDOW_MS;
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_telemetry::stats::{interpolated_quantile, CpuScoreSample};
 
@@ -6,7 +7,12 @@ pub const BASE_SCORE: f64 = 2500.0;
 // Completed work units per second. Six-host log fit with a 3,600 M4 Pro
 // minimum on the shared scale. See docs/SPEC-METROLOGY.md for the inputs.
 pub const REF_OPS: [f64; 6] = [
-    7_513.53, 54_150.258, 14_678.829, 16_693.361, 15_139.704, 7_145.397_2,
+    7_513.53,
+    54_150.258,
+    14_678.829,
+    16_693.361,
+    15_139.704,
+    7_145.397_2,
 ];
 
 #[derive(Clone, Copy)]
@@ -132,9 +138,18 @@ impl PhaseScore {
             0
         };
         let (burst, decay) = if rounds.len() >= 4 {
-            let window = 2 * SLICES_PER_ROUND;
-            let early = mean(&normalized[..window]);
-            let late = mean(&normalized[normalized.len() - window..]);
+            let early_len = 2 * SLICES_PER_ROUND;
+            let long_window = rounds.len() >= 6
+                && slices
+                    .last()
+                    .is_some_and(|slice| slice.elapsed_ms >= LONG_CPU_WINDOW_MS);
+            let late_len = if long_window {
+                4 * SLICES_PER_ROUND
+            } else {
+                early_len
+            };
+            let early = mean(&normalized[..early_len]);
+            let late = mean(&normalized[normalized.len() - late_len..]);
             (
                 Metric::Measured(early),
                 Metric::Measured(((early - late) / early * 100.0).max(0.0)),
@@ -214,5 +229,31 @@ mod tests {
                 assert!(stats.floor.value().unwrap() < stats.burst.value().unwrap());
             }
         }
+    }
+
+    #[test]
+    fn soak_compares_the_first_two_and_last_four_complete_rounds() {
+        let mut slices: Vec<_> = (0..40 * SLICES_PER_ROUND)
+            .map(|i| {
+                let multiplier = if i < 15 * SLICES_PER_ROUND { 100 } else { 65 };
+                Slice {
+                    ops: (i / 2 % KERNELS + 1).pow(4) as u64 * multiplier,
+                    interval_us: 250_000,
+                    elapsed_ms: (i + 1) as u64 * 250,
+                }
+            })
+            .collect();
+        let score = PhaseScore::new(&slices).unwrap();
+        assert_eq!(score.rounds.len(), 40);
+        assert_eq!(score.samples.len(), 480);
+        assert!((score.decay.value().unwrap() - 35.0).abs() < 1e-10);
+        assert!((score.floor.value().unwrap() / score.burst.value().unwrap() - 0.65).abs() < 1e-10);
+        assert!(score.cv.unwrap() > 15.0);
+        // The final two rounds recover. The tail still represents all four rounds.
+        for slice in &mut slices[38 * SLICES_PER_ROUND..] {
+            slice.ops = slice.ops / 65 * 100;
+        }
+        let score = PhaseScore::new(&slices).unwrap();
+        assert!((score.decay.value().unwrap() - 17.5).abs() < 1e-10);
     }
 }

@@ -34,7 +34,7 @@
       "required": ["tool_version", "binary_sha256", "prng_seed", "kernel_release", "arch", "isolation_mode", "redacted", "observer_cpu_overhead_pct"],
       "properties": {
         "tool_version": { "type": "string", "minLength": 1 },
-        "run_profile": { "type": "string" },
+        "run_profile": { "type": "string", "description": "Profile label. Older and custom labels are also accepted.", "examples": ["Quick", "Full", "Soak"] },
         "binary_sha256": { "type": "string" },
         "prng_seed": { "$ref": "#/definitions/count" },
         "timestamp_utc": { "type": "string" },
@@ -247,6 +247,7 @@
         },
         "multi_core_score": { "$ref": "#/definitions/nonnegative" },
         "telemetry_samples": { "type": "integer", "minimum": 0 },
+        "jitter_probe_window_ms": { "type": "integer", "minimum": 1 },
         "duration_secs": { "$ref": "#/definitions/count" },
         "result_url": { "$ref": "#/definitions/optional_string" },
         "burst_score": { "$ref": "#/definitions/metric" },
@@ -374,7 +375,10 @@
           "steal_pct": { "$ref": "#/definitions/metric" },
           "ops_score": { "$ref": "#/definitions/metric" },
           "avg_freq_mhz": { "$ref": "#/definitions/metric" },
-          "cgroup_throttled_ms": { "$ref": "#/definitions/metric" }
+          "cgroup_throttled_ms": { "$ref": "#/definitions/metric" },
+          "sample_count": { "type": "integer", "minimum": 1 },
+          "peak_steal_pct": { "$ref": "#/definitions/nonnegative" },
+          "ops_score_floor": { "$ref": "#/definitions/nonnegative" }
         }
       }
     },

@@ -1,6 +1,9 @@
+use yabs_bench::cpu::SLICES_PER_ROUND;
 use yabs_core::bench_model::TelemetryPoint;
 use yabs_core::metric::Metric;
 use yabs_telemetry::stats::{TelemetryReport, TelemetrySample};
+
+const MAX_DISPLAY_POINTS: usize = 120;
 
 fn from_system(sample: &TelemetrySample) -> TelemetryPoint {
     TelemetryPoint {
@@ -12,6 +15,7 @@ fn from_system(sample: &TelemetrySample) -> TelemetryPoint {
         cgroup_throttled_ms: sample
             .cgroup_throttled_us
             .map(|us| round_ms(us as f64 / 1000.0)),
+        ..Default::default()
     }
 }
 
@@ -55,7 +59,7 @@ impl WeightedObservation {
 
 pub(super) fn cpu_telemetry_points(report: &TelemetryReport) -> Vec<TelemetryPoint> {
     let Some(first) = report.cpu_score_samples.first() else {
-        return report.samples.iter().map(from_system).collect();
+        return compact_points(report.samples.iter().map(from_system).collect());
     };
     let start = (first.elapsed_ms * 1000).saturating_sub(first.interval_us);
     // Official Geekbench has an initial system-only phase before the native jitter probe.
@@ -65,6 +69,7 @@ pub(super) fn cpu_telemetry_points(report: &TelemetryReport) -> Vec<TelemetryPoi
     let mut points = Vec::with_capacity(prefix + report.cpu_score_samples.len());
     points.extend(report.samples[..prefix].iter().map(from_system));
 
+    let compact = prefix + report.cpu_score_samples.len() > MAX_DISPLAY_POINTS;
     let mut cursor = prefix;
     let mut previous_end = start;
     for slice in &report.cpu_score_samples {
@@ -81,6 +86,7 @@ pub(super) fn cpu_telemetry_points(report: &TelemetryReport) -> Vec<TelemetryPoi
             cursor += 1;
         }
         let mut steal = WeightedObservation::default();
+        let mut peak_steal = Metric::<f64>::default();
         let mut frequency = WeightedObservation::default();
         let mut throttling = WeightedObservation::default();
         for (i, sample) in report.samples.iter().enumerate().skip(cursor) {
@@ -99,6 +105,9 @@ pub(super) fn cpu_telemetry_points(report: &TelemetryReport) -> Vec<TelemetryPoi
                 continue;
             }
             steal.add(sample.steal_pct, overlap);
+            if compact {
+                peak_steal = peak_steal.max(sample.steal_pct);
+            }
             frequency.add(sample.avg_freq_mhz.map(f64::from), overlap);
             // This field is a counter delta. Distribute its time across the
             // overlapping slices instead of copying the whole delta into each.
@@ -116,9 +125,57 @@ pub(super) fn cpu_telemetry_points(report: &TelemetryReport) -> Vec<TelemetryPoi
             ops_score: Metric::Measured(slice.score),
             avg_freq_mhz: frequency.average().map(|mhz| mhz.round() as u32),
             cgroup_throttled_ms: throttling.total().map(|us| round_ms(us / 1000.0)),
+            peak_steal_pct: peak_steal.value().map(round_steal),
+            ..Default::default()
         });
     }
+    compact_points(points)
+}
+
+/// Compact only the report display. Full-rate statistics and per-kernel
+/// score series are finalized by the benchmark before this step.
+fn compact_points(points: Vec<TelemetryPoint>) -> Vec<TelemetryPoint> {
+    if points.len() <= MAX_DISPLAY_POINTS {
+        return points;
+    }
+    // Multiples of a round avoid cutting the standard six-kernel cycle.
+    let bucket_len =
+        points.len().div_ceil(MAX_DISPLAY_POINTS * SLICES_PER_ROUND) * SLICES_PER_ROUND;
     points
+        .chunks(bucket_len)
+        .map(|bucket| {
+            let mut steal = WeightedObservation::default();
+            let mut frequency = WeightedObservation::default();
+            let mut throughput = WeightedObservation::default();
+            let mut throttling = WeightedObservation::default();
+            let mut interval_us = 0;
+            for point in bucket {
+                let duration = point.interval_us;
+                steal.add(point.steal_pct, duration);
+                frequency.add(point.avg_freq_mhz.map(f64::from), duration);
+                throughput.add(point.ops_score, duration);
+                throttling.add(point.cgroup_throttled_ms, 1);
+                interval_us += duration;
+            }
+            TelemetryPoint {
+                elapsed_ms: bucket.last().unwrap().elapsed_ms,
+                interval_us,
+                steal_pct: steal.average().map(round_steal),
+                ops_score: throughput.average().map(round_steal),
+                avg_freq_mhz: frequency.average().map(|mhz| mhz.round() as u32),
+                cgroup_throttled_ms: throttling.total().map(round_ms),
+                sample_count: Some(bucket.len()),
+                peak_steal_pct: bucket
+                    .iter()
+                    .filter_map(TelemetryPoint::peak_steal)
+                    .reduce(f64::max),
+                ops_score_floor: bucket
+                    .iter()
+                    .filter_map(|point| point.ops_score.value())
+                    .reduce(f64::min),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -237,5 +294,49 @@ mod tests {
         assert_eq!(points[4].ops_score, Metric::Measured(1000.0));
         assert!(points[4].steal_pct.value().is_some());
         assert!(points.last().unwrap().steal_pct.value().is_none());
+    }
+
+    #[test]
+    fn soak_report_buckets_preserve_averages_and_worst_samples() {
+        let ticks = (1..=480)
+            .map(|i| TelemetrySample {
+                elapsed_ms: i * 250,
+                interval_us: 250_000,
+                steal_pct: Metric::Measured(if i == 103 { 24.0 } else { 0.0 }),
+                cgroup_throttled_us: Metric::Measured(1250),
+                ..Default::default()
+            })
+            .collect();
+        let mut telemetry = summarize(ticks, false, Metric::default(), false);
+        telemetry.cpu_score_samples = (1..=480)
+            .map(|i| CpuScoreSample {
+                elapsed_ms: i * 250,
+                interval_us: 250_000,
+                score: if i <= 180 {
+                    1000.0
+                } else if i == 191 {
+                    500.0
+                } else {
+                    650.0
+                },
+            })
+            .collect();
+        let points = cpu_telemetry_points(&telemetry);
+        assert_eq!(points.len(), 40);
+        assert_eq!(telemetry.cpu_score_samples.len(), 480);
+        assert_eq!(
+            points
+                .iter()
+                .map(|p| p.sample_count.unwrap())
+                .sum::<usize>(),
+            480
+        );
+        assert_eq!(points.last().unwrap().elapsed_ms, 120_000);
+        assert_eq!(points[8].steal_pct, Metric::Measured(2.0));
+        assert_eq!(points[8].peak_steal(), Some(24.0));
+        assert_eq!(points[15].ops_score_floor, Some(500.0));
+        assert_eq!(points[15].ops_score, Metric::Measured(637.5));
+        assert_eq!(points[15].cgroup_throttled_ms, Metric::Measured(15.0));
+        assert_eq!(points.last().unwrap().ops_score, Metric::Measured(650.0));
     }
 }

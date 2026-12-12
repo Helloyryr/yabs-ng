@@ -242,7 +242,7 @@ fn downsample_telemetry(series: &[TelemetryPoint]) -> Vec<(u64, Option<f64>, Opt
             let window = &series[i * len / points..(i + 1) * len / points];
             let peak_steal = window
                 .iter()
-                .filter_map(|p| p.steal_pct.value())
+                .filter_map(TelemetryPoint::peak_steal)
                 .filter(|v| v.is_finite())
                 .reduce(f64::max);
             let (total, interval) = window
@@ -281,7 +281,7 @@ fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
         );
     }
 
-    let raw_count = series.len();
+    let raw_count: usize = series.iter().map(|point| point.sample_count.unwrap_or(1)).sum();
     let plotted = downsample_telemetry(series);
     let peak_ops = plotted
         .iter()
@@ -686,6 +686,7 @@ mod tests {
                 ops_score: Metric::Measured(1800.0),
                 avg_freq_mhz: Metric::Measured(2800),
                 cgroup_throttled_ms: Metric::Measured(0.0),
+                ..Default::default()
             });
         }
         let svg = render_telemetry_svg(&pts);

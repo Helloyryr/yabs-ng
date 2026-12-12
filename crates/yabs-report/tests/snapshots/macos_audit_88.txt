@@ -16,7 +16,7 @@
                       Clocksource N/A (unsupported platform)
   Hypervisor        : N/A (not exposed)
 
-▸ CPU BENCHMARK & STABILITY TELEMETRY (30.0s Seeded Deterministic Suite)
+▸ CPU BENCHMARK & STABILITY TELEMETRY (8s sustained window)
   Processor         : Apple Silicon (12P/12L available)
                       AES ✔ · NEON ✔ · SVE ✖ · CRC32 ✔
   Score             : Single-Core 2400.0

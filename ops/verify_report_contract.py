@@ -154,9 +154,24 @@ def native_v2_contract(report):
             "single-core telemetry does not contain complete rounds")
     multi_series = cpu["method"].get("multi_slice_scores", [])
     require(len(multi_series) == 12 * multi_rounds, "multi-core telemetry does not contain complete rounds")
-    require([point["ops_score"]["value"] for point in report["telemetry_series"]
-             if point["ops_score"]["state"] == "measured"] == multi_series,
-            "report telemetry disagrees with normalized multi-core slices")
+    series = report["telemetry_series"]
+    if any("sample_count" in point for point in series):
+        require(len(series) <= 120, "too many compacted CPU telemetry buckets")
+        offset = 0
+        for point in series:
+            count = point.get("sample_count", 0)
+            bucket = multi_series[offset:offset + count]
+            require(count > 0 and len(bucket) == count, "invalid compacted CPU telemetry coverage")
+            offset += count
+            score = point["ops_score"]
+            require(score["state"] == "measured" and min(bucket) <= score["value"] <= max(bucket),
+                    "compacted CPU telemetry mean is outside the bucket")
+            require(point.get("ops_score_floor") == min(bucket), "incorrect compacted CPU throughput floor")
+        require(offset == len(multi_series), "compacted CPU telemetry did not cover every raw slice")
+    else:
+        require([point["ops_score"]["value"] for point in series
+                 if point["ops_score"]["state"] == "measured"] == multi_series,
+                "report telemetry disagrees with normalized multi-core slices")
     require(all(len(kernel["single_round_ops_per_sec"]) == single_rounds
                 and len(kernel.get("multi_round_ops_per_sec", [])) == multi_rounds for kernel in kernels),
             "kernel telemetry round counts differ")

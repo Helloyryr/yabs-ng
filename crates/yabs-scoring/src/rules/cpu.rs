@@ -95,7 +95,16 @@ pub(super) fn evaluate(
                 || tel.avg_steal_pct.value().is_some_and(|v| v > 2.0)
                 || tel.cgroup_throttled_pct.value().is_some_and(|v| v > 2.0)));
 
-    if freq_drop_severe
+    let long_window_decay = ctx.cpu_observation_window.is_some_and(|window| window.is_long())
+        && tel.burst_to_sustained_decay_pct.value().is_some_and(|pct| pct >= 20.0);
+    if long_window_decay {
+        flags.push("Sustained CPU slowdown");
+        cpu_warn = true;
+        warnings.push(format!(
+            "Late CPU throughput fell {} versus the early window. Possible burst credit exhaustion or sustained thermal throttling.",
+            fmt_opt_pct(tel.burst_to_sustained_decay_pct.value()),
+        ));
+    } else if freq_drop_severe
         || tel
             .burst_to_sustained_decay_pct
             .value()

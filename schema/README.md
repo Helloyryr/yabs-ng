@@ -26,6 +26,14 @@ will follow cross-platform validation.
 
 The [fixtures](fixtures) exercise Linux grading and all three observation states, macOS with missing Linux telemetry, and previous v1.1 reports. Rust tests replay the scoring and test the JSON representation. The report crate uses the macOS fixture for its terminal snapshots.
 
+Soak reports use `envelope.run_profile = "Soak"` with the existing suite and
+Schema versions. When a timeline is compressed into buckets, each point has
+an optional `sample_count`, `ops_score_floor`, and `peak_steal_pct`.
+`ops_score` and `steal_pct` remain duration-weighted averages in those buckets.
+The CPU statistics and `cpu.method.multi_slice_scores` still use the full
+slice resolution. Official Geekbench runs may record the actual native
+stability probe duration as `cpu.jitter_probe_window_ms`.
+
 Additional cloud names use the optional `system.virt.layers.additional_cloud` field. The closed v1 `cloud` enum and existing grade spellings remain stable.
 
 Suite revision 9 adds supervised stage budgets, adaptive disk sizing, and opt-in native HTTP(S) network measurements. Headroom limits, measurement state and network endpoint eligibility are recorded in the report.

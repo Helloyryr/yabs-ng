@@ -11,6 +11,7 @@ Redacted
                 Multi 12400 (12T . 5.17x)
                 [Native . NEON]
   Contention  : Unobservable in this environment
+  Observation : 8s sustained window
   Memory      : Copy 36.80 GB/s | Cache coverage
                 unverified
 

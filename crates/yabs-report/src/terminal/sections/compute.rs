@@ -24,7 +24,7 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
     let steals: Vec<f32> = report
         .telemetry_series
         .iter()
-        .filter_map(|point| point.steal_pct.value().map(|v| v as f32))
+        .filter_map(|point| point.peak_steal().map(|v| v as f32))
         .collect();
     let metric = |v, warn, critical| {
         format_metric(v, ctx.full_audit, |pct| {
@@ -210,7 +210,12 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
             steal_segments.push(format!("P95 {}", metric(tel.p95_steal_pct, 5.0, 10.0)));
         }
         steal_segments.push(format!("Peak {}", metric(tel.max_steal_pct, 5.0, 10.0)));
-        steal_segments.push(format!("{} samples", steals.len()));
+        let units = if report.telemetry_series.iter().any(|point| point.sample_count.is_some()) {
+            "buckets"
+        } else {
+            "samples"
+        };
+        steal_segments.push(format!("{} {units}", steals.len()));
     }
     write_kv_segments(
         out,

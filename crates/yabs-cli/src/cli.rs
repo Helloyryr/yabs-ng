@@ -66,12 +66,15 @@ pub struct DiffArgs {
 
 #[derive(Debug, Args)]
 pub struct RunArgs {
-    /// Quick profile (default): 8s CPU, up to 256 MiB disk, no automatic reports
+    /// Quick profile (default): 9s CPU, up to 256 MiB disk, no automatic reports
     #[arg(long, default_value_t = false, conflicts_with = "full")]
     pub quick: bool,
     /// Full profile: 30s CPU, up to 1024 MiB disk, networking, automatic reports
     #[arg(long, default_value_t = false, conflicts_with = "quick")]
     pub full: bool,
+    /// Soak profile: 6s single-core, 120s multi-core, extended disk observation
+    #[arg(long, conflicts_with_all = ["quick", "full", "gb"])]
+    pub soak: bool,
     /// Show the concise terminal report, including with --full
     #[arg(long, conflicts_with = "audit")]
     pub simple: bool,
@@ -84,13 +87,13 @@ pub struct RunArgs {
     /// Enable network tests (failover probe + iperf3 throughput if available)
     #[arg(long, default_value_t = false, conflicts_with = "offline")]
     pub net: bool,
-    /// Force strictly offline mode (zero network requests, even with --full)
+    /// Force strictly offline mode (zero network requests, even with --full or --soak)
     #[arg(long, visible_alias = "skip-net", default_value_t = false, conflicts_with_all = ["net", "upload", "fetch_tools", "gb"])]
     pub offline: bool,
     /// Skip automatic iperf3 package installation (also YABS_NO_AUTO_INSTALL=1)
     #[arg(long)]
     pub no_auto_install: bool,
-    /// Disable automatic report sharing with --net or --full (also YABS_NO_UPLOAD=1 or YABS_SHARE=0)
+    /// Disable automatic report sharing with --net, --full or --soak (also YABS_NO_UPLOAD=1 or YABS_SHARE=0)
     #[arg(long)]
     pub no_upload: bool,
     /// Share service HTTPS origin or upload URL (also YABS_SHARE_ENDPOINT; local HTTP requires a loopback address)
@@ -159,7 +162,7 @@ pub struct RunArgs {
     /// Maximum native CPU and memory workers, limited by CPU affinity, quota and RAM
     #[arg(long, conflicts_with = "gb")]
     pub threads: Option<std::num::NonZeroUsize>,
-    /// Override multi-core native CPU duration in seconds (default: 6s quick / 24s full)
+    /// Override multi-core native CPU duration in seconds (default: 6s quick / 24s full / 120s soak, soak maximum 600s)
     #[arg(long)]
     pub cpu_secs: Option<u64>,
     /// Reserve a separate CPU core for the sampler when topology permits
@@ -263,12 +266,56 @@ pub fn parse_seed(raw: &str) -> Result<u64, String> {
     }
 }
 
-pub fn format_run_profile(full: bool, gb: Option<u8>, custom_overrides: bool) -> String {
-    let base = match (full, custom_overrides) {
-        (true, false) => "Full",
-        (true, true) => "Full·Custom",
-        (false, false) => "Quick",
-        (false, true) => "Custom",
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunProfile {
+    Quick,
+    Full,
+    Soak,
+}
+
+impl RunArgs {
+    pub(crate) fn profile(&self) -> RunProfile {
+        if self.soak {
+            RunProfile::Soak
+        } else if self.full {
+            RunProfile::Full
+        } else {
+            RunProfile::Quick
+        }
+    }
+}
+
+impl RunProfile {
+    pub(crate) fn extended(self) -> bool {
+        self != Self::Quick
+    }
+
+    pub(crate) fn cpu_windows(self, degraded: bool, seconds: Option<u64>) -> (u64, u64) {
+        if self == Self::Soak {
+            // The Native v2 working set and low-memory worker cap are unchanged.
+            (6, seconds.unwrap_or(120).clamp(2, 600))
+        } else {
+            native_cpu_windows(self.extended(), degraded, seconds)
+        }
+    }
+
+    pub(crate) fn wall_budget(self, args_limit: Option<u64>, gb_timeout: Option<u64>, cpu_secs: Option<u64>) -> u64 {
+        args_limit.unwrap_or_else(|| match self {
+            Self::Soak => (self.cpu_windows(false, cpu_secs).1 + 180).max(360),
+            _ => gb_timeout.map_or(if self.extended() { 240 } else { 60 }, |secs| {
+                secs.saturating_add(240).min(86_400)
+            }),
+        })
+    }
+}
+
+pub(crate) fn format_run_profile(profile: RunProfile, gb: Option<u8>, custom_overrides: bool) -> String {
+    let base = match (profile, custom_overrides) {
+        (RunProfile::Soak, _) => "Soak",
+        (RunProfile::Full, false) => "Full",
+        (RunProfile::Full, true) => "Full·Custom",
+        (RunProfile::Quick, false) => "Quick",
+        (RunProfile::Quick, true) => "Custom",
     };
     match gb {
         Some(v) => format!("{base}·GB{v}"),
@@ -316,13 +363,41 @@ mod tests {
 
     #[test]
     fn formats_run_profile_labels() {
-        assert_eq!(format_run_profile(false, None, false), "Quick");
-        assert_eq!(format_run_profile(true, None, false), "Full");
-        assert_eq!(format_run_profile(false, Some(6), false), "Quick·GB6");
-        assert_eq!(format_run_profile(true, Some(7), false), "Full·GB7");
-        assert_eq!(format_run_profile(false, None, true), "Custom");
-        assert_eq!(format_run_profile(true, None, true), "Full·Custom");
-        assert_eq!(format_run_profile(true, Some(6), true), "Full·Custom·GB6");
+        assert_eq!(format_run_profile(RunProfile::Quick, None, false), "Quick");
+        assert_eq!(format_run_profile(RunProfile::Full, None, false), "Full");
+        assert_eq!(format_run_profile(RunProfile::Quick, Some(6), false), "Quick·GB6");
+        assert_eq!(format_run_profile(RunProfile::Full, Some(7), false), "Full·GB7");
+        assert_eq!(format_run_profile(RunProfile::Quick, None, true), "Custom");
+        assert_eq!(format_run_profile(RunProfile::Full, None, true), "Full·Custom");
+        assert_eq!(format_run_profile(RunProfile::Full, Some(6), true), "Full·Custom·GB6");
+    }
+
+    #[test]
+    fn soak_profile_has_exclusive_flags_and_its_own_cpu_and_wall_budgets() {
+        let read = |options: &[&str]| {
+            let args = Cli::try_parse_from(["yabs-ng", "run", "--soak"].into_iter().chain(options.iter().copied())).unwrap();
+            let Commands::Run(args) = args.command else { panic!("expected run command") };
+            args
+        };
+        let args = read(&["--offline", "--no-upload", "--skip-mem", "--skip-disk"]);
+        let profile = args.profile();
+        assert_eq!(profile, RunProfile::Soak);
+        assert_eq!(profile.cpu_windows(false, args.cpu_secs), (6, 120));
+        assert_eq!(profile.cpu_windows(true, args.cpu_secs), (6, 120));
+        assert_eq!(profile.wall_budget(args.max_duration, None, args.cpu_secs), 360);
+        let args = read(&["--cpu-secs", "60", "--max-duration", "95"]);
+        assert_eq!(profile.cpu_windows(false, args.cpu_secs), (6, 60));
+        assert_eq!(profile.wall_budget(args.max_duration, None, args.cpu_secs), 95);
+        assert_eq!(profile.cpu_windows(false, Some(180)), (6, 180));
+        assert_eq!(profile.wall_budget(None, None, Some(600)), 780);
+        assert_eq!(format_run_profile(profile, None, true), "Soak");
+        for peer in ["--quick", "--full", "--gb"] {
+            let mut command = vec!["yabs-ng", "run", "--soak", peer];
+            if peer == "--gb" {
+                command.push("6");
+            }
+            assert!(Cli::try_parse_from(command).is_err(), "{peer}");
+        }
     }
 
     #[test]

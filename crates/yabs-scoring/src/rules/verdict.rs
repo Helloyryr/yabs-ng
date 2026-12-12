@@ -50,7 +50,10 @@ pub(super) fn assemble(
     } else if has_watches {
         "[WATCH] Partial verification".into()
     } else {
-        "[PASS] No instability observed".into()
+        ctx.cpu_observation_window.map_or_else(
+            || "[PASS] No instability observed".into(),
+            |window| format!("[PASS] No instability observed ({})", window.label()),
+        )
     };
     let final_title = format!("{short_label} · {outcome}");
 
