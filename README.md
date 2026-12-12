@@ -102,13 +102,29 @@ yabs-ng run --max-duration 45 --disk-size 128
    - 内置 HTTP(S) 首先用 Cloudflare Anycast 测上传和下载。主源双向完成后结束 HTTP(S) 探测。主源失败或只测得单向时，按顺序尝试 Hetzner Falkenstein、Vultr Los Angeles 和 OVHcloud Roubaix 的公开下载端点。备用源只提供下载，报告会标注 `download-only fallback (upload not configured)`，并按来源分别记录已测方向。
    - 双栈 HTTP(S) 优先尝试 IPv6，握手 250 毫秒未完成就并发尝试 IPv4。同一轮测速会记住已成功回退的地址族。
    - `--net` / `--full` 优先复用本机可用的 `iperf3`。缺失时，Linux 尝试使用系统包管理器静默安装（需要 root 或免密 `sudo -n`），macOS 尝试使用当前用户的 Homebrew。Debian/Ubuntu 优先选择仅客户端包，并为旧版预置禁启守护进程。安装后清理相关服务的运行状态和开机启用配置。安装预算上限为 60 秒，并受整次运行的剩余墙钟预算约束。
-   - 使用 `--no-auto-install` 或 `YABS_NO_AUTO_INSTALL=1` 禁止改动系统软件包。普通 Quick、`--offline` / `--skip-net` 和 `--rtt-only` 均不启动安装器。独立的 `--fetch-tools` 仍按已有的签名和 SHA256 策略工作。无法获取 `iperf3` 时保留内置 HTTP(S) 测速，并在报告中说明原因。
+   - 使用 `--no-auto-install` 或 `YABS_NO_AUTO_INSTALL=1` 禁止改动系统软件包。普通 Quick、`--offline` / `--skip-net` 和 `--rtt-only` 均不启动安装器。Linux 上可用 [`--fetch-tools`](#临时静态-iperf3) 优先获取静态 `iperf3`。无法获取 `iperf3` 时保留内置 HTTP(S) 测速，并在报告中说明原因。
    - `--net` 和 `--full` 默认在网络阶段静默拉取 GitHub 巡检发布的区域镜像清单，最多等待 1.5 秒、读取 64 KiB。拉取或校验失败时使用内置镜像。可用 `--no-remote-manifest` 或 `YABS_NO_REMOTE_MANIFEST=1` 关闭自动拉取，或用 `YABS_NET_MANIFEST_URL` 指定其他 HTTPS 清单。显式 `--net-manifest` 优先。`--offline` 不发起任何网络请求。Audit 与 JSON 记录本次清单来源。区域公益镜像全部不可达且 Cloudflare 双向测速健康时，评级仅作区域备注。
    - 使用 `iperf3` 时默认尝试所有配置区域。可用 `--reduce-net` 缩减覆盖，或用 `--net-manifest <本地JSON或HTTPS>` 指定其他节点。每个区域按同区镜像顺序容错，单区域最多 30 秒，网络阶段最多 60 秒。占线时轮换端口，不可达或超时则切换镜像。传输每方向至少 2 秒，保留 3.5 秒控制和收尾时间，RTT 达到 100ms 时保留 4.5 秒。全部候选均明确占线时标记 `busy`，评级仅作备注。
    - `yabs-ng net-catalog` 可离线导出内置清单。自定义 `iperf3` 节点可通过 `port` 和可选 `port_max` 指定端口池，明确占线时最多尝试三个端口。定时巡检从同一清单检查全部镜像并保留 30 天的 JSON 结果。
 6. **综合评级与落地建议（`VERDICT`）**
    - 给出 `CPU / MEM / DISK / NET` 四维等级（`S+ Apex`、`S Flagship`、`A High-End`、`B Upper Mid-Range`、`C Mid-Range`、`D Entry-Level`、`F Constrained`）及健康态（`PASS` / `WATCH` / `WARN` / `SKIP`）。
    - 只要检测到活跃超售争抢、高测量方差或存储严重尾延迟，立即动态降级并给出明确的生产部署建议。
+
+---
+
+## 临时静态 iperf3
+
+在 Linux x86_64 和 aarch64 上，联网运行 `--net`、`--full` 或 `--soak` 时可以加 `--fetch-tools`。CLI 先检查 PATH；缺少 `iperf3` 时，读取签名清单或显式配置的二进制地址。下载、校验和执行在权限为 `0700` 的临时目录中完成，无需 root。退出或中断时清理目录和工具进程。Audit 和 JSON 记录 `fetched-static`、SHA256 与校验状态。
+
+```bash
+YABS_IPERF3_URL="$asset_url" YABS_IPERF3_SHA256="$trusted_sha256" \
+  yabs-ng run --net --fetch-tools --no-auto-install --no-upload
+```
+
+- 可使用 `--manifest tools-manifest-v1.json --manifest-sig <hex> --pubkey <hex>`，按架构选择签名清单中的条目。`YABS_IPERF3_URL` 覆盖清单地址时，使用独立的 `YABS_IPERF3_SHA256`。下载使用 HTTPS，本机 mock 可使用数字回环 HTTP。
+- 缺少可信哈希时，CLI 在发送请求前拦截。`--allow-unverified-download` 允许显式配置的无哈希产物，仍记录实际 SHA256。配置了哈希时，非匹配产物立即清理，测速回退到 HTTP(S)。
+- 平台不支持、未配置静态来源或产物地址返回 HTTP 404/410 时，允许回退到现有守护安装流程。`--no-auto-install` 禁止该回退，同时保留静态获取。`--offline` 禁止工具下载。
+- 手动工作流 **Build static benchmark tools** 从锁定的 ESnet 源码构建两个架构，比较两次构建的二进制，并上传 `static-tools-bundle`。包内含二进制、许可证、`SHA256SUMS` 和待签名的 `tools-manifest-v1.json`。将产物部署到清单中的 HTTPS 地址后，可以使用签名清单或已独立核验的 SHA256。
 
 ---
 

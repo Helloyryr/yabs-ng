@@ -20,7 +20,7 @@ pub enum SupplyChainError {
     InvalidManifest(#[from] serde_json::Error),
     #[error("I/O error verifying artifact: {0}")]
     Io(#[from] std::io::Error),
-    #[error("unverified download blocked for '{0}' (provide --manifest / --gb-sha256 or pass --allow-unverified-download)")]
+    #[error("unverified download blocked for '{0}' (provide --manifest, a SHA256 override, or pass --allow-unverified-download)")]
     UnverifiedBlocked(String),
     #[error("SHA256 mismatch (got={actual}, expected={expected}); tampered file purged")]
     HashMismatch { actual: String, expected: String },
