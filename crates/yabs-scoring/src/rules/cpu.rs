@@ -15,7 +15,7 @@ pub(super) fn evaluate(
     let tel = ctx.telemetry;
     let cpu_psi = tel.psi_cpu_some_pct.value();
     let grade_cpu = if ctx.single_score > 0.0 && !ctx.unoptimized_cpu {
-        cpu_grade(ctx.scale, ctx.single_score)
+        cpu_grade(ctx.scale, ctx.single_score, ctx.native_v2)
     } else {
         Grade::Na
     };

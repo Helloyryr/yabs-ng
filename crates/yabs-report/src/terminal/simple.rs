@@ -92,6 +92,10 @@ pub(super) fn render_summary(out: &mut String, report: &ReportV1, ctx: &RenderCt
             cpu_rows.push(("", label.as_str()));
         }
     }
+    let subscores = cpu.subscores.as_ref().map(crate::format::cpu_subscores);
+    if let Some(scores) = &subscores {
+        cpu_rows.push(("Subscores", scores.as_str()));
+    }
     render_kv_block(out, &cpu_rows, 12, ctx.width);
     let jitter = if matches!(verdict.scorecard.cpu.health, HealthStatus::Watch | HealthStatus::Warn) {
         if report.stability.throughput_jitter(report.is_shared_low_core()) != HealthStatus::Pass {

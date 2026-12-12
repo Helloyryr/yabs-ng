@@ -270,8 +270,8 @@ fn current_reader_diffs_every_historical_report() {
 }
 
 #[test]
-fn current_writer_and_historical_reports_keep_comparison_compatible() {
-    use yabs_core::bench_model::{ReportV1, REPORT_SCHEMA_VERSION, SUITE_REVISION};
+fn historical_suite_remains_comparable_when_reserialized_by_current_writer() {
+    use yabs_core::bench_model::{ReportV1, REPORT_SCHEMA_VERSION};
 
     for capture in [
         include_str!("../../yabs-core/tests/compat_fixtures/v081-ubuntu.json"),
@@ -282,7 +282,6 @@ fn current_writer_and_historical_reports_keep_comparison_compatible() {
         current.tool_version = env!("CARGO_PKG_VERSION").into();
         current.envelope.tool_version = current.tool_version.clone();
         current.schema_version = REPORT_SCHEMA_VERSION.into();
-        current.suite_revision = SUITE_REVISION;
         current.cpu.single_core_score *= 1.0001;
         let current = serde_json::to_value(current).unwrap();
         assert_ne!(historical["tool_version"], current["tool_version"]);
@@ -546,4 +545,21 @@ fn tmpfs_warns_on_either_side_and_is_not_a_disk_baseline() {
         assert_eq!(row(&data, "disk.4k_read_iops")["status"], "incomparable");
         assert!(row(&data, "disk.4k_read_iops")["delta_pct"].is_null());
     }
+}
+
+#[test]
+fn native_v2_never_compares_scores_against_revision_9() {
+    let mut base: Value = serde_json::from_str(include_str!("../../yabs-core/tests/compat_fixtures/v081-ubuntu.json")).unwrap();
+    base["suite_revision"] = 9.into();
+    let mut target = base.clone();
+    target["suite_revision"] = 10.into();
+    target["cpu"]["single_core_score"] = 2500.into();
+    let output = Pair::new(&base, &target).run("88", &["--json"]);
+    let data = json(&output);
+    for id in ["cpu.single_core", "cpu.multi_core"] {
+        let metric = row(&data, id);
+        assert_eq!(metric["status"], "incomparable");
+        assert!(!metric["delta_pct"].is_number());
+    }
+    assert!(String::from_utf8_lossy(&output.stdout).contains("CPU benchmark suite changed"));
 }

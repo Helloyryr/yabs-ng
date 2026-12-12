@@ -172,6 +172,11 @@ fn cpu_suite_compatible(base: &ReportV1, target: &ReportV1) -> bool {
 
 fn cpu_block(base: &ReportV1, target: &ReportV1) -> Option<String> {
     if !cpu_suite_compatible(base, target) {
+        if [base.suite_revision, target.suite_revision].contains(&crate::bench_model::NATIVE_V2_REVISION)
+            && [base, target].into_iter().any(|report| score_scale(report) == ScoreScale::NativeIndex)
+        {
+            return Some(format!("CPU benchmark suite changed (rev {} vs {})", base.suite_revision, target.suite_revision));
+        }
         return Some(format!(
             "suite rev {} vs {}",
             base.suite_revision, target.suite_revision

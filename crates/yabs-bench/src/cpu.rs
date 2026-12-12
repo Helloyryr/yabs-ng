@@ -1,31 +1,49 @@
-use crate::arch::{
-    sha256::{ShaKernel, MESSAGE_BYTES},
-    DotKernel,
-};
+mod compress;
+mod gemm;
+mod graph;
+mod parse;
+mod query;
+mod ray;
+mod scoring;
+
 use crate::prng::ChaCha8Rng;
+use gemm::Dispatch;
+use scoring::{PhaseScore, Slice};
+pub use scoring::{BASE_SCORE, REF_OPS};
 use std::hint::black_box;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
-use yabs_core::bench_model::{Confidence, CpuBenchResult, CpuMethod};
+use yabs_core::bench_model::{
+    Confidence, CpuBenchResult, CpuKernelCategory, CpuKernelResult, CpuMethod, CpuSubscores,
+    NativeCpuKernel,
+};
 use yabs_core::envelope::IsolationMode;
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 use yabs_core::rating::{CpuPsiBasis, ScoreScale};
-use yabs_telemetry::sampler::{start_isolated_sampler, CpuPsiWindow, SamplerConfig, SAMPLE_INTERVAL};
-use yabs_telemetry::stats::{interpolated_quantile, TelemetryReport};
+use yabs_telemetry::sampler::{start_isolated_sampler, CpuPsiWindow, SamplerConfig};
+use yabs_telemetry::stats::{summarize, TelemetryReport};
 
-/// Native Index scale divisor shared by every architecture (honestly reported as "Native Index", never "GB6-eq")
-pub const NATIVE_OPS_PER_INDEX_PT: f64 = 24.0;
-const QUICK_WARMUP_MS: u64 = 300;
-const FULL_WARMUP_MS: u64 = 800;
+const IDS: [&str; 6] = [
+    "int_compress",
+    "int_parse",
+    "int_graph",
+    "int_query",
+    "fp_gemm_filter",
+    "fp_raytrace",
+];
+const KERNELS: usize = IDS.len();
+const SLICES_PER_ROUND: usize = KERNELS * 2;
+const ROUND: Duration = Duration::from_secs(3);
+const MIN_SLICE: Duration = Duration::from_millis(90);
+const WARMUP_PER_KERNEL: Duration = Duration::from_millis(8);
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct CpuBenchConfig {
     pub seed: u64,
-    pub full: bool,
     pub single_core_secs: u64,
     pub multi_core_secs: u64,
 }
@@ -38,65 +56,71 @@ pub struct JitterProbeResult {
     pub telemetry: TelemetryReport,
 }
 
-struct Scratchpad {
-    dot_kernel: DotKernel,
-    sha_kernel: ShaKernel,
-    crypto_block: [u8; MESSAGE_BYTES],
-    /// Unified 1 MiB table across full and lite modes so single-core scores share one identical scale
-    cache_table: Vec<u64>,
-    fp_a: [f64; 512],
-    fp_b: [f64; 512],
+fn mix(state: u64, value: u64) -> u64 {
+    (state.rotate_left(7) ^ value).wrapping_mul(0x9e37_79b1_85eb_ca87)
 }
 
-impl Scratchpad {
-    fn new(seed: u64, thread_id: u64, dot_kernel: DotKernel) -> Self {
-        let mut rng = ChaCha8Rng::new(seed, 0xC0DE_0002 ^ thread_id);
-        let mut crypto_block = [0u8; MESSAGE_BYTES];
-        rng.fill_bytes(&mut crypto_block);
+fn checksum(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+    })
+}
 
-        // Keep 1 MiB per-thread working set even in lite mode (1–2 MiB total) to preserve score parity
-        let table_len = 131_072;
-        let mut cache_table = Vec::with_capacity(table_len);
-        for _ in 0..table_len {
-            cache_table.push(rng.next_u64());
-        }
+struct Dataset {
+    compress: Vec<u8>,
+    parse: parse::Source,
+    graph: graph::Graph,
+    query: query::Data,
+    images: gemm::Images,
+    scene: ray::Scene,
+}
 
-        let mut fp_a = [0.0f64; 512];
-        let mut fp_b = [0.0f64; 512];
-        for i in 0..512 {
-            fp_a[i] = ((rng.next_u64() & 0xffff) as f64) * 1e-4 + 0.5;
-            fp_b[i] = ((rng.next_u64() & 0xffff) as f64) * 1e-4 + 0.25;
-        }
-
+impl Dataset {
+    fn new(seed: u64) -> Self {
         Self {
-            dot_kernel,
-            sha_kernel: ShaKernel::detect(),
-            crypto_block,
-            cache_table,
-            fp_a,
-            fp_b,
+            compress: compress::input(seed),
+            parse: parse::input(seed),
+            graph: graph::input(seed),
+            query: query::input(seed),
+            images: gemm::input(seed),
+            scene: ray::input(seed),
+        }
+    }
+}
+
+struct Scratch {
+    compress: compress::Scratch,
+    parse: parse::Scratch,
+    graph: graph::Scratch,
+    query: query::Scratch,
+    gemm: gemm::Scratch,
+}
+
+impl Scratch {
+    fn new() -> Self {
+        Self {
+            compress: compress::Scratch::new(),
+            parse: parse::Scratch::new(),
+            graph: graph::Scratch::new(),
+            query: query::Scratch::new(),
+            gemm: gemm::Scratch::new(),
         }
     }
 
     #[inline(never)]
-    fn run_one_op(&mut self, state: &mut u64) {
-        self.crypto_block[0..8].copy_from_slice(&state.to_le_bytes());
-        let digest = self.sha_kernel.digest(&self.crypto_block);
-        let h = u64::from_le_bytes(digest[0..8].try_into().unwrap());
-
-        let mask = self.cache_table.len() - 1;
-        let mut idx = (h as usize) & mask;
-        let mut acc = h;
-        for _ in 0..1024 {
-            let v = self.cache_table[idx];
-            acc = acc.rotate_left(7) ^ v.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            idx = (acc as usize) & mask;
-        }
-
-        let seed_f = (acc & 0xff) as f64 * 1e-4;
-        let fp_sum = self.dot_kernel.run(&self.fp_a, &self.fp_b, seed_f);
-
-        *state = acc ^ fp_sum.to_bits();
+    fn run(&mut self, data: &Dataset, dispatch: Dispatch, kernel: usize, unit: usize) -> u64 {
+        let data = black_box(data);
+        let unit = black_box(unit);
+        let digest = match kernel {
+            0 => self.compress.run(&data.compress, unit),
+            1 => self.parse.run(&data.parse, unit),
+            2 => self.graph.run(&data.graph, unit),
+            3 => self.query.run(&data.query, unit),
+            4 => self.gemm.run(dispatch, &data.images, unit),
+            5 => data.scene.run(unit),
+            _ => unreachable!(),
+        };
+        black_box(digest)
     }
 }
 
@@ -136,106 +160,265 @@ pub fn resolve_cpu_topology(
             (None, fp.cpu.available_cpus.clone(), plan.cpu_threads.max(1))
         }
     };
-    CpuPlacement { harness_cpu, workload_cpus, threads }
+    CpuPlacement {
+        harness_cpu,
+        workload_cpus,
+        threads,
+    }
 }
 
-fn run_multicore_window(
-    seed: u64,
-    dot_kernel: DotKernel,
-    multi_secs: u64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Schedule {
+    rounds: usize,
+    slice: Duration,
+}
+
+impl Schedule {
+    fn new(requested: Duration, available: Duration) -> Self {
+        let wall = requested.min(available);
+        let rounds = (wall.as_millis().div_ceil(ROUND.as_millis()) as usize)
+            .min(wall.as_millis() as usize / (SLICES_PER_ROUND * MIN_SLICE.as_millis() as usize));
+        let slice = if rounds == 0 {
+            Duration::ZERO
+        } else {
+            wall / (rounds * SLICES_PER_ROUND) as u32
+        };
+        Self { rounds, slice }
+    }
+
+    fn slices(self) -> usize {
+        self.rounds * SLICES_PER_ROUND
+    }
+}
+
+struct Phase {
+    slices: Vec<Slice>,
+    checksums: [u64; KERNELS],
     warmup_ms: u64,
+    window_ms: u64,
+    affinity: bool,
+}
+
+struct Pool {
+    crossing: Barrier,
+    stop: AtomicBool,
+    pin_failed: AtomicBool,
+    deadline_us: AtomicU64,
+    counts: Vec<AtomicU64>,
+}
+
+fn phase(
+    data: &Arc<Dataset>,
+    dispatch: Dispatch,
+    pins: &[Option<usize>],
+    schedule: Schedule,
+    on_start: impl FnOnce(),
+) -> Phase {
+    let pool = Pool {
+        crossing: Barrier::new(pins.len() + 1),
+        stop: AtomicBool::new(false),
+        pin_failed: AtomicBool::new(false),
+        deadline_us: AtomicU64::new(0),
+        counts: pins.iter().map(|_| AtomicU64::new(0)).collect(),
+    };
+    let epoch = Instant::now();
+    let micros = || epoch.elapsed().as_micros() as u64;
+    let mut slices = Vec::with_capacity(schedule.slices());
+    let mut checksums = [0; KERNELS];
+    let mut warmup_ms = 0;
+    let mut window_ms = 0;
+    thread::scope(|scope| {
+        let mut workers = Vec::with_capacity(pins.len());
+        for (id, &pin) in pins.iter().enumerate() {
+            let data = Arc::clone(data);
+            let pool = &pool;
+            workers.push(
+                thread::Builder::new()
+                    .name(if pins.len() == 1 {
+                        "yabs-cpu-sc".into()
+                    } else {
+                        format!("yabs-cpu-w{id}")
+                    })
+                    .spawn_scoped(scope, move || {
+                        if pin.is_some_and(|cpu| {
+                            !yabs_pal::affinity::pin_current_thread_to_cpu(cpu).unwrap_or(false)
+                        }) {
+                            pool.pin_failed.store(true, Ordering::Relaxed);
+                        }
+                        let mut scratch = Scratch::new();
+                        let mut reference = [0; KERNELS];
+                        let mut units =
+                            std::array::from_fn::<_, KERNELS, _>(|kernel| id * 17 + kernel * 13);
+                        pool.crossing.wait();
+                        for kernel in 0..KERNELS {
+                            if crate::cmd::is_aborted() {
+                                break;
+                            }
+                            let until = Instant::now() + WARMUP_PER_KERNEL;
+                            // Worker 0 records one fixed set of units, independent of timed iteration counts.
+                            if id == 0 {
+                                reference[kernel] =
+                                    [0, 17, 29].into_iter().fold(0, |digest, unit| {
+                                        mix(digest, scratch.run(&data, dispatch, kernel, unit))
+                                    });
+                            }
+                            while Instant::now() < until && !crate::cmd::is_aborted() {
+                                scratch.run(&data, dispatch, kernel, units[kernel]);
+                                units[kernel] = units[kernel].wrapping_add(1);
+                            }
+                        }
+                        pool.crossing.wait();
+                        for i in 0..schedule.slices() {
+                            pool.crossing.wait();
+                            if pool.stop.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let kernel = i / 2 % KERNELS;
+                            let until = pool.deadline_us.load(Ordering::Relaxed);
+                            let mut count = 0;
+                            while micros() < until && !crate::cmd::is_aborted() {
+                                scratch.run(&data, dispatch, kernel, units[kernel]);
+                                units[kernel] = units[kernel].wrapping_add(1);
+                                count += 1;
+                            }
+                            pool.counts[id].store(count, Ordering::Relaxed);
+                            pool.crossing.wait();
+                        }
+                        reference
+                    })
+                    .expect("failed to spawn CPU worker"),
+            );
+        }
+        pool.crossing.wait();
+        let warmup_start = micros();
+        pool.crossing.wait();
+        warmup_ms = (micros() - warmup_start).div_ceil(1_000);
+        on_start();
+        let start = micros();
+        for _ in 0..schedule.slices() {
+            let t0 = micros();
+            let stop = crate::cmd::is_aborted();
+            pool.stop.store(stop, Ordering::Relaxed);
+            pool.deadline_us
+                .store(t0 + schedule.slice.as_micros() as u64, Ordering::Relaxed);
+            pool.crossing.wait();
+            if stop {
+                break;
+            }
+            pool.crossing.wait();
+            let now = micros();
+            if crate::cmd::is_aborted() {
+                continue;
+            }
+            slices.push(Slice {
+                ops: pool
+                    .counts
+                    .iter()
+                    .map(|count| count.load(Ordering::Relaxed))
+                    .sum(),
+                interval_us: (now - t0).max(1),
+                elapsed_ms: (now - start).div_ceil(1_000),
+            });
+        }
+        window_ms = (micros() - start).div_ceil(1_000);
+        for (id, worker) in workers.into_iter().enumerate() {
+            let reference = worker.join().expect("CPU worker panicked");
+            if id == 0 {
+                checksums = reference;
+            }
+        }
+    });
+    Phase {
+        slices,
+        checksums,
+        warmup_ms,
+        window_ms,
+        affinity: !pool.pin_failed.load(Ordering::Relaxed),
+    }
+}
+
+fn multicore(
+    data: &Arc<Dataset>,
+    dispatch: Dispatch,
+    schedule: Schedule,
     fp: &SystemFingerprint,
     isolation: &IsolationMode,
     placement: &CpuPlacement,
-) -> (TelemetryReport, u64) {
-    let CpuPlacement { harness_cpu, workload_cpus, threads: multi_threads } = placement;
-    let multi_threads = *multi_threads;
-    let stop_flag = Arc::new(AtomicBool::new(false));
-    let ops_counter = Arc::new(AtomicU64::new(0));
-    let pin_failed = Arc::new(AtomicBool::new(false));
-    let ready_barrier = Arc::new(Barrier::new(multi_threads + 1));
-    let warmup_barrier = Arc::new(Barrier::new(multi_threads + 1));
-    let start_barrier = Arc::new(Barrier::new(multi_threads + 1));
+) -> (Phase, TelemetryReport) {
+    let pins: Vec<_> = (0..placement.threads)
+        .map(|tid| {
+            if matches!(isolation, IsolationMode::StrictPinned { .. }) {
+                placement.workload_cpus.get(tid).copied()
+            } else {
+                None
+            }
+        })
+        .collect();
+    let mut sampler = None;
+    let phase = phase(data, dispatch, &pins, schedule, || {
+        sampler = Some(start_isolated_sampler(
+            SamplerConfig {
+                harness_cpu: placement.harness_cpu,
+                cgroup_v2_dir: fp.cgroup_v2_path.as_ref().map(PathBuf::from),
+                cpu_quota_unlimited: fp.virt.cpu_quota_unlimited(),
+                monitor_cpus: fp.cpu.available_cpus.clone(),
+                expected_secs: (schedule.slice * schedule.slices() as u32).as_secs() as usize,
+                balloon_or_ksm_detected: !fp.virt.oversell_signals.is_empty(),
+            },
+            None,
+        ));
+    });
+    let mut report = sampler.expect("sampler started").stop_and_collect();
+    report.affinity_applied &= phase.affinity;
+    (phase, report)
+}
 
-    let mut workers = Vec::with_capacity(multi_threads);
-    for tid in 0..multi_threads {
-        let stop_c = Arc::clone(&stop_flag);
-        let ops_c = Arc::clone(&ops_counter);
-        let ready_c = Arc::clone(&ready_barrier);
-        let pin_failed_c = Arc::clone(&pin_failed);
-        let warmed_c = Arc::clone(&warmup_barrier);
-        let start_c = Arc::clone(&start_barrier);
-        let pin_cpu = if matches!(isolation, IsolationMode::StrictPinned { .. }) {
-            workload_cpus.get(tid % workload_cpus.len()).copied()
-        } else {
-            None
-        };
-
-        let handle = thread::Builder::new()
-            .name(format!("yabs-cpu-w{tid}"))
-            .spawn(move || {
-                if let Some(cpu_id) = pin_cpu {
-                    if !yabs_pal::affinity::pin_current_thread_to_cpu(cpu_id).unwrap_or(false) {
-                        pin_failed_c.store(true, Ordering::Relaxed);
-                    }
-                }
-                let mut pad = Scratchpad::new(seed, tid as u64 + 1, dot_kernel);
-                let mut state = seed.wrapping_add(tid as u64);
-                let mut local_batch = 0u64;
-
-                // 所有工作线程就绪后统一热身 400ms，消除冷启动调度抖动导致的 Burst 倒挂
-                ready_c.wait();
-                let warmup_end = Instant::now() + Duration::from_millis(warmup_ms);
-                while Instant::now() < warmup_end && !crate::cmd::is_aborted() {
-                    pad.run_one_op(&mut state);
-                }
-                warmed_c.wait();
-                start_c.wait();
-
-                while !stop_c.load(Ordering::Relaxed) {
-                    pad.run_one_op(&mut state);
-                    local_batch += 1;
-                    if local_batch >= 8 {
-                        ops_c.fetch_add(local_batch, Ordering::Relaxed);
-                        local_batch = 0;
-                    }
-                }
-                black_box(state);
-                if local_batch > 0 {
-                    ops_c.fetch_add(local_batch, Ordering::Relaxed);
-                }
-            })
-            .expect("failed to spawn cpu worker");
-        workers.push(handle);
+fn worker_limit(placement: &mut CpuPlacement, fp: &SystemFingerprint) {
+    if let Some(available) = fp.memory.effective_available_bytes {
+        // Leave 32 MiB for the shared dataset, runtime and telemetry. Budget each
+        // worker conservatively even though scratch storage uses less than 1 MiB.
+        let max_threads = (available.saturating_sub(32 << 20) / (4 << 20)).max(1);
+        placement.threads = placement.threads.min(max_threads as usize);
     }
+}
 
-    ready_barrier.wait();
-    warmup_barrier.wait();
-    let sampler = start_isolated_sampler(
-        SamplerConfig {
-            harness_cpu: *harness_cpu,
-            cgroup_v2_dir: fp.cgroup_v2_path.as_ref().map(PathBuf::from),
-            cpu_quota_unlimited: fp.virt.cpu_quota_unlimited(),
-            monitor_cpus: fp.cpu.available_cpus.clone(),
-            expected_secs: multi_secs as usize,
-            balloon_or_ksm_detected: !fp.virt.oversell_signals.is_empty(),
-        },
-        Some(Arc::clone(&ops_counter)),
-    );
+fn effective_cpu_capacity(eligible: usize, quota: Option<f64>) -> Option<f64> {
+    (eligible > 0).then(|| {
+        let capacity = eligible as f64;
+        quota
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map_or(capacity, |v| v.min(capacity))
+    })
+}
 
-    let start = Instant::now();
-    start_barrier.wait();
-    let _ = crate::cmd::interruptible_sleep(Duration::from_secs(multi_secs));
-    let elapsed = start.elapsed();
-    stop_flag.store(true, Ordering::Release);
-    let mut tel_report = sampler.stop_and_collect();
+fn apply_normalized(telemetry: &mut TelemetryReport, score: &PhaseScore) {
+    telemetry.cpu_score_samples.clone_from(&score.samples);
+    telemetry.summary.burst_to_sustained_decay_pct = score.decay;
+    telemetry.summary.sustained_p95_floor_drop_pct = score.floor_drop;
+    telemetry.summary.sustained_jitter_bad_samples = score.bad_samples;
+}
 
-    for w in workers {
-        let _ = w.join();
+fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+fn initial_schedules(
+    single: Duration,
+    multi: Duration,
+    available: Duration,
+) -> (Schedule, Duration) {
+    const MIN_PHASE: Duration =
+        Duration::from_millis(MIN_SLICE.as_millis() as u64 * SLICES_PER_ROUND as u64);
+    if single + multi <= available {
+        (Schedule::new(single, single), multi)
+    } else if available < MIN_PHASE * 2 {
+        (Schedule::new(single, available), Duration::ZERO)
+    } else {
+        let sc = available
+            .mul_f64(single.as_secs_f64() / (single + multi).as_secs_f64())
+            .clamp(MIN_PHASE, available - MIN_PHASE);
+        (Schedule::new(single, sc), multi.min(available - sc))
     }
-
-    tel_report.affinity_applied &= !pin_failed.load(Ordering::Relaxed);
-    (tel_report, elapsed.as_millis() as u64)
 }
 
 pub fn run_cpu_benchmark(
@@ -244,7 +427,8 @@ pub fn run_cpu_benchmark(
     plan: &PreflightPlan,
     isolation: &IsolationMode,
 ) -> (CpuBenchResult, TelemetryReport) {
-    run_cpu_with_updates(cfg, fp, plan, isolation, |_, _| {})
+    let (cpu, telemetry, _) = run_cpu_with_updates(cfg, fp, plan, isolation, |_, _| {});
+    (cpu, telemetry)
 }
 
 pub fn run_cpu_with_updates(
@@ -253,150 +437,158 @@ pub fn run_cpu_with_updates(
     plan: &PreflightPlan,
     isolation: &IsolationMode,
     mut update: impl FnMut(CpuBenchResult, TelemetryReport),
-) -> (CpuBenchResult, TelemetryReport) {
-    let dot_kernel = DotKernel::detect();
-    let placement = resolve_cpu_topology(fp, plan, isolation);
-    let workload_cpus = &placement.workload_cpus;
-    let multi_threads = placement.threads;
-
-    let warmup_ms = if cfg.full {
-        FULL_WARMUP_MS
-    } else {
-        QUICK_WARMUP_MS
-    };
-    let single_pin = matches!(isolation, IsolationMode::StrictPinned { .. })
-        .then(|| workload_cpus.first().copied())
+) -> (CpuBenchResult, TelemetryReport, bool) {
+    let dispatch = Dispatch::detect();
+    let mut placement = resolve_cpu_topology(fp, plan, isolation);
+    worker_limit(&mut placement, fp);
+    let pin = matches!(isolation, IsolationMode::StrictPinned { .. })
+        .then(|| placement.workload_cpus.first().copied())
         .flatten();
-    let idle_window = CpuPsiWindow::start();
-    if idle_window.has_counter() {
-        let _ = crate::cmd::interruptible_sleep(Duration::from_millis(500));
+    let data = Arc::new(Dataset::new(cfg.seed));
+    let idle = CpuPsiWindow::start();
+    if idle.has_counter() {
+        let _ = crate::cmd::interruptible_sleep(Duration::from_millis(250));
     }
-    let idle_psi = idle_window.finish();
-    let (single_rates, single_affinity_applied, single_window_ms, single_psi) = run_single_core_window(
-        cfg.seed,
-        dot_kernel,
-        single_pin,
-        Duration::from_secs(cfg.single_core_secs.max(1)),
-        warmup_ms,
-        SAMPLE_INTERVAL,
+    let idle_psi = idle.finish();
+    let single_duration = Duration::from_secs(cfg.single_core_secs.max(2));
+    let multi_duration = Duration::from_secs(cfg.multi_core_secs.max(2));
+    let remaining = crate::cmd::worker_time_remaining().unwrap_or(Duration::MAX);
+    let (schedule, planned_multi) = initial_schedules(
+        single_duration,
+        multi_duration,
+        remaining.saturating_sub(Duration::from_millis(450)),
     );
-
-    let single = SliceStats::new(&single_rates);
-    let single_score = round1(single.median / NATIVE_OPS_PER_INDEX_PT);
-    let isa_tag = dot_kernel.kind.as_str();
-    let mut method = CpuMethod {
-        native_kernel: Some(dot_kernel.kind),
-        optimization_level: Some(env!("YABS_ENGINE_OPT_LEVEL").into()),
-        sha256_kernel: Some(ShaKernel::detect().name.into()),
-        single_warmup_ms: warmup_ms,
-        multi_warmup_ms: 0,
-        single_window_ms,
-        multi_window_ms: 0,
-        multi_throughput_cv_pct: Metric::default(),
-        single_slice_scores: single_rates.iter().map(|rate| rate / NATIVE_OPS_PER_INDEX_PT).collect(),
-        multi_slice_scores: Vec::new(),
-    };
-    let result = CpuBenchResult {
-        engine: format!("{} (chacha8-sha256-l3-{})", plan.cpu_engine, isa_tag.to_ascii_lowercase()),
-        score_label: format!("Native Index · {isa_tag}"),
+    let mut single_psi = None;
+    let sc_phase = phase(&data, dispatch, &[pin], schedule, || {
+        single_psi = Some(CpuPsiWindow::start())
+    });
+    let mut telemetry = summarize(Vec::new(), false, Metric::default(), sc_phase.affinity);
+    let single_psi = single_psi.map(CpuPsiWindow::finish);
+    telemetry.summary.idle_cpu_psi_pct = Some(idle_psi);
+    telemetry.summary.single_core_cpu_psi_pct = single_psi;
+    let mut result = CpuBenchResult {
+        engine: "native-v2-separate-task".into(),
+        score_label: format!("Native v2 · 65/35 · {}", isa_tag(dispatch.kind)),
         score_scale: Some(ScoreScale::NativeIndex),
-        threads_used: multi_threads,
-        single_core_ops_per_sec: round1(single.median),
-        single_core_score: single_score,
-        sc_cv_pct: single.cv,
-        sc_iqr_pct: single.iqr,
-        confidence: single.cv.map(Confidence::from_cv),
-        duration_secs: single_window_ms.div_ceil(1000),
+        threads_used: placement.threads,
+        duration_secs: (sc_phase.window_ms + 500) / 1_000,
+        method: Some(CpuMethod {
+            native_kernel: Some(dispatch.kind),
+            optimization_level: Some(env!("YABS_ENGINE_OPT_LEVEL").into()),
+            single_warmup_ms: sc_phase.warmup_ms,
+            single_window_ms: sc_phase.window_ms,
+            ..Default::default()
+        }),
         ..Default::default()
     };
-    let capped = crate::cmd::is_aborted();
-    if capped || !single_rates.is_empty() {
-        let mut telemetry = yabs_telemetry::stats::summarize(
-            Vec::new(), false, Metric::default(), single_affinity_applied,
+    let Some(single) = PhaseScore::new(&sc_phase.slices) else {
+        return (
+            result,
+            telemetry,
+            schedule.rounds == 0 || crate::cmd::is_aborted(),
         );
-        telemetry.summary.idle_cpu_psi_pct = Some(idle_psi);
-        telemetry.summary.single_core_cpu_psi_pct = Some(single_psi);
-        let partial = CpuBenchResult {
-            method: Some(method.clone()),
-            ..result.clone()
-        };
-        if capped {
-            return (partial, telemetry);
-        }
-        update(partial, telemetry);
-    }
-
-    let multi_secs = cfg.multi_core_secs.max(2);
-    let (mut tel_report, multi_window_ms) = run_multicore_window(
-        cfg.seed,
-        dot_kernel,
-        multi_secs,
-        warmup_ms,
-        fp,
-        isolation,
-        &placement,
-    );
-
-    tel_report.affinity_applied &= single_affinity_applied;
-    let multi_rates = multi_slice_rates(&tel_report);
-    let multi = SliceStats::new(&multi_rates);
-    let summary = &mut tel_report.summary;
-    summary.idle_cpu_psi_pct = Some(idle_psi);
-    summary.single_core_cpu_psi_pct = Some(single_psi);
-    summary.multi_core_cpu_psi_pct = Some(if summary.cpu_psi_basis == Some(CpuPsiBasis::Avg10) {
-        Metric::Unavailable(UnavailReason::KernelUnexposed)
-    } else {
-        summary.psi_cpu_some_pct
+    };
+    result.single_core_ops_per_sec = round1(single.raw_rate);
+    result.single_core_score = round1(single.total);
+    result.sc_cv_pct = single.cv;
+    result.sc_iqr_pct = single.iqr;
+    result.confidence = single.cv.map(Confidence::from_cv);
+    result.subscores = Some(CpuSubscores {
+        int_single: round1(single.int),
+        fp_single: round1(single.fp),
+        int_multi: None,
+        fp_multi: None,
     });
-    let eligible_cpus = if tel_report.affinity_applied && matches!(isolation, IsolationMode::StrictPinned { .. }) {
-        workload_cpus.len()
-    } else {
-        fp.cpu.available_cpus.len()
-    };
-    summary.cpu_psi_capacity = effective_cpu_capacity(eligible_cpus, fp.cgroup_cpu_quota);
-    summary.self_induced_cpu_psi = summary.assess_cpu_psi(multi_threads, multi.cv);
-    let multi_score = round1(multi.median / NATIVE_OPS_PER_INDEX_PT);
-    let confidence = [single.cv, multi.cv]
-        .into_iter()
-        .flatten()
-        .reduce(f64::max)
-        .map(Confidence::from_cv);
-    if confidence == Some(Confidence::Noisy) && tel_report.burst_ops_avg.value().is_some() {
-        summary.burst_to_sustained_decay_pct = Metric::Unavailable(UnavailReason::NotApplicable);
+    result.kernels = IDS
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| CpuKernelResult {
+            id: id.into(),
+            category: if i < 4 {
+                CpuKernelCategory::Integer
+            } else {
+                CpuKernelCategory::FloatingPoint
+            },
+            single_ops_per_sec: round1(single.rates[i]),
+            single_score: round1(single.scores[i]),
+            multi_ops_per_sec: None,
+            multi_score: None,
+            checksum: format!("{:016x}", sc_phase.checksums[i]),
+            single_round_ops_per_sec: single.rounds.iter().map(|round| round1(round[i])).collect(),
+            multi_round_ops_per_sec: Vec::new(),
+        })
+        .collect();
+    if let Some(method) = &mut result.method {
+        method.single_slice_scores = single.samples.iter().map(|sample| sample.score).collect();
     }
-    method.multi_warmup_ms = warmup_ms;
-    method.multi_window_ms = multi_window_ms;
-    method.multi_throughput_cv_pct = multi.cv.map_or(Metric::default(), Metric::Measured);
-    method.multi_slice_scores = multi_rates.iter().map(|rate| rate / NATIVE_OPS_PER_INDEX_PT).collect();
-    let result = CpuBenchResult {
-        multi_core_ops_per_sec: round1(multi.median),
-        multi_core_score: multi_score,
-        scaling_ratio: (multi_threads > 1)
-            .then(|| CpuBenchResult::score_ratio(single_score, multi_score))
-            .flatten(),
-        mc_cv_pct: multi.cv,
-        mc_iqr_pct: multi.iqr,
-        confidence,
-        burst_score: tel_report
-            .burst_ops_avg
-            .map(|ops| round1(ops / NATIVE_OPS_PER_INDEX_PT)),
-        sustained_p50_score: tel_report
-            .sustained_ops_p50
-            .map(|ops| round1(ops / NATIVE_OPS_PER_INDEX_PT)),
-        sustained_p95_floor_score: tel_report
-            .sustained_ops_p05
-            .map(|ops| round1(ops / NATIVE_OPS_PER_INDEX_PT)),
-        burst_to_sustained_decay_pct: tel_report.summary.burst_to_sustained_decay_pct.map(round1),
-        duration_secs: cfg.single_core_secs.max(1) + multi_secs,
-        telemetry_samples: tel_report.samples.len(),
-        method: Some(method),
-        ..result
+    let remaining = crate::cmd::worker_time_remaining().unwrap_or(Duration::MAX);
+    let schedule = Schedule::new(
+        planned_multi,
+        remaining.saturating_sub(Duration::from_millis(300)),
+    );
+    if schedule.rounds == 0 || crate::cmd::is_aborted() {
+        return (result, telemetry, true);
+    }
+    update(result.clone(), telemetry.clone());
+    let (mc_phase, mut telemetry) = multicore(&data, dispatch, schedule, fp, isolation, &placement);
+    telemetry.summary.idle_cpu_psi_pct = Some(idle_psi);
+    telemetry.summary.single_core_cpu_psi_pct = single_psi;
+    telemetry.summary.multi_core_cpu_psi_pct = Some(
+        if telemetry.summary.cpu_psi_basis == Some(CpuPsiBasis::Avg10) {
+            Metric::Unavailable(UnavailReason::KernelUnexposed)
+        } else {
+            telemetry.summary.psi_cpu_some_pct
+        },
+    );
+    telemetry.affinity_applied &= sc_phase.affinity;
+    let Some(multi) = PhaseScore::new(&mc_phase.slices) else {
+        return (result, telemetry, crate::cmd::is_aborted());
     };
-
-    (result, tel_report)
+    let eligible =
+        if telemetry.affinity_applied && matches!(isolation, IsolationMode::StrictPinned { .. }) {
+            placement.workload_cpus.len()
+        } else {
+            fp.cpu.available_cpus.len()
+        };
+    telemetry.summary.cpu_psi_capacity = effective_cpu_capacity(eligible, fp.cgroup_cpu_quota);
+    telemetry.summary.self_induced_cpu_psi = telemetry
+        .summary
+        .assess_cpu_psi(placement.threads, multi.cv);
+    apply_normalized(&mut telemetry, &multi);
+    result.multi_core_ops_per_sec = round1(multi.raw_rate);
+    result.multi_core_score = round1(multi.total);
+    result.scaling_ratio = (placement.threads > 1)
+        .then(|| CpuBenchResult::score_ratio(single.total, multi.total))
+        .flatten();
+    result.mc_cv_pct = multi.cv;
+    result.mc_iqr_pct = multi.iqr;
+    result.confidence = result.max_cv_pct().map(Confidence::from_cv);
+    result.burst_score = multi.burst.map(round1);
+    result.sustained_p50_score = multi.p50.map(round1);
+    result.sustained_p95_floor_score = multi.floor.map(round1);
+    result.burst_to_sustained_decay_pct = multi.decay.map(round1);
+    result.duration_secs = (sc_phase.window_ms + mc_phase.window_ms + 500) / 1_000;
+    result.telemetry_samples = multi.samples.len();
+    if let Some(method) = &mut result.method {
+        method.multi_slice_scores = multi.samples.iter().map(|sample| sample.score).collect();
+        method.multi_window_ms = mc_phase.window_ms;
+        method.multi_warmup_ms = mc_phase.warmup_ms;
+        method.multi_throughput_cv_pct = multi.cv.map_or(Metric::default(), Metric::Measured);
+    }
+    if let Some(subscores) = &mut result.subscores {
+        subscores.int_multi = Some(round1(multi.int));
+        subscores.fp_multi = Some(round1(multi.fp));
+    }
+    for (i, kernel) in result.kernels.iter_mut().enumerate() {
+        kernel.multi_ops_per_sec = Some(round1(multi.rates[i]));
+        kernel.multi_score = Some(round1(multi.scores[i]));
+        kernel.multi_round_ops_per_sec =
+            multi.rounds.iter().map(|round| round1(round[i])).collect();
+    }
+    (result, telemetry, crate::cmd::is_aborted())
 }
 
-/// 轻量级多核抖动探针（默认 10s）：专供官方 Geekbench 6/7 模式补齐 Burst vs Sust 与 P95-Floor 稳定性诊断
+/// Independent native stability probe used after the official Geekbench run.
 pub fn run_jitter_probe(
     seed: u64,
     duration_secs: u64,
@@ -404,227 +596,106 @@ pub fn run_jitter_probe(
     plan: &PreflightPlan,
     isolation: &IsolationMode,
 ) -> JitterProbeResult {
-    let dot_kernel = DotKernel::detect();
-    let placement = resolve_cpu_topology(fp, plan, isolation);
-    let secs = duration_secs.max(8);
-
-    let (tel_report, _window_ms) = run_multicore_window(
-        seed,
-        dot_kernel,
-        secs,
-        QUICK_WARMUP_MS,
+    let mut placement = resolve_cpu_topology(fp, plan, isolation);
+    worker_limit(&mut placement, fp);
+    let duration = Duration::from_secs(duration_secs.max(8));
+    let (phase, mut telemetry) = multicore(
+        &Arc::new(Dataset::new(seed)),
+        Dispatch::detect(),
+        Schedule::new(duration, duration),
         fp,
         isolation,
         &placement,
     );
-
+    let score = PhaseScore::new(&phase.slices);
+    if let Some(score) = &score {
+        apply_normalized(&mut telemetry, score);
+    }
     JitterProbeResult {
-        burst_score: tel_report
-            .burst_ops_avg
-            .map(|ops| round1(ops / NATIVE_OPS_PER_INDEX_PT)),
-        sustained_p50_score: tel_report
-            .sustained_ops_p50
-            .map(|ops| round1(ops / NATIVE_OPS_PER_INDEX_PT)),
-        sustained_p95_floor_score: tel_report
-            .sustained_ops_p05
-            .map(|ops| round1(ops / NATIVE_OPS_PER_INDEX_PT)),
-        burst_to_sustained_decay_pct: tel_report.summary.burst_to_sustained_decay_pct.map(round1),
-        telemetry: tel_report,
+        burst_score: score
+            .as_ref()
+            .map_or(Metric::default(), |s| s.burst.map(round1)),
+        sustained_p50_score: score
+            .as_ref()
+            .map_or(Metric::default(), |s| s.p50.map(round1)),
+        sustained_p95_floor_score: score
+            .as_ref()
+            .map_or(Metric::default(), |s| s.floor.map(round1)),
+        burst_to_sustained_decay_pct: score
+            .as_ref()
+            .map_or(Metric::default(), |s| s.decay.map(round1)),
+        telemetry,
     }
 }
 
-fn effective_cpu_capacity(eligible_cpus: usize, quota: Option<f64>) -> Option<f64> {
-    (eligible_cpus > 0).then(|| {
-        let capacity = eligible_cpus as f64;
-        quota.filter(|v| v.is_finite() && *v > 0.0).map_or(capacity, |v| v.min(capacity))
-    })
-}
-
-fn run_single_core_window(
-    seed: u64,
-    dot_kernel: DotKernel,
-    pin_cpu: Option<usize>,
-    duration: Duration,
-    warmup_ms: u64,
-    slice_len: Duration,
-) -> (Vec<f64>, bool, u64, Metric<f64>) {
-    let handle = thread::Builder::new()
-        .name("yabs-cpu-sc".to_string())
-        .spawn(move || {
-            let affinity_applied = pin_cpu.is_none_or(|cpu_id| {
-                yabs_pal::affinity::pin_current_thread_to_cpu(cpu_id).unwrap_or(false)
-            });
-            let mut pad = Scratchpad::new(seed, 0, dot_kernel);
-            let mut state = seed;
-
-            let warmup_end = Instant::now() + Duration::from_millis(warmup_ms);
-            while Instant::now() < warmup_end && !crate::cmd::is_aborted() {
-                pad.run_one_op(&mut state);
-            }
-
-            let pressure = CpuPsiWindow::start();
-            let measurement_start = Instant::now();
-            let total_deadline = measurement_start + duration;
-            let mut slice_rates: Vec<f64> = Vec::new();
-            while Instant::now() < total_deadline && !crate::cmd::is_aborted() {
-                let slice_start = Instant::now();
-                let slice_deadline = (slice_start + slice_len).min(total_deadline);
-                let mut ops = 0u64;
-                while Instant::now() < slice_deadline && !crate::cmd::is_aborted() {
-                    for _ in 0..8 {
-                        pad.run_one_op(&mut state);
-                    }
-                    ops += 8;
-                }
-                let elapsed = slice_start.elapsed().as_secs_f64();
-                if elapsed >= slice_len.as_secs_f64() * 0.5 {
-                    slice_rates.push(ops as f64 / elapsed);
-                }
-            }
-            black_box(state);
-            (
-                slice_rates,
-                affinity_applied,
-                measurement_start.elapsed().as_millis() as u64,
-                pressure.finish(),
-            )
-        })
-        .expect("failed to spawn single-core cpu worker");
-
-    handle.join().unwrap_or_default()
-}
-
-fn multi_slice_rates(report: &TelemetryReport) -> Vec<f64> {
-    report
-        .samples
-        .iter()
-        .filter_map(|sample| sample.scored_ops_per_sec().value())
-        .collect()
-}
-
-#[derive(Default)]
-struct SliceStats {
-    median: f64,
-    cv: Option<f64>,
-    iqr: Option<f64>,
-}
-
-impl SliceStats {
-    fn new(values: &[f64]) -> Self {
-        if values.is_empty() {
-            return Self::default();
-        }
-        let mut sorted = values.to_vec();
-        sorted.sort_by(f64::total_cmp);
-        let quantile = |q| interpolated_quantile(&sorted, q);
-        let median = quantile(0.5);
-        if sorted.len() < 4 || median == 0.0 {
-            return Self {
-                median,
-                ..Self::default()
-            };
-        }
-        let mean = sorted.iter().sum::<f64>() / sorted.len() as f64;
-        let variance =
-            sorted.iter().map(|rate| (rate - mean).powi(2)).sum::<f64>() / sorted.len() as f64;
-        Self {
-            median,
-            cv: Some(variance.sqrt() / mean * 100.0),
-            iqr: Some((quantile(0.75) - quantile(0.25)) / median * 100.0),
-        }
+fn isa_tag(kind: NativeCpuKernel) -> &'static str {
+    match kind {
+        NativeCpuKernel::Avx2Fma => "AVX2+FMA",
+        other => other.as_str(),
     }
 }
 
 pub fn active_native_isa_tag() -> &'static str {
-    DotKernel::detect().kind.as_str()
-}
-
-fn round1(v: f64) -> f64 {
-    (v * 10.0).round() / 10.0
+    isa_tag(Dispatch::detect().kind)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yabs_telemetry::stats::{summarize, TelemetrySample};
 
     #[test]
-    fn multi_slice_rates_keep_eight_nominal_slices_and_filter_short_intervals() {
-        assert_eq!(SAMPLE_INTERVAL, Duration::from_millis(250));
-        let mut report = summarize(
-            (1..=8)
-                .map(|slice| TelemetrySample {
-                    elapsed_ms: slice * 250,
-                    interval_us: 250_000,
-                    ops_delta: Metric::Measured(slice * 250),
-                    ..Default::default()
-                })
-                .collect(),
-            false,
-            Metric::default(),
-            false,
-        );
-        assert_eq!(
-            multi_slice_rates(&report),
-            [1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 7000.0, 8000.0]
-        );
-        assert_eq!(report.sustained_ops_p50, Metric::Measured(4500.0));
-
-        // A delayed tick can leave a short following interval even in a 2 s window.
-        report.samples[6].elapsed_ms += 26;
-        report.samples[6].interval_us += 26_000;
-        report.samples[6].ops_delta = Metric::Measured(1932);
-        report.samples[7].interval_us -= 26_000;
-        let report = summarize(report.samples, false, Metric::default(), false);
-        assert_eq!(
-            multi_slice_rates(&report),
-            [1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 7000.0]
-        );
-        assert_eq!(report.samples.len(), 8);
-        assert_eq!(report.sustained_ops_p50, Metric::Measured(4000.0));
-        assert_eq!(report.sustained_ops_p05, Metric::default());
-    }
-
-    #[test]
-    fn slice_dispersion_confidence_uses_real_throughput_spread() {
-        for (values, expected_cv, expected_confidence) in [
-            ([99.5, 100.5, 99.5, 100.5], 0.5, Confidence::High),
-            ([91.8, 108.2, 91.8, 108.2], 8.2, Confidence::Noisy),
-        ] {
-            let stats = SliceStats::new(&values);
-            assert!((stats.cv.unwrap() - expected_cv).abs() < 1e-10);
-            assert_eq!(Confidence::from_cv(stats.cv.unwrap()), expected_confidence);
-            assert_eq!(stats.median, 100.0);
-            assert!(stats.iqr.unwrap() > 0.0);
+    fn each_kernel_digest_depends_only_on_input_and_unit() {
+        let a = Dataset::new(123);
+        let b = Dataset::new(123);
+        let another = Dataset::new(124);
+        let mut scratch = Scratch::new();
+        let dispatch = Dispatch::detect();
+        for (kernel, name) in IDS.iter().enumerate() {
+            let first = scratch.run(&a, dispatch, kernel, 17);
+            assert_ne!(first, scratch.run(&another, dispatch, kernel, 17), "{name}");
+            assert_eq!(first, scratch.run(&b, dispatch, kernel, 17), "{name}");
         }
     }
 
     #[test]
-    fn scratchpad_checksum_matches_scalar_and_reference_sha() {
-        let seed = 0x5941_4253;
-        let mut reference = Scratchpad::new(seed, 0, DotKernel::scalar());
-        reference.sha_kernel = ShaKernel::reference();
-        let mut accelerated = Scratchpad::new(seed, 0, DotKernel::detect());
-        let (mut scalar, mut native) = (12345u64, 12345u64);
-        let mut checksum = 0u64;
-        for _ in 0..64 {
-            reference.run_one_op(&mut scalar);
-            accelerated.run_one_op(&mut native);
-            assert_eq!(scalar, native);
-            checksum = checksum.rotate_left(1) ^ native;
+    fn schedules_keep_all_six_kernels_when_scaled() {
+        for (seconds, rounds) in [(3, 1), (6, 2), (24, 8)] {
+            let duration = Duration::from_secs(seconds);
+            let schedule = Schedule::new(duration, duration);
+            assert_eq!(
+                schedule,
+                Schedule {
+                    rounds,
+                    slice: Duration::from_millis(250)
+                }
+            );
         }
-        assert_eq!(checksum, 0x2613466e67284c78);
+        let (single, multi) = initial_schedules(ROUND, ROUND * 2, Duration::from_secs(4));
+        assert_eq!(single.rounds, 1);
+        assert_eq!(Schedule::new(multi, multi).rounds, 1);
+        let total = single.slice * SLICES_PER_ROUND as u32 + multi;
+        assert!(total.abs_diff(Duration::from_secs(4)) < Duration::from_micros(1));
+        let (single, multi) = initial_schedules(ROUND, ROUND * 2, Duration::from_millis(1900));
+        assert_eq!(single.rounds, 1);
+        assert_eq!(multi, Duration::ZERO);
     }
 
     #[test]
-    fn single_worker_scalar_window_produces_valid_throughput_slices() {
-        let placement = CpuPlacement { harness_cpu: None, workload_cpus: Vec::new(), threads: 1 };
-        let isolation = IsolationMode::SharedLightweight { reason: "scalar test".into() };
-        let (report, elapsed) = run_multicore_window(
-            0x5941_4253, DotKernel::scalar(), 2, 0, &SystemFingerprint::default(), &isolation, &placement,
+    fn parallel_workers_submit_a_complete_short_round() {
+        let data = Arc::new(Dataset::new(741));
+        let phase = phase(
+            &data,
+            Dispatch::detect(),
+            &[None, None],
+            Schedule {
+                rounds: 1,
+                slice: MIN_SLICE,
+            },
+            || {},
         );
-        let rates = multi_slice_rates(&report);
-        assert!(elapsed >= 2000 && !rates.is_empty());
-        assert!(rates.iter().all(|rate| rate.is_finite() && *rate > 0.0));
+        assert_eq!(phase.slices.len(), SLICES_PER_ROUND);
+        let stats = PhaseScore::new(&phase.slices).unwrap();
+        assert!(stats.rates.iter().all(|&rate| rate > 0.0));
+        assert!(phase.checksums.iter().all(|&digest| digest != 0));
     }
 }

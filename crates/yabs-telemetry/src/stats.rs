@@ -40,6 +40,13 @@ impl TelemetrySample {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CpuScoreSample {
+    pub elapsed_ms: u64,
+    pub interval_us: u64,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelemetryReport {
     pub samples: Vec<TelemetrySample>,
     pub summary: StabilityTelemetry,
@@ -48,6 +55,8 @@ pub struct TelemetryReport {
     pub sustained_ops_p05: Metric<f64>,
     pub observer_cpu_overhead_pct: Metric<f64>,
     pub affinity_applied: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpu_score_samples: Vec<CpuScoreSample>,
 }
 
 fn percentile(values: &[f64], p: f64) -> f64 {
@@ -260,6 +269,7 @@ pub fn summarize(
         sustained_ops_p05,
         observer_cpu_overhead_pct,
         affinity_applied,
+        cpu_score_samples: Vec::new(),
     }
 }
 

@@ -217,6 +217,34 @@
         "single_core_ops_per_sec": { "$ref": "#/definitions/nonnegative" },
         "multi_core_ops_per_sec": { "$ref": "#/definitions/nonnegative" },
         "single_core_score": { "$ref": "#/definitions/nonnegative" },
+        "subscores": {
+          "type": "object",
+          "required": ["int_single", "fp_single"],
+          "properties": {
+            "int_single": { "$ref": "#/definitions/nonnegative" },
+            "fp_single": { "$ref": "#/definitions/nonnegative" },
+            "int_multi": { "$ref": "#/definitions/nonnegative" },
+            "fp_multi": { "$ref": "#/definitions/nonnegative" }
+          }
+        },
+        "kernels": {
+          "type": "array", "minItems": 6, "maxItems": 6,
+          "items": {
+            "type": "object",
+            "required": ["id", "category", "single_ops_per_sec", "single_score", "checksum", "single_round_ops_per_sec"],
+            "properties": {
+              "id": { "enum": ["int_compress", "int_parse", "int_graph", "int_query", "fp_gemm_filter", "fp_raytrace"] },
+              "category": { "enum": ["integer", "floating_point"] },
+              "single_ops_per_sec": { "$ref": "#/definitions/nonnegative" },
+              "multi_ops_per_sec": { "$ref": "#/definitions/nonnegative" },
+              "single_score": { "$ref": "#/definitions/nonnegative" },
+              "multi_score": { "$ref": "#/definitions/nonnegative" },
+              "checksum": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+              "single_round_ops_per_sec": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/nonnegative" } },
+              "multi_round_ops_per_sec": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/nonnegative" } }
+            }
+          }
+        },
         "multi_core_score": { "$ref": "#/definitions/nonnegative" },
         "telemetry_samples": { "type": "integer", "minimum": 0 },
         "duration_secs": { "$ref": "#/definitions/count" },

@@ -105,7 +105,8 @@ jobs:
           audit = Path(sys.argv[2]).read_text()
           assert "Linux telemetry" in audit and "N/A on macOS" in audit
           assert "System CPU PSI" not in audit and "KSM scanning" not in audit
-          assert "opt-level=3" in audit and "SHA-256 arm_sha2" in audit
+          assert "opt-level=3" in audit and "Native v2 · 65/35 · NEON" in audit
+          assert "fp_gemm_filter" in audit and "Subscores" in audit
           PY
 
   linux-full-contract:

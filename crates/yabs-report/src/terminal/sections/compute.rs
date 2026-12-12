@@ -3,9 +3,10 @@ use crate::terminal::primitives::{
     color_metric, compact_spaces, render_colored_sparkline, write_kv_plain, write_kv_segments,
     write_section_header,
 };
+use crate::terminal::table::{render_table_if_fits, Align};
 use crate::terminal::RenderCtx;
 use std::fmt::Write;
-use yabs_core::bench_model::{Confidence, ReportV1};
+use yabs_core::bench_model::{Confidence, CpuKernelCategory, ReportV1};
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::rating::HealthStatus;
 
@@ -109,6 +110,13 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
         scores.push(cpu.scaling().map_or_else(|| "Scaling N/A".into(), |ratio| format!("{ratio:.2}x scaling")));
     }
     write_kv_segments(out, width, compact, st, "Score", &scores, sep);
+    if let Some(subscores) = &cpu.subscores {
+        write_kv_plain(out, width, compact, st, "Subscores", &crate::format::cpu_subscores(subscores), str::to_owned);
+        if ctx.full_audit {
+            render_kernels(out, report, ctx);
+        }
+    }
+
 
     let probe_tag = if is_gb {
         format!(" {}", st.dim("[10s probe]"))
@@ -135,7 +143,7 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
         write_kv_segments(out, width, compact, st, "Sustained    ", &values, sep);
     }
     if let Some(burst) = cpu.burst_score.value() {
-        let decay = if cpu.confidence == Some(Confidence::Noisy)
+        let decay = if (cpu.kernels.is_empty() && cpu.confidence == Some(Confidence::Noisy))
             || cpu.burst_to_sustained_decay_pct == Metric::Unavailable(UnavailReason::NotApplicable)
         {
             "N/A (early contention / noisy)".into()
@@ -268,6 +276,38 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
     write_kv_segments(out, width, compact, st, "Throttling", &throttling, sep);
     }
     let _ = writeln!(out);
+}
+
+fn render_kernels(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
+    let Some(first) = report.cpu.kernels.first() else { return };
+    write_kv_segments(out, ctx.width, ctx.compact, ctx.st, "CPU Rounds", &[
+        format!("SC {}", first.single_round_ops_per_sec.len()),
+        format!("MC {}", first.multi_round_ops_per_sec.len()),
+        "12 slices per round".into(),
+    ], &ctx.sep);
+    let headers = [
+        ("Kernel", Align::Left, 0), ("Category", Align::Left, 0),
+        ("SC", Align::Right, 0), ("MC", Align::Right, 0), ("Scaling", Align::Right, 0),
+    ];
+    let rows: Vec<_> = report.cpu.kernels.iter().map(|kernel| {
+        let category = match kernel.category {
+            CpuKernelCategory::Integer => "Int",
+            CpuKernelCategory::FloatingPoint => "FP",
+        };
+        vec![
+            kernel.id.clone(), category.into(), format!("{:.0}", kernel.single_score),
+            kernel.multi_score.map_or_else(|| "–".into(), |score| format!("{score:.0}")),
+            kernel.multi_score.filter(|_| kernel.single_score > 0.0)
+                .map_or_else(|| "–".into(), |mc| format!("{:.2}x", mc / kernel.single_score)),
+        ]
+    }).collect();
+    if !render_table_if_fits(out, ctx.st, &headers, &rows, ctx.width) {
+        for row in rows {
+            write_kv_segments(out, ctx.width, ctx.compact, ctx.st, &row[0], &[
+                row[1].clone(), format!("SC {}", row[2]), format!("MC {}", row[3]), row[4].clone(),
+            ], &ctx.sep);
+        }
+    }
 }
 
 pub(crate) fn render_memory(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {

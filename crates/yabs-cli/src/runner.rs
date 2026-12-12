@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use yabs_bench::cpu::{
-    resolve_cpu_topology, run_jitter_probe, CpuBenchConfig, NATIVE_OPS_PER_INDEX_PT,
+    resolve_cpu_topology, run_jitter_probe, CpuBenchConfig,
 };
 use yabs_bench::disk::{disk_unavailable, DiskBenchConfig, DiskWorkdir};
 use yabs_bench::geekbench::{run_geekbench_with_telemetry, GeekbenchConfig};
@@ -374,7 +374,10 @@ fn run(args: RunArgs) -> RunOutcome {
                         sample.elapsed_ms += offset_ms;
                         sample
                     }));
-                res.telemetry_samples = tel.samples.len();
+                let samples = probe.cpu_score_samples.into_iter().map(|mut sample| {
+                    sample.elapsed_ms += offset_ms;
+                    sample
+                }).collect();
                 let freq_drop = tel.summary.freq_drop_pct.max(probe.summary.freq_drop_pct);
                 let mut tel = summarize(
                     tel.samples,
@@ -385,7 +388,12 @@ fn run(args: RunArgs) -> RunOutcome {
                 );
                 // Compare frequencies within each workload so the change from
                 // Geekbench to the native probe cannot look like a frequency dip.
+                tel.cpu_score_samples = samples;
+                res.telemetry_samples = tel.samples.len();
                 tel.summary.freq_drop_pct = freq_drop;
+                tel.summary.burst_to_sustained_decay_pct = probe.summary.burst_to_sustained_decay_pct;
+                tel.summary.sustained_p95_floor_drop_pct = probe.summary.sustained_p95_floor_drop_pct;
+                tel.summary.sustained_jitter_bad_samples = probe.summary.sustained_jitter_bad_samples;
                 tel.summary.psi_cpu_some_pct = probe.summary.psi_cpu_some_pct;
                 tel.summary.cpu_psi_basis = probe.summary.cpu_psi_basis;
 
@@ -407,11 +415,10 @@ fn run(args: RunArgs) -> RunOutcome {
         budget
             .execute(
                 "cpu",
-                if full { 70 } else { 10 },
+                if full { 70 } else { 12 },
                 Work::Cpu {
                     config: CpuBenchConfig {
                         seed,
-                        full,
                         single_core_secs: effective_single_secs,
                         multi_core_secs: effective_cpu_secs,
                     },
@@ -452,22 +459,7 @@ fn run(args: RunArgs) -> RunOutcome {
         .observer_cpu_overhead_pct
         .map(|v| (v * 10_000.0).round() / 10_000.0);
 
-    let telemetry_series: Vec<TelemetryPoint> = tel_report
-        .samples
-        .iter()
-        .map(|s| TelemetryPoint {
-            elapsed_ms: s.elapsed_ms,
-            interval_us: s.interval_us,
-            steal_pct: s.steal_pct.map(|v| (v * 10.0).round() / 10.0),
-            ops_score: s
-                .ops_per_sec()
-                .map(|v| ((v / NATIVE_OPS_PER_INDEX_PT) * 10.0).round() / 10.0),
-            avg_freq_mhz: s.avg_freq_mhz,
-            cgroup_throttled_ms: s
-                .cgroup_throttled_us
-                .map(|us| (us as f64 / 10.0).round() / 100.0),
-        })
-        .collect();
+    let telemetry_series = cpu_telemetry_points(&tel_report);
 
     if yabs_bench::cmd::abort_signal().is_some() {
         return RunOutcome::BeforeCommit(ExitCode::FAILURE);
@@ -742,6 +734,41 @@ fn benchmark_reserve(cpu_window: u64, memory: bool, disk: bool, network: bool) -
     Duration::from_secs(
         cpu_and_reporting + 6 * u64::from(memory) + 6 * u64::from(disk) + 8 * u64::from(network),
     )
+}
+
+fn cpu_telemetry_points(report: &yabs_telemetry::stats::TelemetryReport) -> Vec<TelemetryPoint> {
+    let from_system = |s: &yabs_telemetry::stats::TelemetrySample| TelemetryPoint {
+        elapsed_ms: s.elapsed_ms,
+        interval_us: s.interval_us,
+        steal_pct: s.steal_pct.map(|v| (v * 10.0).round() / 10.0),
+        ops_score: Metric::default(),
+        avg_freq_mhz: s.avg_freq_mhz,
+        cgroup_throttled_ms: s.cgroup_throttled_us.map(|us| (us as f64 / 10.0).round() / 100.0),
+    };
+    let mut points = Vec::new();
+    let mut observations = report.samples.iter().peekable();
+    for sample in &report.cpu_score_samples {
+        // Associate nearby system observations once. Scaled CPU slices can
+        // run more frequently than the 4Hz observer and may lack an observation.
+        while observations.peek().is_some_and(|s| s.elapsed_ms + 80 < sample.elapsed_ms) {
+            points.push(from_system(observations.next().unwrap()));
+        }
+        let observation = observations.next_if(|s| s.elapsed_ms.abs_diff(sample.elapsed_ms) <= 80);
+        let mut point = observation.map(from_system).unwrap_or(TelemetryPoint {
+            elapsed_ms: 0,
+            interval_us: 0,
+            steal_pct: Metric::default(),
+            ops_score: Metric::default(),
+            avg_freq_mhz: Metric::default(),
+            cgroup_throttled_ms: Metric::default(),
+        });
+        point.elapsed_ms = sample.elapsed_ms;
+        point.interval_us = sample.interval_us;
+        point.ops_score = Metric::Measured(sample.score);
+        points.push(point);
+    }
+    points.extend(observations.map(from_system));
+    points
 }
 
 fn note_low_ram_reduction(

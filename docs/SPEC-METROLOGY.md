@@ -1,8 +1,7 @@
 # Measurement specification
 
-The 0.8.x line is in field calibration. Reports carry the workload revision, the
-score scale, the build optimization level and the measurement environment.
-The current workload is Suite revision 9. Historical revisions remain replayable.
+Reports carry the workload revision, score scale, build optimization level and
+measurement environment. The current workload is Suite revision 10. Historical revisions remain replayable.
 Revision 8 was introduced in 813f9d7 and revision 9 in b8da4b5. The changes
 preserved the Native Index operation mix, divisor and grade cutoffs. Revision 8
 also reformatted the SHA output store while preserving the same digest.
@@ -12,41 +11,44 @@ also reformatted the SHA output store while preserving the same digest.
 | 7 | Preserved the SHA-256 operation and added ARM SHA2 dispatch. Added the actual compiler optimization level and disk access patterns to report provenance. |
 | 8 | Aligned eligible Linux pointer-chase mappings to the kernel PMD page size. Added phase-aware CPU PSI attribution and revised memory evidence requirements. |
 | 9 | Added supervised phase budgets, adaptive disk preparation and opt-in Rust HTTP(S) measurement. |
+| 10 | Added the six-kernel Native Index v2 workload and per-kernel normalized CPU telemetry. |
 
 ## CPU
 
-The Native Index uses a seeded SHA-256 operation on 4 KiB, a dependent
-1,024-step lookup into a 1 MiB private table, and an eight-lane FP64 dot product on
-512 pairs. The scalar, x86 AVX2/FMA and ARM NEON implementations use the same
-lane order and final reduction. SHA backend selection is separate. RustCrypto is
-the reference, with SHA-NI dispatch where supported on x86 and an
-instruction-accelerated implementation on eligible ARM systems. The same
-scaling divisor of 24 applies to operations per second on all architectures.
+Each completed work unit contributes to its kernel's physical throughput.
 
-Quick and full native warmups target 300 ms and 800 ms respectively. Warmup is
-outside the measurement window. Simple and Audit both target 250 ms per slice,
-or eight slices in a 2 s window. Scheduler delays can reduce the number of
-usable slices. Multicore scoring and sustained throughput use the actual
-duration of measured intervals of at least 225 ms and interpolate the median
-between the two middle values when the count is even. Long runs report
-sustained throughput after the burst window. The sustained P95 floor is the
-nearest-rank P05 of throughput. With at least eight eligible sustained slices,
-the jitter count tracks slices at least 15% below the sustained P75. Reports
-before v0.8.3 used the lower middle value for sustained P50 and counted slices
-more than 30% below it. Earlier Audit reports can also use 500 ms slices,
-which affect the median and reported spread. Report the actual CPU kernel,
-SHA backend, worker count, duration and spread. Native scores from
-optimization level 0 are ungraded.
+| Kernel | One work unit |
+| --- | --- |
+| `int_compress` | Compress, decode and verify a 32 KiB block. |
+| `int_parse` | Lex, parse and evaluate a nested expression document with 48 records. |
+| `int_graph` | Find exact shortest distances for the 512 closest vertices from one source in a weighted road graph. |
+| `int_query` | Sort, hash-join, filter and group a batch of 2,048 records. |
+| `fp_gemm_filter` | Multiply two 64 × 64 FP32 matrices, then convolve and tone-map the result. |
+| `fp_raytrace` | Trace and shade a 16 × 16 tile with up to two reflections. |
 
-Configuration and terminal view are independent. The default Quick workload
-measures 2 s single-core and 6 s multicore, including with the Audit view.
-Full typically measures 6 s single-core and 24 s multicore. View selection
-alone preserves the profile's artifact policy.
+The integer and FP subscores are geometric means of
+`2500 × kernel_ops_per_sec / REF_OPS[kernel]`. The same weighted geometric
+mean of the two subscores (65% integer and 35% FP) applies to single and
+multi-core results. [REF_OPS](../crates/yabs-bench/src/cpu/scoring.rs) is a
+provisional physical anchor. Runs record the active FP32 implementation, the
+build optimization level and seeded checksums. Native scores from opt-level
+0 are ungraded.
 
-Frequency drop compares the measured peak in the first quarter of available
-frequency slices with the interpolated median of the final half. Sustained
-decay is unavailable when the early mean trails the sustained mean or the
-CPU benchmark reports noisy confidence.
+Each phase warms up all kernels before measurement. A 3 s round executes the
+six kernels in order with two 250 ms slices each. Quick measures 3 s single-core
+and 6 s multi-core. Full measures 6 s and 24 s respectively. Reduced windows
+shorten all slices while retaining the full kernel order. At each slice, workers
+execute independent work units with shared immutable inputs and private scratch.
+Terminal view selection preserves the workload and artifact policy.
+
+Per-kernel throughput uses completed work units and actual elapsed time.
+For each slice, divide its throughput by its kernel’s first-round throughput
+and multiply by the phase composite score. CV and IQR use these normalized
+slices. For four or more rounds, decay compares the first two rounds with the
+last two, and sustained statistics exclude the first two. The jitter count
+tracks sustained slices at least 15% below the sustained P75. The P95 floor
+is the nearest-rank P05. Frequency drop compares the measured peak in the
+first quarter of frequency slices with the median of the final half.
 
 ## Memory
 
@@ -119,7 +121,8 @@ gates. The source of the complete rule set is
 
 | Minimum score | C | B | A | S | S+ |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Native Index | 800 | 1400 | 2200 | 3400 | 4800 |
+| Native Index v2 | 850 | 1300 | 1750 | 2300 | 3500 |
+| Native Index (revisions 7–9) | 800 | 1400 | 2200 | 3400 | 4800 |
 | Geekbench 5 | 500 | 850 | 1350 | 1950 | 2500 |
 | Geekbench 6 and 7 | 600 | 1050 | 1650 | 2400 | 3200 |
 
