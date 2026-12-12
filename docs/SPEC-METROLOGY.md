@@ -60,11 +60,13 @@ execute independent work units with shared immutable inputs and private scratch.
 Terminal view selection preserves the workload and artifact policy.
 
 Per-kernel throughput uses completed work units and actual elapsed time.
-For each slice, divide its throughput by its kernel’s first-round throughput
-and multiply by the phase composite score. CV and IQR use these normalized
-slices. The report's timeline projects overlapping system observations onto
-the CPU slice grid. Steal and frequency are weighted by coverage, and throttle
-counter deltas are prorated by interval overlap. For four or more rounds,
+For each slice, divide its throughput by its kernel's throughput across all
+complete rounds and multiply by the phase composite score. The denominator is
+the same total work divided by total elapsed time used for the composite.
+CV and IQR use these normalized slices. The report's timeline projects
+overlapping system observations onto the CPU slice grid. Steal and frequency
+are weighted by coverage, and throttle counter deltas are prorated by interval
+overlap. For four or more rounds,
 decay compares the first two rounds with the last two. At 45 seconds or
 more it compares the first two to the last four, and a decline of at least
 20% triggers a sustained slowdown warning. Sustained statistics exclude
