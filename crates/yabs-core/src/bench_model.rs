@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 pub const REPORT_SCHEMA_VERSION: &str = "1.4.0";
 // Revisions 8 and 9 changed memory, telemetry, disk and network methods.
 // The Native Index workload and scale remain compatible across revisions 7–9.
-pub const SUITE_REVISION: u32 = 9;
+pub const NATIVE_V2_REVISION: u32 = 10;
+pub const SUITE_REVISION: u32 = NATIVE_V2_REVISION;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StageTimings {
@@ -105,9 +106,46 @@ pub struct CpuBenchResult {
     pub result_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<CpuMethod>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscores: Option<CpuSubscores>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kernels: Vec<CpuKernelResult>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CpuSubscores {
+    pub int_single: f64,
+    pub fp_single: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub int_multi: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fp_multi: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CpuKernelCategory {
+    Integer,
+    FloatingPoint,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CpuKernelResult {
+    pub id: String,
+    pub category: CpuKernelCategory,
+    pub single_ops_per_sec: f64,
+    pub single_score: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_ops_per_sec: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_score: Option<f64>,
+    pub checksum: String,
+    pub single_round_ops_per_sec: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub multi_round_ops_per_sec: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CpuMethod {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_kernel: Option<NativeCpuKernel>,

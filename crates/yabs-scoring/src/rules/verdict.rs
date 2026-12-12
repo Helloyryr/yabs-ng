@@ -18,7 +18,7 @@ pub(super) fn assemble(
     let tier = if scorecard.cpu.grade == Grade::SPlus {
         Tier::Apex
     } else {
-        cpu_tier(ctx.scale, ctx.single_score).0
+        cpu_tier(ctx.scale, ctx.single_score, ctx.native_v2).0
     };
     let short_label = if ctx.unoptimized_cpu {
         "CPU ungraded"

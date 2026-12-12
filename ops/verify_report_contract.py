@@ -137,6 +137,34 @@ def full_workload(report):
                 "storage tail latency finding without an elevated 4 KiB low-queue P99")
 
 
+def native_v2_contract(report):
+    cpu = report["cpu"]
+    if report["suite_revision"] != 10 or cpu.get("score_scale") != "native_index":
+        return
+    require("sha256_kernel" not in cpu["method"], "Native v2 reports a legacy SHA-256 path")
+    if cpu["single_core_score"] <= 0:
+        require("kernels" not in cpu and "subscores" not in cpu, "unmeasured CPU has scores")
+        return
+    from calibrate_cpu_v2 import KERNEL_IDS
+    kernels = cpu.get("kernels", [])
+    require([kernel["id"] for kernel in kernels] == list(KERNEL_IDS), "invalid Native v2 kernel order")
+    single_rounds = len(kernels[0]["single_round_ops_per_sec"])
+    multi_rounds = len(kernels[0].get("multi_round_ops_per_sec", []))
+    require(len(cpu["method"]["single_slice_scores"]) == 12 * single_rounds,
+            "single-core telemetry does not contain complete rounds")
+    multi_series = cpu["method"].get("multi_slice_scores", [])
+    require(len(multi_series) == 12 * multi_rounds, "multi-core telemetry does not contain complete rounds")
+    require([point["ops_score"]["value"] for point in report["telemetry_series"]
+             if point["ops_score"]["state"] == "measured"] == multi_series,
+            "report telemetry disagrees with normalized multi-core slices")
+    require(all(len(kernel["single_round_ops_per_sec"]) == single_rounds
+                and len(kernel.get("multi_round_ops_per_sec", [])) == multi_rounds for kernel in kernels),
+            "kernel telemetry round counts differ")
+    require(cpu["subscores"]["int_single"] > 0 and cpu["subscores"]["fp_single"] > 0,
+            "missing single-core subscores")
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
@@ -156,6 +184,7 @@ def main():
         Draft7Validator(schema).validate(report)
         if args.strict_fields:
             check_declared_fields(report, schema)
+            native_v2_contract(report)
         require("SPlus" not in args.report.read_text(encoding="utf-8"), "Rust grade spelling in JSON")
         if args.full:
             full_workload(report)

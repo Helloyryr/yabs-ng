@@ -1,0 +1,21 @@
+▸ CPU BENCHMARK & STABILITY TELEMETRY (10.0s Seeded Deterministic Suite)
+  Processor         : Intel Xeon Processor (Skylake, IBRS) (1 logical available)
+                      AES ✔ · AVX2 ✔ · AVX-512 ✔
+  Score             : Single-Core 1480.0
+                      Multi-Core 4920.0 (4T) [Native v2 · 65/35 · NEON] │ 3.32x scaling
+  Subscores         : Int 1510 · FP 1425 (Multi Int 5010 · FP 4755)
+  CPU Rounds        : SC 1 │ MC 2 │ 12 slices per round
+  Kernel         │ Category                │           SC │          MC │        Scaling
+  ───────────────┼─────────────────────────┼──────────────┼─────────────┼───────────────
+  int_compress   │ Int                     │         1500 │        5000 │          3.33x
+  int_parse      │ Int                     │         1500 │        5000 │          3.33x
+  int_graph      │ Int                     │         1500 │        5000 │          3.33x
+  int_query      │ Int                     │         1500 │        5000 │          3.33x
+  fp_gemm_filter │ FP                      │         1500 │        5000 │          3.33x
+  fp_raytrace    │ FP                      │         1500 │        5000 │          3.33x
+  Sustained         : P50 1304.3 │ P95 floor 1297.7
+  CPU Windows       : Single warm-up 0ms / measured 3.0s
+                      Multi warm-up 0ms / measured 6.0s
+  Host steal        : ▁▁▁▁▁▁▁▁ │ Avg 0.0% │ P95 0.0% │ Peak 0.0% │ 8 samples
+  Throttling        : cgroup 0.0% │ System CPU PSI 0.2% │ System Mem PSI 0.0%
+                      Freq drop 0.0%

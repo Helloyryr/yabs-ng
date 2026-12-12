@@ -9,6 +9,7 @@ use yabs_core::metric::{Metric, UnavailReason};
 
 pub struct RatingContext<'a> {
     pub scale: ScoreScale,
+    pub native_v2: bool,
     pub single_score: f64,
     pub cpu_max_cv_pct: Option<f64>,
     pub unoptimized_cpu: bool,

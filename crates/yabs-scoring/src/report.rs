@@ -127,6 +127,8 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
 
     evaluate_context(&RatingContext {
         scale: report.cpu.effective_score_scale(),
+        native_v2: report.suite_revision >= yabs_core::bench_model::NATIVE_V2_REVISION
+            && report.cpu.effective_score_scale() == yabs_core::rating::ScoreScale::NativeIndex,
         single_score: report.cpu.single_core_score,
         unoptimized_cpu: report.cpu.unoptimized_native_workload(),
         multi_core_capped: report.multi_core_capped(),

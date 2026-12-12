@@ -38,7 +38,7 @@ def report_contract(out, name, *options):
         "--strict-fields", "--platform", "linux", *options,
     ], check=True)
     data = read_json(report)
-    require(data["schema_version"] == "1.4.0" and data["suite_revision"] == 9,
+    require(data["schema_version"] == "1.4.0" and data["suite_revision"] == 10,
             "unexpected benchmark contract")
     require(data["network"]["offline_skipped"] and not data["network"]["nodes"], "network ran in offline mode")
     return data
@@ -90,12 +90,11 @@ def verify_arm64(out):
     require(environment["system"]["arch"] == "aarch64", "inspect-env did not report ARM64")
     features = (out / "arm64-features.txt").read_text().split()
     require("asimd" in features, "/proc/cpuinfo did not expose Advanced SIMD")
-    expected_sha = "arm_sha2" if "sha2" in features else "rustcrypto"
     for name in ("arm64-quick", "arm64-audit"):
         data = report_contract(out, name, "--native-kernel", "neon")
         require(data["system"]["arch"] == "aarch64" and data["system"]["cpu"]["neon_supported"],
                 f"{name}: ARM64 feature flags missing")
-        require(data["cpu"]["method"]["sha256_kernel"] == expected_sha, f"{name}: incorrect SHA-256 dispatch")
+        require(data["cpu"]["method"]["native_kernel"] == "neon", f"{name}: incorrect FP32 dispatch")
         disk = data["disk"]
         if name == "arm64-quick":
             require(disk["blocks"] and not disk["skipped_reason"]
@@ -103,7 +102,7 @@ def verify_arm64(out):
                     f"{name}: ARM64 native disk path did not complete")
         else:
             require(data["memory"] is None and not disk["blocks"], f"{name}: requested skips were ignored")
-    print(f"ARM64 dispatch: NEON, {expected_sha}")
+    print("ARM64 FP32 dispatch: NEON")
 
 
 def verify_disk_safety(out):

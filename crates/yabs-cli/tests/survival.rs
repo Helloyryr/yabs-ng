@@ -314,38 +314,29 @@ fn native_audit_cpu_only_reports_measured_slices() {
         .any(|stage| stage["stage"] == "disk" && stage["state"] == "skipped"));
     assert!(!stages.iter().any(|stage| stage["stage"] == "disk_probe"));
     assert_eq!(report["envelope"]["run_profile"], "Custom");
-    assert_eq!(report["cpu"]["method"]["multi_warmup_ms"], 300);
-    assert_eq!(
-        report["cpu"]["sustained_p50_score"],
-        serde_json::json!({"state": "measured", "value": report["cpu"]["multi_core_score"]})
-    );
-    let method = &report["cpu"]["method"];
+    let cpu = &report["cpu"];
+    assert_eq!(report["suite_revision"], 10);
+    assert_eq!(cpu["sustained_p50_score"]["state"], "measured");
+    assert!(cpu["sustained_p50_score"]["value"].as_f64().unwrap() > 0.0);
+    let method = &cpu["method"];
+    assert!(method["single_warmup_ms"].as_u64().unwrap() > 0);
+    assert!(method["multi_warmup_ms"].as_u64().unwrap() > 0);
     let single_scores = method["single_slice_scores"].as_array().unwrap();
-    assert!(!single_scores.is_empty(), "{method}");
-    assert!(single_scores
-        .iter()
-        .all(|score| score.as_f64().unwrap() > 0.0));
-
-    // The sampler targets 250 ms, but a delayed tick can shorten the next slice.
-    // Check the scores against the observed intervals that qualify for scoring.
     let multi_scores = method["multi_slice_scores"].as_array().unwrap();
-    let eligible_scores: Vec<_> = report["telemetry_series"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|sample| sample["interval_us"].as_u64().unwrap() >= 225_000)
-        .filter(|sample| sample["ops_score"]["state"] == "measured")
-        .map(|sample| sample["ops_score"]["value"].as_f64().unwrap())
-        .collect();
-    assert!(!multi_scores.is_empty(), "{method}");
-    assert_eq!(multi_scores.len(), eligible_scores.len(), "{method}");
-    for (score, observed) in multi_scores.iter().zip(eligible_scores) {
-        let score = score.as_f64().unwrap();
-        // The public telemetry series rounds to one decimal place.
-        assert!(
-            (score - observed).abs() <= 0.05 + 1e-9,
-            "{score} vs {observed}"
-        );
+    // Each 2s phase evenly shortens one full 12-slice round.
+    assert_eq!(single_scores.len(), 12, "{method}");
+    assert_eq!(multi_scores.len(), 12, "{method}");
+    assert!(single_scores.iter().all(|score| score.as_f64().unwrap() > 0.0));
+    let measured_scores: Vec<_> = report["telemetry_series"].as_array().unwrap()
+        .iter().filter(|sample| sample["ops_score"]["state"] == "measured")
+        .map(|sample| sample["ops_score"]["value"].clone()).collect();
+    assert_eq!(*multi_scores, measured_scores, "{method}");
+    assert_eq!(cpu["telemetry_samples"], 12);
+    let kernels = cpu["kernels"].as_array().unwrap();
+    assert_eq!(kernels.len(), 6);
+    for kernel in kernels {
+        assert_eq!(kernel["single_round_ops_per_sec"].as_array().unwrap().len(), 1);
+        assert_eq!(kernel["multi_round_ops_per_sec"].as_array().unwrap().len(), 1);
     }
     let controls = &report["system"]["virt"]["layers"]["resource_controls"];
     if controls["cgroup_cpu_unlimited"] == true {
@@ -411,7 +402,7 @@ printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}'
     };
     let report = run("no");
     assert_eq!(report.schema_version, "1.4.0");
-    assert_eq!(report.suite_revision, 9);
+    assert_eq!(report.suite_revision, 10);
     assert!(report.network.iperf3_used);
     let node = &report.network.nodes[0];
     let attempts: Vec<u16> = std::fs::read_to_string(path.with_extension("ports")).unwrap()

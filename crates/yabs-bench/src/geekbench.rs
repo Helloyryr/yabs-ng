@@ -315,6 +315,8 @@ pub fn run_geekbench_with_telemetry(
         duration_secs: elapsed_secs,
         telemetry_samples: tel_report.samples.len(),
         method: None,
+        subscores: None,
+        kernels: Vec::new(),
         result_url: if cfg.allow_upload {
             parsed.result_url
         } else {
