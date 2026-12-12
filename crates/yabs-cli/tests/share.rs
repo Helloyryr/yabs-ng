@@ -1,9 +1,12 @@
 use flate2::read::GzDecoder;
 use serde_json::{json, Value};
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use yabs_bench::cmd::TempDirGuard;
@@ -18,7 +21,7 @@ enum Reply {
     Disabled,
     RateLimited,
     Failure,
-    Hold,
+    Hold(Option<mpsc::Sender<()>>),
 }
 
 struct Exchange {
@@ -109,7 +112,10 @@ fn read_exchange(mut stream: TcpStream, reply: Reply) -> Exchange {
             json!({ "error": "rate_limit_exceeded" }),
         ),
         Reply::Failure => ("502 Bad Gateway", json!({ "error": "gateway" })),
-        Reply::Hold => {
+        Reply::Hold(request_seen) => {
+            if let Some(request_seen) = request_seen {
+                request_seen.send(()).unwrap();
+            }
             assert_eq!(
                 stream.read(&mut [0]).unwrap(),
                 0,
@@ -136,7 +142,7 @@ fn read_exchange(mut stream: TcpStream, reply: Reply) -> Exchange {
 struct Run {
     directory: TempDirGuard,
     manifest: PathBuf,
-    _probe: TcpListener,
+    probe: TcpListener,
 }
 
 impl Run {
@@ -158,7 +164,7 @@ impl Run {
         Self {
             directory,
             manifest,
-            _probe: probe,
+            probe,
         }
     }
 
@@ -208,6 +214,20 @@ impl Run {
 
     fn report(&self) -> Value {
         serde_json::from_slice(&std::fs::read(self.report_path()).unwrap()).unwrap()
+    }
+
+    fn install_tool(&self, name: &str, script: &str) {
+        let path = self.directory.path().join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fn write_manifest(&self, nodes: Value) {
+        fs::write(
+            &self.manifest,
+            json!({"version": 1, "nodes": nodes}).to_string(),
+        )
+        .unwrap();
     }
 }
 
@@ -332,6 +352,201 @@ fn shares_gzip_by_default_and_keeps_unredacted_local_artifacts() {
 }
 
 #[test]
+fn share_scrubs_url_secrets_but_preserves_local_download_diagnostics() {
+    let directory = TempDirGuard::new("yabs-share-diagnostics").unwrap();
+    let path = directory.path().join("local-report.json");
+    let download_failure = "curl failed for https://host/tool?X-Amz-Signature=SECRET_SIG_123: transfer failed at https://user:pass@host/tool";
+    let mut report: Value =
+        serde_json::from_str(include_str!("../../../schema/fixtures/linux-kvm.json")).unwrap();
+    report["preflight"]["notes"] = json!([download_failure]);
+    for redacted in [true, false] {
+        let mock = Mock::start(Reply::Created);
+        report["envelope"]["redacted"] = redacted.into();
+        fs::write(&path, serde_json::to_vec(&report).unwrap()).unwrap();
+        let local = fs::read(&path).unwrap();
+        let request = json!({
+            "budget_ms": 5000,
+            "work": {"Share": {
+                "endpoint": mock.endpoint(),
+                "report": serde_json::from_slice::<Value>(&local).unwrap(),
+                "cwd": directory.path(),
+                "disk_directory": directory.path(),
+                "options": {"width": 88, "color": true, "view": "Audit", "ascii": false},
+                "family": "Auto",
+                "custom_net_manifest": false
+            }}
+        });
+        let mut worker = Command::new(env!("CARGO_BIN_EXE_yabs-ng"))
+            .arg("__benchmark-worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(worker.stdin.take().unwrap(), &request).unwrap();
+        let output = worker.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert!(text(&output.stdout).contains(URL));
+
+        let payload = mock.finish().payload;
+        let serialized = payload.to_string();
+        for secret in ["SECRET_SIG_123", "user:pass"] {
+            assert!(
+                !serialized.contains(secret),
+                "shared report leaked {secret}"
+            );
+        }
+        let shared_note = payload["report"]["preflight"]["notes"][0].as_str().unwrap();
+        assert!(shared_note.starts_with("curl failed for [REDACTED_URL]"));
+        assert!(shared_note.ends_with("at [REDACTED_URL]"));
+        assert!(payload["terminal_view"]["full_ansi"]
+            .as_str()
+            .unwrap()
+            .contains("[REDACTED_URL]"));
+        assert_eq!(fs::read(&path).unwrap(), local);
+        assert_eq!(report["preflight"]["notes"][0], download_failure);
+    }
+}
+
+#[test]
+fn share_anonymizes_custom_manifest_nodes_in_the_report_and_terminal() {
+    let run = Run::new();
+    run.write_manifest(json!([
+        {"region": "Billing East", "provider": "Office Edge", "protocol": "tcp_rtt", "host": "10.20.30.40", "port": 1},
+        {"region": "Billing West", "provider": "Rack Link", "protocol": "tcp_rtt", "host": "speed.internal.test", "port": 1}
+    ]));
+    let mock = Mock::start(Reply::Created);
+    let mut command = run.command(88);
+    command.args([
+        "--net",
+        "--audit",
+        "--no-redact",
+        "--share-endpoint",
+        &mock.endpoint(),
+    ]);
+    run.run(command, false);
+    let local = run.report();
+    assert_eq!(local["network"]["nodes"][0]["host"], "10.20.30.40");
+    assert_eq!(local["network"]["nodes"][1]["host"], "speed.internal.test");
+    assert_eq!(local["network"]["nodes"][0]["region"], "Billing East");
+    assert_eq!(local["network"]["nodes"][1]["provider"], "Rack Link");
+
+    let payload = mock.finish().payload;
+    let nodes = payload["report"]["network"]["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 2);
+    for (index, node) in nodes.iter().enumerate() {
+        assert_eq!(node["region"], "Custom");
+        assert_eq!(node["provider"], "Custom");
+        assert_eq!(node["host"], format!("custom-node-{}", index + 1));
+    }
+    let terminal = &payload["terminal_view"];
+    assert!(terminal["full_ansi"].as_str().unwrap().contains("Custom"));
+    assert!(terminal["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|section| {
+            section["id"] == "network" && section["ansi"].as_str().unwrap().contains("Custom")
+        }));
+    let serialized = payload.to_string();
+    for secret in [
+        "10.20.30.40",
+        "speed.internal.test",
+        "Billing East",
+        "Billing West",
+        "Office Edge",
+        "Rack Link",
+    ] {
+        assert!(
+            !serialized.contains(secret),
+            "shared report leaked {secret}"
+        );
+    }
+}
+
+#[test]
+fn share_interrupt_reaps_the_worker_and_preserves_committed_json_and_exit_code() {
+    let run = Run::new();
+    for (signal, expected) in [(libc::SIGINT, 0), (libc::SIGTERM, 2)] {
+        let (send, seen) = mpsc::channel();
+        let mock = Mock::start(Reply::Hold(Some(send)));
+        let mut command = run.command(88);
+        command.args([
+            "--net",
+            "--json-out",
+            "-",
+            "--share-endpoint",
+            &mock.endpoint(),
+        ]);
+        if expected == 2 {
+            run.write_manifest(json!([{
+                "region": "Local", "provider": "Mock iperf3",
+                "protocol": "iperf3", "host": "127.0.0.1",
+                "port": run.probe.local_addr().unwrap().port()
+            }]));
+            run.install_tool("iperf3", r#"#!/bin/sh
+if [ "$1" = --version ]; then
+    printf '%s\n' 'iperf 3.21'
+else
+    printf '%s\n' '{"end":{"sum_sent":{"bits_per_second":420000000,"retransmits":20000},"sum_received":{"bits_per_second":420000000}}}'
+fi
+"#);
+            command
+                .arg("--fail-on-downgrade")
+                .env("PATH", run.directory.path());
+        }
+        let path = run.directory.path().join("stdout.json");
+        let child = command
+            .stdout(File::create(&path).unwrap())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        seen.recv_timeout(Duration::from_secs(25))
+            .expect("share POST");
+        let committed = fs::read(&path).unwrap();
+        let local: Value = serde_json::from_slice(&committed).expect("complete JSON before POST");
+        if expected == 2 {
+            assert_eq!(local["verdict"]["downgraded"], true);
+        }
+
+        let ps = Command::new("/bin/ps")
+            .args(["-axo", "pid=,ppid=,pgid="])
+            .output()
+            .unwrap();
+        assert!(ps.status.success());
+        let parent = child.id() as i32;
+        let workers: Vec<_> = text(&ps.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut ids = line.split_whitespace().map(|id| id.parse::<i32>().unwrap());
+                let (pid, ppid, group) = (ids.next()?, ids.next()?, ids.next()?);
+                (ppid == parent).then_some((pid, group))
+            })
+            .collect();
+        let &[(worker, group)] = workers.as_slice() else {
+            panic!("expected one share worker, got {workers:?}");
+        };
+        assert_eq!(worker, group);
+        assert_eq!(unsafe { libc::kill(parent, signal) }, 0);
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(expected),
+            "{}",
+            text(&output.stderr)
+        );
+        assert!(text(&output.stderr).contains("unavailable (upload interrupted)"));
+        assert_eq!(fs::read(&path).unwrap(), committed);
+        assert_eq!(
+            unsafe { libc::kill(-group, 0) },
+            -1,
+            "share group {group} leaked"
+        );
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+        assert!(mock.finish().held < Duration::from_secs(2));
+    }
+}
+
+#[test]
 fn offline_and_opt_out_modes_do_not_contact_the_mock() {
     let run = Run::new();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -393,9 +608,9 @@ fn server_errors_refusal_and_hanging_request_leave_valid_local_reports() {
         ),
         (Reply::RateLimited, "rate limited, HTTP 429"),
         (Reply::Failure, "unavailable (HTTP 502)"),
-        (Reply::Hold, "unavailable (upload timed out)"),
+        (Reply::Hold(None), "unavailable (upload timed out)"),
     ] {
-        let hold = matches!(reply, Reply::Hold);
+        let hold = matches!(reply, Reply::Hold(_));
         let mock = Mock::start(reply);
         let mut command = run.command(88);
         command.args(["--net", "--share-endpoint", &mock.endpoint()]);

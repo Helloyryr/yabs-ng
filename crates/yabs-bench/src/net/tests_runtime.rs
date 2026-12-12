@@ -322,6 +322,7 @@ fn iperf_pool_case(mode: &str, budget: Duration) -> (NetworkNodeProbe, Vec<u16>,
     let path = dir.path().join("iperf3");
     let ports = test_port_pool(5);
     let script = r#"#!/bin/sh
+if [ "${1-}" = "--version" ]; then exit 0; fi
 mode=$(cat "$0.mode")
 reverse=0
 while [ "$#" -gt 0 ]; do
@@ -362,6 +363,14 @@ exit 1
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(path.with_extension("mode"), mode).unwrap();
     let program = (mode != "not-installed").then(|| path.to_str().unwrap());
+    if let Some(program) = program {
+        // Charge fixture startup to setup, as the CLI does when probing iperf3.
+        assert!(std::process::Command::new(program)
+            .arg("--version")
+            .status()
+            .unwrap()
+            .success());
+    }
     let cfg = NetBenchConfig {
         offline: false,
         reduced: true,

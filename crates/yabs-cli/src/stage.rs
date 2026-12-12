@@ -204,6 +204,9 @@ pub(crate) fn share_report(
     deadline: Instant,
 ) -> crate::share::ShareResult {
     use crate::share::ShareResult;
+    if yabs_bench::cmd::abort_signal().is_some() {
+        return ShareResult::unavailable("upload interrupted");
+    }
     // Reserve time for the existing process-group termination and pipe drain.
     let now = Instant::now();
     let allotted = deadline.saturating_duration_since(now)
@@ -212,7 +215,11 @@ pub(crate) fn share_report(
     if allotted.is_zero() {
         return ShareResult::unavailable("wall-clock budget reached");
     }
-    match supervise(Work::Share(Box::new(request)), now + allotted, &mut Vec::new()) {
+    let outcome = supervise(Work::Share(Box::new(request)), now + allotted, &mut Vec::new());
+    if yabs_bench::cmd::abort_signal().is_some() {
+        return ShareResult::unavailable("upload interrupted");
+    }
+    match outcome {
         Ok((Some(result), _)) => result,
         Ok((None, StageState::BudgetCapped)) => ShareResult::unavailable("upload timed out"),
         _ => ShareResult::unavailable("upload worker did not complete"),

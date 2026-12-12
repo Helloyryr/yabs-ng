@@ -1,6 +1,6 @@
 use crate::cli::{disk_target_mib, format_run_profile, native_cpu_windows, RunArgs};
 use crate::commands::load_verified_manifest;
-use crate::output::{emit_run_outputs, OutputOptions};
+use crate::output::{emit_run_outputs, OutputOptions, RunOutcome};
 use crate::stage::{with_disk_pressure, Budget, HostProbe, Work};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
@@ -27,9 +27,15 @@ use yabs_telemetry::stats::summarize;
 
 pub fn execute_run(args: RunArgs) -> ExitCode {
     yabs_bench::cmd::install_signal_handlers();
-    let result = run(args);
+    let (result, committed) = match run(args) {
+        RunOutcome::BeforeCommit(code) => (code, false),
+        RunOutcome::Committed(code) => (code, true),
+    };
     if let Some(sig) = yabs_bench::cmd::abort_signal() {
         let (directories, groups) = yabs_bench::cmd::cleanup_resources();
+        if committed {
+            return result;
+        }
         if io::stderr().is_terminal() {
             eprint!("\r\x1b[2K");
         }
@@ -44,7 +50,7 @@ pub fn execute_run(args: RunArgs) -> ExitCode {
     }
 }
 
-fn run(args: RunArgs) -> ExitCode {
+fn run(args: RunArgs) -> RunOutcome {
     let RunArgs {
         quick: _,
         full,
@@ -100,7 +106,7 @@ fn run(args: RunArgs) -> ExitCode {
     let share_mode = crate::share::ShareMode::from_run(offline, effective_net, no_upload, share_endpoint);
     if offline_net && (fetch_tools || gb.is_some() || upload) {
         eprintln!("[yabs-ng] --fetch-tools, --gb and --upload require network opt-in with --net or --full");
-        return ExitCode::from(2);
+        return RunOutcome::BeforeCommit(ExitCode::from(2));
     }
     let ip_family = if ipv6 {
         IpFamily::Ipv6Only
@@ -114,7 +120,7 @@ fn run(args: RunArgs) -> ExitCode {
             Ok(source) => source,
             Err(err) => {
                 eprintln!("[yabs-ng] network manifest: {err}");
-                return ExitCode::from(2);
+                return RunOutcome::BeforeCommit(ExitCode::from(2));
             }
         };
     let effective_reduce_net = reduce_net;
@@ -130,7 +136,7 @@ fn run(args: RunArgs) -> ExitCode {
         Ok(m) => m,
         Err(e) => {
             eprintln!("❌ Supply-chain manifest error: {e}");
-            return ExitCode::from(4);
+            return RunOutcome::BeforeCommit(ExitCode::from(4));
         }
     };
 
@@ -173,17 +179,17 @@ fn run(args: RunArgs) -> ExitCode {
         },
     );
     if yabs_bench::cmd::abort_signal().is_some() {
-        return ExitCode::FAILURE;
+        return RunOutcome::BeforeCommit(ExitCode::FAILURE);
     }
     let host = match host {
         Some(Ok(probe)) => Some(probe),
         Some(Err(error)) => {
             eprintln!("[yabs-ng] {error}");
-            return ExitCode::from(2);
+            return RunOutcome::BeforeCommit(ExitCode::from(2));
         }
         None if explicit_disk_dir => {
             eprintln!("[yabs-ng] Could not verify --disk-dir. Choose an existing writable local directory.");
-            return ExitCode::from(2);
+            return RunOutcome::BeforeCommit(ExitCode::from(2));
         }
         None => None,
     };
@@ -280,13 +286,24 @@ fn run(args: RunArgs) -> ExitCode {
         }
     }
 
+    let (effective_single_secs, effective_cpu_secs) =
+        native_cpu_windows(full, preflight.degraded, cpu_secs);
+    let memory_enabled = !skip_mem && !host_unavailable
+        && (fp.memory.cgroup_limit_bytes.is_none() || fp.memory.effective_available_bytes.is_some());
     let need_iperf3 = effective_net && !rtt_only && !host_unavailable
         && manifest_source.as_ref().is_none_or(|source| source.may_use_iperf3());
     let auto_install = !no_auto_install && std::env::var("YABS_NO_AUTO_INSTALL").as_deref() != Ok("1");
-    // Stop provisioning early enough to leave time for benchmarks and for the
-    // package manager's child-process and service cleanup.
-    let install_window = need_iperf3.then(|| budget.remaining()
-        .saturating_sub(Duration::from_secs(15)));
+    let cpu_window = gb.map_or(effective_single_secs + effective_cpu_secs, |_| {
+        gb_timeout.clamp(120, 86_400) + 10
+    });
+    let install_window = (need_iperf3 && auto_install).then(|| {
+        budget.remaining().saturating_sub(benchmark_reserve(
+            cpu_window,
+            memory_enabled,
+            !preflight.skip_disk,
+            effective_net,
+        ))
+    });
     let resolved_tools = resolve_external_tools(&ToolResolveConfig {
         fetch_missing: fetch_tools,
         offline: offline_net,
@@ -300,11 +317,9 @@ fn run(args: RunArgs) -> ExitCode {
             && !disk_tmpfs
             && !force_native_disk,
         need_iperf3,
-        iperf3_install_window: install_window.filter(|_| auto_install),
+        iperf3_install_window: install_window,
     });
     preflight.notes.extend(resolved_tools.notes.clone());
-    let (effective_single_secs, effective_cpu_secs) =
-        native_cpu_windows(full, preflight.degraded, cpu_secs);
     let low_ram_full = full && preflight.cpu_engine == "native_lite";
     let low_ram_scaled_from_mib = (low_ram_full && disk_mb.is_none() && !preflight.skip_disk)
         .then_some(disk_target_mib(true, false, None));
@@ -381,7 +396,7 @@ fn run(args: RunArgs) -> ExitCode {
                     eprint!("\r\x1b[2K");
                 }
                 eprintln!("❌ Geekbench {gb_ver} aborted: {e}");
-                return ExitCode::from(4);
+                return RunOutcome::BeforeCommit(ExitCode::from(4));
             }
         }
     } else {
@@ -455,7 +470,7 @@ fn run(args: RunArgs) -> ExitCode {
         .collect();
 
     if yabs_bench::cmd::abort_signal().is_some() {
-        return ExitCode::FAILURE;
+        return RunOutcome::BeforeCommit(ExitCode::FAILURE);
     }
 
     // Phase 3: Memory Bandwidth & Cache Latency
@@ -469,9 +484,7 @@ fn run(args: RunArgs) -> ExitCode {
             skipped_reason: Some("System preflight did not provide safe memory headroom".into()),
             ..Default::default()
         })
-    } else if fp.memory.cgroup_limit_bytes.is_some()
-        && fp.memory.effective_available_bytes.is_none()
-    {
+    } else if !memory_enabled {
         budget.record("memory", StageState::Skipped, mem_t0.elapsed());
         Some(MemoryBenchResult {
             skipped_reason: Some("Memory headroom is unavailable for this cgroup limit".into()),
@@ -515,7 +528,7 @@ fn run(args: RunArgs) -> ExitCode {
     let memory_ms = mem_t0.elapsed().as_millis() as u64;
 
     if yabs_bench::cmd::abort_signal().is_some() {
-        return ExitCode::FAILURE;
+        return RunOutcome::BeforeCommit(ExitCode::FAILURE);
     }
 
     // Phase 4: Disk I/O
@@ -604,7 +617,7 @@ fn run(args: RunArgs) -> ExitCode {
     let disk_ms = disk_t0.elapsed().as_millis() as u64;
 
     if yabs_bench::cmd::abort_signal().is_some() {
-        return ExitCode::FAILURE;
+        return RunOutcome::BeforeCommit(ExitCode::FAILURE);
     }
 
     // Phase 5: Network
@@ -651,7 +664,7 @@ fn run(args: RunArgs) -> ExitCode {
     envelope.external_tools.extend(resolved_tools.executed(&budget.started_programs));
 
     if yabs_bench::cmd::abort_signal().is_some() {
-        return ExitCode::FAILURE;
+        return RunOutcome::BeforeCommit(ExitCode::FAILURE);
     }
 
     let share_deadline = Instant::now() + budget.remaining();
@@ -717,7 +730,17 @@ fn run(args: RunArgs) -> ExitCode {
             share_mode,
             share_deadline,
             share_family: ip_family,
+            custom_net_manifest: net_manifest.is_some(),
         },
+    )
+}
+
+fn benchmark_reserve(cpu_window: u64, memory: bool, disk: bool, network: bool) -> Duration {
+    // CPU warmups, idle sampling and worker/report overhead are outside the timed windows.
+    let cpu_and_reporting = cpu_window + 4;
+    // Reserve enough for memory to start sampling, the base disk pair, and one HTTP probe.
+    Duration::from_secs(
+        cpu_and_reporting + 6 * u64::from(memory) + 6 * u64::from(disk) + 8 * u64::from(network),
     )
 }
 
@@ -771,6 +794,19 @@ mod tests {
     use super::*;
     use crate::stage::{disk_probe_window, disk_stage_window};
     use std::time::Duration;
+
+    #[test]
+    fn iperf_install_reserves_actual_cpu_windows_and_enabled_stages() {
+        let (single, multi) = native_cpu_windows(true, false, None);
+        let all_stages = benchmark_reserve(single + multi, true, true, true);
+        assert!(Duration::from_secs(45).saturating_sub(all_stages) < Duration::from_secs(10));
+        assert!(Duration::from_secs(240).saturating_sub(all_stages) > Duration::from_secs(60));
+
+        let (single, multi) = native_cpu_windows(true, false, Some(2));
+        let network_only = benchmark_reserve(single + multi, false, false, true);
+        assert_eq!(network_only, Duration::from_secs(16));
+        assert!(network_only < benchmark_reserve(single + multi, true, true, true));
+    }
 
     #[test]
     fn ion_full_preflight_discloses_the_reduced_targets() {

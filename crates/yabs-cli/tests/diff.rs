@@ -443,6 +443,46 @@ fn diff_compares_displayed_verdict_and_measurement_quality() {
 }
 
 #[test]
+fn historical_bare_metal_and_unobserved_hypervisors_keep_performance_deltas() {
+    let (mut base, mut target) = cpu_pair(3800.0, 4200.0, Some(0.5));
+    let virt = &mut base["system"]["virt"];
+    virt["hypervisor"] = "Bare-Metal".into();
+    virt["is_container"] = false.into();
+    virt.as_object_mut().unwrap().remove("layers");
+
+    let virt = &mut target["system"]["virt"];
+    virt["hypervisor"] = "No hypervisor detected".into();
+    virt["is_container"] = false.into();
+    virt["layers"]["hypervisor"] = serde_json::json!({"state": "measured", "value": "none_detected"});
+    virt["layers"]["containers"] = serde_json::json!({"state": "measured", "value": []});
+    virt["layers"]["cloud"] = Value::Null;
+    virt["layers"].as_object_mut().unwrap().remove("additional_cloud");
+    target["disk"]["blocks"][0]["read_iops"] = 9000.0.into();
+
+    for legacy_label in ["Bare-Metal", "Unknown", "KVM"] {
+        base["system"]["virt"]["hypervisor"] = legacy_label.into();
+        if legacy_label == "KVM" {
+            target["system"]["virt"]["hypervisor"] = "Hyper-V".into();
+            target["system"]["virt"]["layers"]["hypervisor"]["value"] = "hyper_v".into();
+        }
+        let diff = json(&Pair::new(&base, &target).run("88", &["--json"]));
+        for metric in ["cpu.single_core", "disk.4k_read_iops"] {
+            let row = row(&diff, metric);
+            if legacy_label == "KVM" {
+                assert_eq!(row["status"], "incomparable");
+                assert!(row["delta_pct"].is_null());
+            } else {
+                assert!(row["delta_pct"].is_number(), "{legacy_label}: {row}");
+            }
+        }
+        if legacy_label == "Bare-Metal" {
+            assert!(!diff["envelope_checks"].as_array().unwrap().iter()
+                .any(|check| check["field"] == "virt_stack"));
+        }
+    }
+}
+
+#[test]
 fn method_drift_is_visible_and_cannot_trigger_a_fake_regression() {
     use serde_json::json;
 

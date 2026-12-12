@@ -2,6 +2,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::bench_model::{Confidence, DiskEngineTier, NativeCpuKernel, NetworkNodeProbe, ReportV1};
+use crate::model::{ContainerKind, HypervisorKind, VirtInfo};
 use crate::rating::{HealthStatus, ScoreScale, Verdict};
 
 const DEFAULT_NOISE_PCT: f64 = 3.0;
@@ -188,7 +189,7 @@ fn cpu_block(base: &ReportV1, target: &ReportV1) -> Option<String> {
     if known_difference(native_profile(base), native_profile(target)) {
         return Some("different native CPU workload profiles".into());
     }
-    if virt(base) != virt(target) {
+    if virt_conflict(base, target) {
         return Some("different virtualization stacks".into());
     }
     None
@@ -271,7 +272,7 @@ fn disk_block(base: &ReportV1, target: &ReportV1, size: &str) -> Option<&'static
         Some("different disk I/O modes")
     } else if known_difference(disk_tier(base, size), disk_tier(target, size)) {
         Some("different disk engine tiers")
-    } else if virt(base) != virt(target) {
+    } else if virt_conflict(base, target) {
         Some("different virtualization stacks")
     } else {
         None
@@ -543,13 +544,67 @@ fn format_isolation(r: &ReportV1) -> String {
     }
 }
 
+fn observed_hypervisor(virt: &VirtInfo) -> Option<HypervisorKind> {
+    use HypervisorKind::*;
+    if let Some(kind) = virt.layers.as_ref().and_then(|layers| layers.hypervisor.value()) {
+        return (kind != UnknownGuest).then_some(kind);
+    }
+    match virt.hypervisor.trim().to_ascii_lowercase().as_str() {
+        "bare-metal" | "no hypervisor detected" => Some(NoneDetected),
+        "kvm" => Some(Kvm),
+        "hyper-v" => Some(HyperV),
+        "nitro" => Some(Nitro),
+        "xen" => Some(Xen),
+        "vmware" => Some(Vmware),
+        "bhyve" => Some(Bhyve),
+        "virtualbox" => Some(VirtualBox),
+        "parallels" => Some(Parallels),
+        _ => None,
+    }
+}
+
+fn observed_containers(virt: &VirtInfo) -> Option<&[ContainerKind]> {
+    match &virt.layers.as_ref()?.containers {
+        crate::metric::Metric::Measured(kinds) => Some(kinds),
+        _ => None,
+    }
+}
+
+fn observed_container_types(virt: &VirtInfo) -> Option<BTreeSet<&'static str>> {
+    let kinds = observed_containers(virt)?;
+    if kinds.contains(&ContainerKind::Unknown) {
+        return None;
+    }
+    Some(kinds.iter().map(|kind| kind.as_str()).collect())
+}
+
+fn observed_container_presence(virt: &VirtInfo) -> Option<bool> {
+    observed_containers(virt)
+        .map(|kinds| !kinds.is_empty())
+        .or_else(|| virt.is_container.then_some(true))
+}
+
+fn virt_conflict(base: &ReportV1, target: &ReportV1) -> bool {
+    let a = &base.system.virt;
+    let b = &target.system.virt;
+    known_difference(observed_hypervisor(a), observed_hypervisor(b))
+        || known_difference(observed_container_presence(a), observed_container_presence(b))
+        || known_difference(observed_container_types(a), observed_container_types(b))
+        || a.layers.as_ref().zip(b.layers.as_ref()).is_some_and(|(a, b)| {
+            known_difference(a.cloud, b.cloud)
+                || known_difference(a.additional_cloud.as_deref(), b.additional_cloud.as_deref())
+        })
+}
+
 fn virt(r: &ReportV1) -> String {
     let v = &r.system.virt;
+    let measured = v.layers.as_ref().and_then(|layers| layers.hypervisor.value());
+    let hypervisor = match measured.or_else(|| observed_hypervisor(v)) {
+        Some(kind) => kind.as_str(),
+        None => v.hypervisor.as_str(),
+    };
     if let Some(layers) = &v.layers {
-        let mut parts = vec![layers
-            .hypervisor
-            .value()
-            .map_or_else(|| v.hypervisor.clone(), |h| h.as_str().into())];
+        let mut parts = vec![hypervisor.to_owned()];
         if let crate::metric::Metric::Measured(containers) = &layers.containers {
             let mut names: Vec<_> = containers
                 .iter()
@@ -571,7 +626,7 @@ fn virt(r: &ReportV1) -> String {
     }
     format!(
         "{}{}",
-        v.hypervisor,
+        hypervisor,
         if v.is_container { " / container" } else { "" }
     )
 }
@@ -739,7 +794,8 @@ fn envelope(base: &ReportV1, target: &ReportV1, mode: Mode) -> Vec<EnvelopeCheck
         format_isolation(base),
         format_isolation(target),
     );
-    check("virt_stack", Warn, virt(base), virt(target));
+    let virt_severity = if virt_conflict(base, target) { Warn } else { Info };
+    check("virt_stack", virt_severity, virt(base), virt(target));
     check(
         "disk_engine",
         Warn,

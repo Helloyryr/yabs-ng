@@ -177,8 +177,7 @@ pub fn render_terminal_view(report: &ReportV1, opts: RenderOptions) -> TerminalS
     }
 }
 
-/// Keep a fitting share URL intact on narrow screens by putting it below its
-/// label when it cannot fit beside it.
+/// Put a share URL or delete token below its label when it cannot fit beside it.
 pub fn render_share_status(label: &str, value: &str, opts: RenderOptions) -> String {
     use std::fmt::Write;
     let width = opts.width.clamp(NARROW_MIN_WIDTH, MAX_RENDER_WIDTH);
@@ -188,8 +187,12 @@ pub fn render_share_status(label: &str, value: &str, opts: RenderOptions) -> Str
         let _ = writeln!(out, "{prefix}{value}");
     } else {
         let _ = writeln!(out, "{}", prefix.trim_end());
-        for line in primitives::wrap_plain_text(value, width - 2, width - 2) {
-            let _ = writeln!(out, "  {line}");
+        if value.contains(char::is_whitespace) {
+            for line in primitives::wrap_plain_text(value, width - 2, width - 2) {
+                let _ = writeln!(out, "  {line}");
+            }
+        } else {
+            let _ = writeln!(out, "  {value}");
         }
     }
     if opts.ascii { ascii_report(&out) } else { out }

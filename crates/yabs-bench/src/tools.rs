@@ -2,7 +2,7 @@ use crate::cmd::{download_file, which_program, TempDirGuard};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use yabs_core::envelope::ToolProvenance;
 use yabs_supplychain::manifest::ComponentManifest;
 use yabs_supplychain::verify::{compute_file_sha256, verify_or_enforce_policy};
@@ -80,6 +80,7 @@ pub fn yabs_upstream_arch(rust_arch: &str) -> Option<&'static str> {
 }
 
 pub fn resolve_external_tools(cfg: &ToolResolveConfig<'_>) -> ResolvedTools {
+    let install_deadline = cfg.iperf3_install_window.map(|window| Instant::now() + window);
     let mut out = ResolvedTools {
         fio_bin: None,
         iperf3_bin: None,
@@ -106,8 +107,8 @@ pub fn resolve_external_tools(cfg: &ToolResolveConfig<'_>) -> ResolvedTools {
         if let Some(path) = iperf_install::usable_iperf3() {
             out.local_iperf3(&path, "local-path");
             out.iperf3_note = Some("iperf3 source: already installed".into());
-        } else if let Some(window) = cfg.iperf3_install_window {
-            match iperf_install::install_iperf3(window) {
+        } else if let Some(deadline) = install_deadline {
+            match iperf_install::install_iperf3(deadline.saturating_duration_since(Instant::now())) {
                 Ok((path, manager)) => {
                     out.local_iperf3(&path, "package-manager");
                     out.iperf3_note = Some(format!("iperf3 source: auto-installed ({manager})"));

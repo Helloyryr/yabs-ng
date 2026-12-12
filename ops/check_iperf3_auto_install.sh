@@ -146,10 +146,11 @@ done
 cat > "$work/apt-mock" <<'APT'
 #!/bin/sh
 printf '%s\n' "$*" >>/out/apt.calls
+if [ "${SCENARIO:-}" = short-full ]; then exec sleep 90; fi
 exit 9
 APT
 chmod 755 "$work/apt-mock"
-for scenario in offline disabled env-disabled rtt-only failed nonroot; do
+for scenario in offline disabled env-disabled rtt-only failed nonroot short-full; do
     printf '\nMock %s\n' "$scenario"
     rm -f "$work/out/apt.calls"
     network_mode=$network
@@ -170,7 +171,12 @@ for scenario in offline disabled env-disabled rtt-only failed nonroot; do
                 env-disabled) export YABS_NO_AUTO_INSTALL=1 ;;
                 rtt-only) set -- "$@" --rtt-only ;;
             esac
-            /cli/yabs-ng run "$@" --skip-disk --skip-mem --cpu-secs 1 --no-upload --color never \
+            if [ "$SCENARIO" = short-full ]; then
+                set -- "$@" --full --max-duration 45 --force-native-disk --disk-dir /tmp --disk-size 4 --threads 1
+            else
+                set -- "$@" --skip-disk --cpu-secs 1
+            fi
+            /cli/yabs-ng run "$@" --skip-mem --no-upload --color never \
                 --no-html --no-md --json-out /out/mock.json >/out/mock.txt
             if command -v iperf3 >/dev/null; then exit 1; fi
         '
@@ -178,6 +184,20 @@ for scenario in offline disabled env-disabled rtt-only failed nonroot; do
         failed) grep 'update -qq' "$work/out/apt.calls"; grep 'apt-get update failed' "$work/out/mock.txt" ;;
         *) test ! -e "$work/out/apt.calls" ;;
     esac
+    if [ "$scenario" = short-full ]; then
+        python3 - "$work/out/mock.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text())
+stages = {entry["stage"]: entry for entry in report["timings"]["stages"]}
+assert stages["cpu"]["state"] == "completed", stages
+assert report["cpu"]["single_core_score"] > 0 and report["cpu"]["multi_core_score"] > 0
+assert stages["disk"]["elapsed_ms"] > 0, stages
+assert "not enough wall-clock budget" in report["network"]["note"], report["network"]
+PY
+    fi
     case "$scenario" in
         disabled|env-disabled|failed|nonroot) grep 'Net-HTTP(S)' "$work/out/mock.txt"; grep 'auto-install' "$work/out/mock.txt" ;;
     esac

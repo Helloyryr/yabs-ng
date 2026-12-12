@@ -60,6 +60,7 @@ pub(crate) struct ShareRequest {
     pub disk_directory: PathBuf,
     pub options: RenderOptions,
     pub family: IpFamily,
+    pub custom_net_manifest: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -110,7 +111,11 @@ struct Disabled {
 
 /// Redact the structured identity and any copies of known local identifiers
 /// in free-text fields such as preflight notes or a user-provided node host.
-fn redacted_copy(mut report: ReportV1, directories: &[&Path]) -> ReportV1 {
+fn redacted_copy(
+    mut report: ReportV1,
+    directories: &[&Path],
+    custom_net_manifest: bool,
+) -> Result<ReportV1, serde_json::Error> {
     let host = &report.system.host;
     let hostname = host.hostname.to_ascii_lowercase();
     let mut sensitive: Vec<String> = [
@@ -118,6 +123,7 @@ fn redacted_copy(mut report: ReportV1, directories: &[&Path]) -> ReportV1 {
         host.secondary_ip.as_deref(),
         host.product_uuid.as_deref(),
         host.bios_serial.as_deref(),
+        report.system.cgroup_v2_path.as_deref(),
     ]
     .into_iter()
     .flatten()
@@ -129,6 +135,26 @@ fn redacted_copy(mut report: ReportV1, directories: &[&Path]) -> ReportV1 {
             .filter(|value| value.len() > 1)
             .map(str::to_ascii_lowercase)
     }));
+    sensitive.extend(report.network.nodes.iter().flat_map(|node| {
+        [
+            (custom_net_manifest || non_public_ip(&node.host)).then_some(&node.host),
+            custom_net_manifest.then_some(&node.region),
+            custom_net_manifest.then_some(&node.provider),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_ascii_lowercase())
+    }));
+
+    // Walk all serialized strings so new diagnostic fields get the same URL
+    // protection. Do this before local identifiers can change a URL delimiter.
+    let mut document = serde_json::to_value(&report)?;
+    let mut urls_changed = false;
+    scrub_urls(&mut document, &mut urls_changed);
+    if urls_changed {
+        report = serde_json::from_value(document)?;
+    }
     let scrub = |text: &mut String| scrub_text(text, &hostname, &sensitive);
     redact_full_report(&mut report);
 
@@ -139,9 +165,9 @@ fn redacted_copy(mut report: ReportV1, directories: &[&Path]) -> ReportV1 {
     // Scrub free text that can carry local identifiers. Public labels and
     // benchmark descriptions can legitimately contain the same words.
     let system = &mut report.system;
+    system.cgroup_v2_path = None;
     let verdict = &mut report.verdict;
     for text in [
-        system.cgroup_v2_path.as_mut(),
         system
             .virt
             .layers
@@ -177,8 +203,25 @@ fn redacted_copy(mut report: ReportV1, directories: &[&Path]) -> ReportV1 {
     {
         scrub(text);
     }
-    for node in &mut report.network.nodes {
-        scrub(&mut node.host);
+    let builtin_hosts = if custom_net_manifest || report.network.nodes.is_empty() {
+        Vec::new()
+    } else {
+        yabs_bench::net::builtin_net_manifest()
+            .nodes
+            .iter()
+            .filter_map(|node| node.endpoint().ok().map(|(host, _)| host))
+            .collect()
+    };
+    for (index, node) in report.network.nodes.iter_mut().enumerate() {
+        if custom_net_manifest {
+            node.region = "Custom".into();
+            node.provider = "Custom".into();
+            node.host = format!("custom-node-{}", index + 1);
+        } else if non_public_ip(&node.host) {
+            node.host = "[REDACTED_HOST]".into();
+        } else if !builtin_hosts.contains(&node.host) {
+            scrub(&mut node.host);
+        }
     }
     if let Some(stack) = &mut report.network.local_stack {
         if let Metric::Measured(interfaces) = &mut stack.active_mtu {
@@ -187,7 +230,78 @@ fn redacted_copy(mut report: ReportV1, directories: &[&Path]) -> ReportV1 {
             }
         }
     }
-    report
+    Ok(report)
+}
+
+fn non_public_ip(host: &str) -> bool {
+    let host = host.trim_matches(['[', ']']);
+    let address = host.split_once('%').map_or(host, |(address, _)| address);
+    let Ok(ip) = address.parse::<IpAddr>() else {
+        return false;
+    };
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => matches!(
+            ip.octets(),
+            [0 | 10 | 127 | 224..=255, ..]
+                | [100, 64..=127, ..]
+                | [169, 254, ..]
+                | [172, 16..=31, ..]
+                | [192, 0, 2, _]
+                | [192, 168, ..]
+                | [198, 18..=19, ..]
+                | [198, 51, 100, _]
+                | [203, 0, 113, _]
+        ),
+        IpAddr::V6(ip) => {
+            let [first, second, ..] = ip.segments();
+            first & 0xe000 != 0x2000
+                || (first, second) == (0x2001, 0x0db8)
+                || (first == 0x3fff && second < 0x1000)
+        }
+    }
+}
+
+fn scrub_urls(value: &mut serde_json::Value, changed: &mut bool) {
+    match value {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                scrub_urls(item, changed);
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            for field in fields.values_mut() {
+                scrub_urls(field, changed);
+            }
+        }
+        serde_json::Value::String(text) if text.contains(['@', '?', '#']) => {
+            let folded = text.to_ascii_lowercase();
+            let mut scrubbed = String::new();
+            let mut offset = 0;
+            for (start, _) in folded.match_indices("http") {
+                let tail = &folded[start..];
+                if start < offset || !(tail.starts_with("https://") || tail.starts_with("http://"))
+                {
+                    continue;
+                }
+                let len = tail
+                    .find(|c: char| {
+                        c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>')
+                    })
+                    .unwrap_or(tail.len());
+                if tail[..len].contains(['@', '?', '#']) {
+                    scrubbed.push_str(&text[offset..start]);
+                    scrubbed.push_str("[REDACTED_URL]");
+                    offset = start + len;
+                }
+            }
+            if offset != 0 {
+                scrubbed.push_str(&text[offset..]);
+                *text = scrubbed;
+                *changed = true;
+            }
+        }
+        _ => {}
+    }
 }
 
 fn scrub_text(text: &mut String, hostname: &str, sensitive: &[String]) {
@@ -330,7 +444,13 @@ pub(crate) fn upload(request: ShareRequest, allotted: Duration) -> ShareResult {
     let Some(endpoint) = upload_uri(&request.endpoint) else {
         return ShareResult::unavailable("invalid share endpoint; use HTTPS or loopback HTTP");
     };
-    let report = redacted_copy(request.report, &[&request.cwd, &request.disk_directory]);
+    let Ok(report) = redacted_copy(
+        request.report,
+        &[&request.cwd, &request.disk_directory],
+        request.custom_net_manifest,
+    ) else {
+        return ShareResult::unavailable("could not redact report");
+    };
     let gzip = match prepare_payload(&report, request.options) {
         Ok(gzip) => gzip,
         Err(reason) => return ShareResult::unavailable(reason),
@@ -398,6 +518,7 @@ fn transport_reason(error: &ureq::Error) -> &'static str {
 mod tests {
     use super::*;
     use flate2::read::GzDecoder;
+    use yabs_core::bench_model::NetworkNodeProbe;
     use yabs_report::terminal::TerminalView;
 
     #[test]
@@ -410,7 +531,9 @@ mod tests {
         let uuid = "12345678-abcd-abcd-abcd-0123456789ab";
         let serial = "private-machine-serial";
         let path = "/home/private/workloads";
+        let cgroup = "/system.slice/billing.service";
         report.envelope.redacted = false;
+        report.system.cgroup_v2_path = Some(cgroup.into());
         let host = &mut report.system.host;
         host.hostname = hostname.into();
         host.primary_ip = Some(ip.into());
@@ -418,7 +541,7 @@ mod tests {
         host.product_uuid = Some(uuid.into());
         host.bios_serial = Some(serial.into());
         report.preflight.notes.push(format!(
-            "{hostname} peer_{ip} [{ipv6}] id_{}_backup serial_{serial}_backup {path}/report.json",
+            "{hostname} peer_{ip} [{ipv6}] id_{}_backup serial_{serial}_backup {path}/report.json cgroup {cgroup}",
             uuid.to_uppercase()
         ));
 
@@ -428,11 +551,12 @@ mod tests {
             ..RenderOptions::plain_default()
         };
         assert!(prepare_payload(&report, options).is_err());
-        let shared = redacted_copy(report.clone(), &[Path::new(path)]);
+        let shared = redacted_copy(report.clone(), &[Path::new(path)], false).unwrap();
         let gzip = prepare_payload(&shared, options).unwrap();
         let body: serde_json::Value =
             serde_json::from_reader(GzDecoder::new(gzip.as_slice())).unwrap();
         assert_eq!(body["report"]["envelope"]["redacted"], true);
+        assert!(body["report"]["system"]["cgroup_v2_path"].is_null());
         assert_eq!(body["terminal_view"]["version"], 1);
         assert_eq!(body["terminal_view"]["width"], 88);
         assert_eq!(
@@ -440,7 +564,7 @@ mod tests {
             "[REDACTED_IP]"
         );
         let bytes = body.to_string().to_ascii_lowercase();
-        for sensitive in [hostname, ip, ipv6, uuid, serial, path] {
+        for sensitive in [hostname, ip, ipv6, uuid, serial, path, "billing.service"] {
             assert!(
                 !bytes.contains(sensitive),
                 "shared report contains {sensitive}"
@@ -448,7 +572,86 @@ mod tests {
         }
         assert_eq!(report.system.host.hostname, hostname);
         assert_eq!(report.system.host.bios_serial.as_deref(), Some(serial));
+        assert_eq!(report.system.cgroup_v2_path.as_deref(), Some(cgroup));
         assert!(!report.envelope.redacted);
+    }
+
+    #[test]
+    fn private_ip_literals_are_hidden_and_builtin_public_nodes_are_preserved() {
+        let mut report: ReportV1 =
+            serde_json::from_str(include_str!("../../../schema/fixtures/linux-kvm.json")).unwrap();
+        let private = [
+            "10.20.30.40",
+            "172.31.0.10",
+            "192.168.10.10",
+            "127.0.0.1",
+            "169.254.0.10",
+            "::1",
+            "fd12::1",
+            "[fe80::1%eth0]",
+            "::ffff:10.20.30.40",
+        ];
+        report.network.nodes = private
+            .iter()
+            .map(|host| NetworkNodeProbe {
+                host: (*host).into(),
+                ..Default::default()
+            })
+            .collect();
+        report.network.nodes.extend(
+            yabs_bench::net::builtin_net_manifest()
+                .nodes
+                .into_iter()
+                .map(|node| {
+                    let (host, _) = node.endpoint().unwrap();
+                    NetworkNodeProbe {
+                        region: node.region,
+                        provider: node.provider,
+                        host,
+                        ..Default::default()
+                    }
+                }),
+        );
+        report.system.host.hostname = report.network.nodes[private.len()].host.clone();
+        let original = report.network.nodes.clone();
+        let shared = redacted_copy(report, &[], false).unwrap();
+        for node in &shared.network.nodes[..private.len()] {
+            assert_eq!(node.host, "[REDACTED_HOST]");
+        }
+        for (node, original) in shared
+            .network
+            .nodes
+            .iter()
+            .zip(original)
+            .skip(private.len())
+        {
+            assert_eq!(
+                (&node.region, &node.provider, &node.host),
+                (&original.region, &original.provider, &original.host)
+            );
+        }
+    }
+
+    #[test]
+    fn scrubs_sensitive_urls_in_nested_diagnostics_and_preserves_public_urls() {
+        let mut report: ReportV1 =
+            serde_json::from_str(include_str!("../../../schema/fixtures/linux-kvm.json")).unwrap();
+        report.disk.skipped_reason =
+            Some("Failed: \"HTTP://example.test/tool#SECRET_FRAGMENT\".".into());
+        report.disk.engine_fallback_reason = Some("using https://mirror.test/tool".into());
+        report.network.note = Some("<https://user:pass@example.test/speed>".into());
+        report.verdict.warnings = vec!["Failed https://host/tool?a=SECRET_SIG".into()];
+        let shared = redacted_copy(report, &[], false).unwrap();
+        assert_eq!(
+            shared.disk.skipped_reason.as_deref(),
+            Some("Failed: \"[REDACTED_URL]\".")
+        );
+        assert_eq!(
+            shared.disk.engine_fallback_reason.as_deref(),
+            Some("using https://mirror.test/tool")
+        );
+        assert_eq!(shared.network.note.as_deref(), Some("<[REDACTED_URL]>"));
+        assert_eq!(shared.verdict.warnings, ["Failed [REDACTED_URL]"]);
     }
 
     #[test]
@@ -485,7 +688,7 @@ mod tests {
                 "host ({uppercase}), keep {hostname}123, edge-{hostname}, edge_{hostname}, {hostname}.example"
             ));
             let before = serde_json::to_value(&report).unwrap();
-            let shared = redacted_copy(report, &[]);
+            let shared = redacted_copy(report, &[], false).unwrap();
             assert_eq!(shared.system.host.hostname, "[REDACTED_HOST]");
             assert_eq!(shared.network.nodes[0].host, "[REDACTED]");
             assert_eq!(
@@ -524,7 +727,7 @@ mod tests {
     fn web_snapshot_is_colored_unicode_with_the_selected_view() {
         let report: ReportV1 =
             serde_json::from_str(include_str!("../../../schema/fixtures/linux-kvm.json")).unwrap();
-        let report = redacted_copy(report, &[]);
+        let report = redacted_copy(report, &[], false).unwrap();
         let options = RenderOptions {
             width: 50,
             color: false,
@@ -559,7 +762,7 @@ mod tests {
         report.preflight.notes.push("42.1 ms; serial=1".into());
         let timestamp = report.envelope.timestamp_utc.clone();
         let version = report.schema_version.clone();
-        let shared = redacted_copy(report, &[]);
+        let shared = redacted_copy(report, &[], false).unwrap();
         assert_eq!(shared.schema_version, version);
         assert_eq!(shared.envelope.timestamp_utc, timestamp);
         assert_eq!(

@@ -28,6 +28,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::AsRawFd;
 
 const ALIGNMENT: usize = 4096;
+const LATENCY_IO_ALLOWANCE: Duration = Duration::from_secs(1);
 
 /// fio 引擎自动探测顺序：(引擎名称, 是否支持高并发异步队列深度)
 pub const FIO_ENGINE_CANDIDATES: &[(&str, bool)] = &[
@@ -327,13 +328,13 @@ fn run_fio_benchmark(
         update(report.clone(), None);
     }
 
-    if !crate::cmd::is_aborted() {
+    if has_base_throughput(&report.blocks) && !crate::cmd::is_aborted() {
         if let Ok((file, true)) = open_direct_rw(test_path) {
             if let Ok(metadata) = file.metadata() {
-                report.latency_4k = measure_low_queue_latency(&file, metadata.len(), cfg.seed, |probes| {
+                report.latency_4k = measure_low_queue_latency(&file, metadata.len(), cfg.seed, |probes, limit| {
                     let mut partial = report.clone();
                     partial.latency_4k = probes.to_vec();
-                    update(partial, None);
+                    update(partial, limit);
                 });
             }
         }
@@ -493,14 +494,15 @@ fn run_native_disk_benchmark(
         if crate::cmd::is_aborted() {
             break;
         }
-        // Leave the base throughput results as checkpoints before running
-        // latency probes or large blocks on slow or unverified storage.
-        let latency_before = if slow { "512K" } else { "4K" };
-        if direct_effective && label == latency_before {
-            latency_4k = measure_low_queue_latency(&file, file_bytes, cfg.seed, |probes| {
+        // Publish both base throughput blocks before any QD1 warmup or flush.
+        if direct_effective && label == "512K" && has_base_throughput(&blocks) {
+            latency_4k = measure_low_queue_latency(&file, file_bytes, cfg.seed, |probes, limit| {
                 update(native_report(file_size_mb, direct_effective, blocks.clone(), probes.to_vec(),
-                    engine_fallback_reason.clone(), Metric::default()), None);
+                    engine_fallback_reason.clone(), Metric::default()), limit);
             });
+            if crate::cmd::is_aborted() {
+                break;
+            }
         }
         let qd = throughput_qd(cfg.iodepth, label);
         if (bs as u64) > file_bytes {
@@ -604,16 +606,21 @@ fn throughput_qd(planned: usize, label: &str) -> usize {
     planned.clamp(1, maximum)
 }
 
+fn has_base_throughput(blocks: &[DiskBlockResult]) -> bool {
+    ["4K", "64K"].into_iter().all(|label| blocks.iter().any(|block| block.block_size == label))
+}
+
 fn measure_low_queue_latency(
     file: &File,
     bytes: u64,
     seed: u64,
-    checkpoint: impl FnMut(&[DiskLatencyProbe]),
+    checkpoint: impl FnMut(&[DiskLatencyProbe], Option<u64>),
 ) -> Vec<DiskLatencyProbe> {
     let mut rng = ChaCha8Rng::new(seed, 0xD15C_4000);
     let mut pool = vec![0; 16 * 1024];
     rng.fill_bytes(&mut pool);
     collect_low_queue_probes(
+        crate::cmd::worker_time_remaining,
         |iodepth| warm_low_queue(file, bytes, seed ^ iodepth as u64).is_ok(),
         |iodepth, duration| {
             run_mt_mixed_random_rw(file, bytes, ("4K", ALIGNMENT), seed, &pool, iodepth, duration)
@@ -645,21 +652,35 @@ fn warm_low_queue(file: &File, bytes: u64, seed: u64) -> std::io::Result<()> {
 }
 
 fn collect_low_queue_probes(
+    mut remaining: impl FnMut() -> Option<Duration>,
     mut prepare: impl FnMut(usize) -> bool,
     mut measure: impl FnMut(usize, Duration) -> Option<(DiskBlockResult, u64)>,
-    mut checkpoint: impl FnMut(&[DiskLatencyProbe]),
+    mut checkpoint: impl FnMut(&[DiskLatencyProbe], Option<u64>),
 ) -> Vec<DiskLatencyProbe> {
     let mut probes = Vec::new();
+    let mut guarded = false;
     for (iodepth, seconds) in [(1, 2), (4, 1)] {
-        if crate::cmd::is_aborted() {
+        let duration = Duration::from_secs(seconds);
+        let allowance = duration + LATENCY_IO_ALLOWANCE;
+        if crate::cmd::is_aborted() || remaining().is_some_and(|left| left < allowance) {
             break;
         }
-        if !prepare(iodepth) || crate::cmd::is_aborted() {
+        guarded = true;
+        checkpoint(&probes, Some(allowance.as_millis() as u64));
+        let deadline = Instant::now() + allowance;
+        if !prepare(iodepth)
+            || crate::cmd::is_aborted()
+            || deadline.saturating_duration_since(Instant::now()) < duration
+            || remaining().is_some_and(|left| left < duration)
+        {
             break;
         }
-        let Some((result, operations)) = measure(iodepth, Duration::from_secs(seconds)) else {
-            continue;
+        let Some((result, operations)) = measure(iodepth, duration) else {
+            break;
         };
+        if crate::cmd::is_aborted() || Instant::now() >= deadline {
+            break;
+        }
         // Below 100 operations the nearest-rank P99 collapses to a maximum.
         if operations >= 100 {
             probes.push(DiskLatencyProbe {
@@ -668,8 +689,12 @@ fn collect_low_queue_probes(
                 p99_ms: result.latency_p99_ms,
                 operations,
             });
-            checkpoint(&probes);
+            checkpoint(&probes, None);
+            guarded = false;
         }
+    }
+    if guarded {
+        checkpoint(&probes, None);
     }
     probes
 }
@@ -955,6 +980,7 @@ mod tests {
 
         let events = RefCell::new(Vec::new());
         let probes = collect_low_queue_probes(
+            || None,
             |qd| { events.borrow_mut().push(("warm/flush", qd, 0)); true },
             |qd, duration| {
                 events.borrow_mut().push(("sample", qd, duration.as_secs()));
@@ -973,7 +999,7 @@ mod tests {
                 };
                 Some((result, hist.count()))
             },
-            |_| {},
+            |_, _| {},
         );
         assert_eq!(events.into_inner(), [("warm/flush", 1, 0), ("sample", 1, 2),
             ("warm/flush", 4, 0), ("sample", 4, 1)]);
@@ -981,8 +1007,62 @@ mod tests {
         assert_eq!(probes[1].p99_ms, 1.0);
         assert!(probes.iter().all(|probe| probe.operations >= 100));
 
-        let invalid = collect_low_queue_probes(|_| false, |_, _| panic!("sync failed"), |_| {});
+        let invalid = collect_low_queue_probes(|| None, |_| false, |_, _| panic!("sync failed"), |_, _| {});
         assert!(invalid.is_empty());
+    }
+
+    #[test]
+    fn low_queue_budget_and_failures_leave_the_throughput_checkpoint_intact() {
+        use std::cell::Cell;
+        let report = native_report(
+            32, true,
+            ["4K", "64K"].map(|label| DiskBlockResult {
+                block_size: label.into(),
+                read_bw_mbps: 10.0,
+                write_bw_mbps: 8.0,
+                read_iops: 10.0,
+                write_iops: 8.0,
+                latency_p50_ms: 1.0,
+                latency_p99_ms: 2.0,
+                effective_iodepth: Some(8),
+                engine_tier: Some(DiskEngineTier::NativeMt),
+                access_pattern: Some(DiskAccessPattern::Random),
+            }).to_vec(),
+            Vec::new(), None, Metric::default(),
+        );
+        for (initial, after_warmup, warmed) in [
+            (2, 2, true), // too short to attempt warmup
+            (3, 3, false), // write/flush failed
+            (3, 1, true), // warmup exhausted the remaining measurement time
+            (3, 3, true), // I/O failed during the measured window
+        ] {
+            let mut saved = report.clone();
+            let budget = Cell::new(Duration::from_secs(initial));
+            let mut guards = Vec::new();
+            let samples = collect_low_queue_probes(
+                || Some(budget.get()),
+                |_| {
+                    assert!(initial >= 3);
+                    budget.set(Duration::from_secs(after_warmup));
+                    warmed
+                },
+                |_, _| {
+                    assert!(warmed && after_warmup >= 2);
+                    None
+                },
+                |probes, limit| {
+                    saved.latency_4k = probes.to_vec();
+                    guards.push(limit);
+                },
+            );
+            assert!(samples.is_empty() && saved.latency_4k.is_empty());
+            assert!(has_base_throughput(&saved.blocks));
+            if initial < 3 {
+                assert!(guards.is_empty());
+            } else {
+                assert_eq!(guards, [Some(3000), None]);
+            }
+        }
     }
 
     #[test]
@@ -1100,8 +1180,7 @@ mod tests {
             if limit.is_some() || !report.latency_4k.is_empty() {
                 assert!(base_pair_checkpointed);
             }
-            if let Some(ms) = limit {
-                assert_eq!(ms, 2500);
+            if limit == Some(2500) {
                 optional_guards += 1;
             }
             if limit.is_none() && report.blocks.len() == 2 {

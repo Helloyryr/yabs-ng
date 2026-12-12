@@ -34,6 +34,12 @@ pub struct OutputOptions {
     pub share_mode: ShareMode,
     pub share_deadline: Instant,
     pub share_family: IpFamily,
+    pub custom_net_manifest: bool,
+}
+
+pub enum RunOutcome {
+    BeforeCommit(ExitCode),
+    Committed(ExitCode),
 }
 
 pub fn emit_run_outputs(
@@ -41,7 +47,7 @@ pub fn emit_run_outputs(
     cwd: &Path,
     disk_directory: &Path,
     opts: OutputOptions,
-) -> ExitCode {
+) -> RunOutcome {
     let report = if opts.redact_enabled {
         let mut copy = original.clone();
         redact_full_report(&mut copy);
@@ -71,7 +77,7 @@ pub fn emit_run_outputs(
     if let Some(jpath) = effective_json_path {
         if let Err(e) = fs::write(&jpath, &json_payload) {
             eprintln!("\nfailed to write JSON report to {:?}: {e}", jpath);
-            return ExitCode::FAILURE;
+            return RunOutcome::BeforeCommit(ExitCode::FAILURE);
         }
         let label = if opts.json_out.is_some() {
             "Report JSON"
@@ -94,7 +100,7 @@ pub fn emit_run_outputs(
         let html_body = render_html(report);
         if let Err(e) = fs::write(&hpath, &html_body) {
             eprintln!("\nfailed to write HTML report to {:?}: {e}", hpath);
-            return ExitCode::FAILURE;
+            return RunOutcome::BeforeCommit(ExitCode::FAILURE);
         }
         artifacts.push((
             "Audit HTML/SVG",
@@ -113,7 +119,7 @@ pub fn emit_run_outputs(
     if let Some(path) = effective_md_path {
         if let Err(err) = fs::write(&path, render_markdown(report)) {
             eprintln!("\nfailed to write Markdown report to {:?}: {err}", path);
-            return ExitCode::FAILURE;
+            return RunOutcome::BeforeCommit(ExitCode::FAILURE);
         }
         artifacts.push(("Audit Markdown", path.display().to_string()));
     }
@@ -128,34 +134,53 @@ pub fn emit_run_outputs(
         ascii: opts.ascii,
         ..RenderOptions::detect(opts.color.into())
     };
-    if opts.pure_json_stdout {
-        println!("{json_payload}");
+    let terminal;
+    let local_output = if opts.pure_json_stdout {
+        &json_payload
     } else {
-        print!(
-            "{}",
-            render_terminal_with_options(report, &artifacts, render_opts)
-        );
+        terminal = render_terminal_with_options(report, &artifacts, render_opts);
+        &terminal
+    };
+    let mut stdout = io::stdout().lock();
+    if yabs_bench::cmd::abort_signal().is_some() {
+        return RunOutcome::BeforeCommit(ExitCode::FAILURE);
     }
+    let written = if opts.pure_json_stdout {
+        writeln!(stdout, "{local_output}")
+    } else {
+        write!(stdout, "{local_output}")
+    };
+    if let Err(error) = written.and_then(|()| stdout.flush()) {
+        eprintln!("[yabs-ng] failed to write stdout report: {error}");
+        return RunOutcome::BeforeCommit(ExitCode::FAILURE);
+    }
+    // A signal during the report write still belongs to the benchmark run.
+    if yabs_bench::cmd::abort_signal().is_some() {
+        return RunOutcome::BeforeCommit(ExitCode::FAILURE);
+    }
+    drop(stdout);
+
+    let exit_code = if opts.fail_on_downgrade && report.verdict.downgraded {
+        ExitCode::from(2)
+    } else {
+        ExitCode::SUCCESS
+    };
 
     let (status, shared_copy, delete_token) = match opts.share_mode {
         ShareMode::Skip(reason) => (reason.to_owned(), false, None),
         ShareMode::Upload(endpoint) => {
-            let _ = io::stdout().flush();
-            let result = if Instant::now() >= opts.share_deadline || yabs_bench::cmd::is_aborted() {
-                ShareResult::unavailable("wall-clock budget reached")
-            } else {
-                crate::stage::share_report(
-                    ShareRequest {
-                        endpoint,
-                        report: original.clone(),
-                        cwd: cwd.to_owned(),
-                        disk_directory: disk_directory.to_owned(),
-                        options: render_opts,
-                        family: opts.share_family,
-                    },
-                    opts.share_deadline,
-                )
-            };
+            let result = crate::stage::share_report(
+                ShareRequest {
+                    endpoint,
+                    report: original.clone(),
+                    cwd: cwd.to_owned(),
+                    disk_directory: disk_directory.to_owned(),
+                    options: render_opts,
+                    family: opts.share_family,
+                    custom_net_manifest: opts.custom_net_manifest,
+                },
+                opts.share_deadline,
+            );
             let status = result.message();
             match result {
                 ShareResult::Created { delete_token, .. } => {
@@ -182,8 +207,5 @@ pub fn emit_run_outputs(
         );
     }
 
-    if opts.fail_on_downgrade && report.verdict.downgraded {
-        return ExitCode::from(2);
-    }
-    ExitCode::SUCCESS
+    RunOutcome::Committed(exit_code)
 }

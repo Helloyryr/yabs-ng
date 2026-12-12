@@ -1,12 +1,16 @@
 use crate::cmd::{is_aborted, run_with_timeout, which_program, ChildGroup};
-use std::io::Write;
+use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const SYSTEM_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 const INSTALL_LIMIT: Duration = Duration::from_secs(60);
-const CLEANUP_TIME: Duration = Duration::from_secs(5);
+const MIN_INSTALL_TIME: Duration = Duration::from_secs(10);
+const CLEANUP_TIME: Duration = Duration::from_secs(8);
+const MASK_RESTORE_TIME: Duration = Duration::from_secs(4);
+const CLEANUP_STEP: Duration = Duration::from_millis(2250);
 const VERSION_TIME: Duration = Duration::from_secs(1);
 const DEBCONF: &[u8] = b"iperf3 iperf3/start_daemon boolean false\n";
 const SYSTEMD_UNITS: &[&str] = &[
@@ -23,7 +27,11 @@ fn system_program(name: &str) -> Option<PathBuf> {
 }
 
 pub(super) fn usable_iperf3() -> Option<PathBuf> {
-    let deadline = Instant::now() + VERSION_TIME;
+    usable_iperf3_until(Instant::now() + VERSION_TIME)
+}
+
+fn usable_iperf3_until(deadline: Instant) -> Option<PathBuf> {
+    let deadline = deadline.min(Instant::now() + VERSION_TIME);
     let path_candidate = which_program("iperf3");
     path_candidate
         .iter()
@@ -108,6 +116,8 @@ impl Manager {
                 "-qq",
                 "--no-install-recommends",
                 "-o",
+                "Dpkg::Use-Pty=0",
+                "-o",
                 "Dpkg::Options::=--force-confdef",
                 "-o",
                 "Dpkg::Options::=--force-confold",
@@ -115,15 +125,71 @@ impl Manager {
             ],
             Self::Dnf | Self::Yum => vec!["install", "-y", "-q", package],
             Self::Apk => vec!["add", "--no-cache", package],
-            Self::Pacman => vec!["-Sy", "--noconfirm", "--needed", package],
+            Self::Pacman => vec!["-S", "--noconfirm", "--needed", package],
             Self::Zypper => vec!["--non-interactive", "install", "-y", package],
         }
     }
 }
 
+#[derive(Clone, Copy)]
+enum WatchdogStyle {
+    Gnu,
+    BusyBox,
+}
+
+impl WatchdogStyle {
+    fn detect(timeout: &Path, truth: &Path, deadline: Instant) -> Option<Self> {
+        for (style, args) in [
+            (Self::Gnu, &["--kill-after=0.5s", "1s"][..]),
+            (Self::BusyBox, &["-k", "1", "1"][..]),
+        ] {
+            let mut probe = Command::new(timeout);
+            probe.args(args).arg(truth);
+            if run_quiet(
+                probe,
+                None,
+                deadline.min(Instant::now() + VERSION_TIME),
+                true,
+            ) {
+                return Some(style);
+            }
+        }
+        None
+    }
+
+    fn add_args(self, command: &mut Command, remaining: Duration) -> bool {
+        match self {
+            Self::Gnu => {
+                let seconds = remaining
+                    .saturating_sub(Duration::from_millis(750))
+                    .as_secs_f64();
+                if seconds < 0.1 {
+                    return false;
+                }
+                command.args(["--kill-after=0.5s", &format!("{seconds:.3}s")]);
+            }
+            Self::BusyBox => {
+                let seconds = remaining
+                    .saturating_sub(Duration::from_millis(1100))
+                    .as_secs();
+                if seconds == 0 {
+                    return false;
+                }
+                command.args(["-k", "1", &seconds.to_string()]);
+            }
+        }
+        true
+    }
+}
+
 enum Privilege {
     Root,
-    Sudo { sudo: PathBuf, timeout: PathBuf },
+    Sudo {
+        sudo: PathBuf,
+        timeout: PathBuf,
+        env: PathBuf,
+        style: WatchdogStyle,
+    },
 }
 
 impl Privilege {
@@ -133,21 +199,61 @@ impl Privilege {
         }
         let denied = "no non-interactive installation permission";
         let sudo = system_program("sudo").ok_or(denied)?;
-        let timeout = system_program("timeout").ok_or(denied)?;
+        let env = system_program("env").ok_or(denied)?;
         let truth = system_program("true").ok_or(denied)?;
+        let timeout = system_program("timeout").ok_or("sudo requires a timeout watchdog")?;
+        Self::sudo(sudo, timeout, env, &truth, deadline)
+    }
+
+    fn sudo(
+        sudo: PathBuf,
+        timeout: PathBuf,
+        env: PathBuf,
+        truth: &Path,
+        deadline: Instant,
+    ) -> Result<Self, &'static str> {
         let mut probe = Command::new(&sudo);
         probe.arg("-n").arg(truth);
         if !run_quiet(
             probe,
             None,
             deadline.min(Instant::now() + Duration::from_secs(2)),
+            true,
         ) {
-            return Err(denied);
+            return Err("no non-interactive installation permission");
         }
-        Ok(Self::Sudo { sudo, timeout })
+        let style = WatchdogStyle::detect(&timeout, truth, deadline)
+            .ok_or("sudo timeout watchdog lacks a supported kill-after option")?;
+        Ok(Self::Sudo {
+            sudo,
+            timeout,
+            env,
+            style,
+        })
     }
 
     fn run(&self, program: &Path, args: &[&str], input: Option<&[u8]>, deadline: Instant) -> bool {
+        self.run_until(program, args, input, deadline, true)
+    }
+
+    fn cleanup(&self, program: &Path, args: &[&str], deadline: Instant) -> bool {
+        self.run_until(
+            program,
+            args,
+            None,
+            deadline.min(Instant::now() + CLEANUP_STEP),
+            false,
+        )
+    }
+
+    fn run_until(
+        &self,
+        program: &Path,
+        args: &[&str],
+        input: Option<&[u8]>,
+        deadline: Instant,
+        interruptible: bool,
+    ) -> bool {
         let mut command = match self {
             Self::Root => {
                 let mut command = Command::new(program);
@@ -156,21 +262,22 @@ impl Privilege {
                     .env("PATH", SYSTEM_PATH);
                 command
             }
-            Self::Sudo { sudo, timeout } => {
-                let Some(env) = system_program("env") else {
-                    return false;
-                };
-                // Start the watchdog inside sudo so it can signal the root process.
-                let time = deadline.saturating_duration_since(Instant::now());
-                let secs = time.saturating_sub(Duration::from_secs(1)).as_secs_f64();
-                if secs < 0.1 {
+            Self::Sudo {
+                sudo,
+                timeout,
+                env,
+                style,
+            } => {
+                // The watchdog runs inside sudo so it can terminate the privileged command.
+                let mut command = Command::new(sudo);
+                command.arg("-n").arg(timeout);
+                if !style.add_args(
+                    &mut command,
+                    deadline.saturating_duration_since(Instant::now()),
+                ) {
                     return false;
                 }
-                let mut command = Command::new(sudo);
                 command
-                    .arg("-n")
-                    .arg(timeout)
-                    .args(["--kill-after=0.5s", &format!("{secs:.3}s")])
                     .arg(env)
                     .args([
                         "DEBIAN_FRONTEND=noninteractive",
@@ -181,12 +288,18 @@ impl Privilege {
             }
         };
         command.args(args);
-        run_quiet(command, input, deadline)
+        run_quiet(command, input, deadline, interruptible)
     }
 }
 
-fn run_quiet(mut command: Command, input: Option<&[u8]>, deadline: Instant) -> bool {
-    if Instant::now() >= deadline || is_aborted() {
+fn run_quiet(
+    mut command: Command,
+    input: Option<&[u8]>,
+    deadline: Instant,
+    interruptible: bool,
+) -> bool {
+    let cancelled = || interruptible && is_aborted();
+    if Instant::now() >= deadline || cancelled() {
         return false;
     }
     command
@@ -213,7 +326,7 @@ fn run_quiet(mut command: Command, input: Option<&[u8]>, deadline: Instant) -> b
     loop {
         match child.child().try_wait() {
             Ok(Some(status)) => return status.success(),
-            Ok(None) if !is_aborted() && Instant::now() < deadline => {
+            Ok(None) if !cancelled() && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(20));
             }
             _ => return false,
@@ -223,11 +336,13 @@ fn run_quiet(mut command: Command, input: Option<&[u8]>, deadline: Instant) -> b
 
 pub(super) fn install_iperf3(window: Duration) -> Result<(PathBuf, &'static str), &'static str> {
     let window = window.min(INSTALL_LIMIT);
+    if window < MIN_INSTALL_TIME {
+        return Err("not enough wall-clock budget after reserving benchmark time");
+    }
     let deadline = Instant::now() + window;
     let root = unsafe { libc::geteuid() == 0 };
     match std::env::consts::OS {
-        "linux" if window > CLEANUP_TIME + Duration::from_secs(2) => install_linux(root, deadline),
-        "linux" => Err("not enough wall-clock budget"),
+        "linux" => install_linux(root, deadline),
         "macos" if !root => install_brew(deadline),
         "macos" => Err("Homebrew must run as a non-root user"),
         _ => Err("package manager auto-install is unsupported on this platform"),
@@ -243,6 +358,20 @@ fn install_linux(root: bool, deadline: Instant) -> Result<(PathBuf, &'static str
         .copied()
         .find_map(|manager| system_program(manager.program()).map(|path| (manager, path)))
         .ok_or("no supported package manager found")?;
+    let systemctl = system_program("systemctl");
+    let systemd = Path::new("/run/systemd/system");
+    let mut masks = if systemd.is_dir() {
+        let ctl = systemctl
+            .as_deref()
+            .ok_or("cannot guard iperf3 systemd units")?;
+        Some(RuntimeMasks::new(
+            ctl,
+            Path::new("/etc/systemd/system"),
+            systemd,
+        )?)
+    } else {
+        None
+    };
     let install_deadline = deadline - CLEANUP_TIME;
     let privilege = Privilege::detect(root, install_deadline)?;
     let mut package = "iperf3";
@@ -276,41 +405,196 @@ fn install_linux(root: bool, deadline: Instant) -> Result<(PathBuf, &'static str
         }
     }
 
-    let systemctl = system_program("systemctl");
-    if Path::new("/run/systemd/system").is_dir() {
-        let ctl = systemctl
-            .as_deref()
-            .ok_or("cannot guard iperf3 systemd units")?;
-        let mut args = vec!["--runtime", "mask"];
-        args.extend(SYSTEMD_UNITS);
-        if !privilege.run(ctl, &args, None, install_deadline) {
-            return Err("cannot guard iperf3 systemd units");
-        }
-    }
-
-    let installed = privilege.run(&program, &manager.install(package), None, install_deadline);
-    disable_services(&privilege, systemctl.as_deref(), deadline);
+    let install = || privilege.run(&program, &manager.install(package), None, install_deadline);
+    let installed = if package == "iperf3-client" {
+        install()
+    } else if let Some(masks) = &mut masks {
+        masks.around_install(
+            &privilege,
+            install_deadline,
+            deadline,
+            install,
+            |service_deadline| disable_legacy_services(&privilege, None, service_deadline),
+        )?
+    } else {
+        let installed = install();
+        disable_legacy_services(&privilege, systemctl.as_deref(), deadline);
+        installed
+    };
     if !installed {
-        return Err("package installation failed or timed out");
+        return Err(if manager == Manager::Pacman {
+            "pacman install failed or timed out (local package index or active transaction)"
+        } else {
+            "package installation failed or timed out"
+        });
     }
-    usable_iperf3()
+    usable_iperf3_until(deadline)
         .map(|path| (path, manager.program()))
         .ok_or("installed iperf3 is not usable")
 }
 
-fn disable_services(privilege: &Privilege, systemctl: Option<&Path>, deadline: Instant) {
-    let cleanup = |program: &Path, args: &[&str]| {
-        privilege.run(
-            program,
-            args,
-            None,
-            deadline.min(Instant::now() + Duration::from_secs(2)),
-        )
-    };
+#[derive(PartialEq)]
+enum UnitFile {
+    Absent,
+    Masked,
+    Custom,
+}
+
+fn is_mask(path: &Path) -> bool {
+    fs::read_link(path).is_ok_and(|target| target == Path::new("/dev/null"))
+}
+
+fn unit_file(path: &Path) -> io::Result<UnitFile> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if (meta.is_file() && meta.len() == 0) || is_mask(path) => Ok(UnitFile::Masked),
+        Ok(_) => Ok(UnitFile::Custom),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(UnitFile::Absent),
+        Err(error) => Err(error),
+    }
+}
+
+struct RuntimeMasks<'a> {
+    ctl: &'a Path,
+    admin: &'a Path,
+    runtime: &'a Path,
+    created: Vec<&'static str>,
+}
+
+impl<'a> RuntimeMasks<'a> {
+    fn new(ctl: &'a Path, admin: &'a Path, runtime: &'a Path) -> Result<Self, &'static str> {
+        let masks = Self {
+            ctl,
+            admin,
+            runtime,
+            created: Vec::new(),
+        };
+        for unit in SYSTEMD_UNITS {
+            masks.needs_mask(unit)?;
+        }
+        Ok(masks)
+    }
+
+    fn needs_mask(&self, unit: &str) -> Result<bool, &'static str> {
+        let read_error = "cannot inspect iperf3 systemd unit overrides";
+        let admin = unit_file(&self.admin.join(unit)).map_err(|_| read_error)?;
+        let runtime = unit_file(&self.runtime.join(unit)).map_err(|_| read_error)?;
+        if admin == UnitFile::Custom {
+            return Err("administrator-managed iperf3 unit in /etc/systemd/system");
+        }
+        if runtime == UnitFile::Custom {
+            return Err("custom iperf3 unit in /run/systemd/system");
+        }
+        Ok(admin == UnitFile::Absent && runtime == UnitFile::Absent)
+    }
+
+    fn apply(&mut self, privilege: &Privilege, deadline: Instant) -> Result<(), &'static str> {
+        let failed = "cannot guard iperf3 systemd units";
+        for unit in SYSTEMD_UNITS {
+            if !self.needs_mask(unit)? {
+                continue;
+            }
+            let success = privilege.run(
+                self.ctl,
+                &["--runtime", "--no-reload", "mask", unit],
+                None,
+                deadline,
+            );
+            // The link may already be in place if systemctl was interrupted.
+            let created = is_mask(&self.runtime.join(unit));
+            if created {
+                self.created.push(unit);
+            }
+            if !success || !created {
+                return Err(failed);
+            }
+        }
+        if !self.created.is_empty() && !privilege.run(self.ctl, &["daemon-reload"], None, deadline)
+        {
+            return Err(failed);
+        }
+        Ok(())
+    }
+
+    fn around_install(
+        &mut self,
+        privilege: &Privilege,
+        install_deadline: Instant,
+        deadline: Instant,
+        install: impl FnOnce() -> bool,
+        cleanup_legacy: impl FnOnce(Instant),
+    ) -> Result<bool, &'static str> {
+        let prepared = self.apply(privilege, install_deadline);
+        let installed = prepared.map(|()| install());
+        // Cleanup has its own time window and never consults the run's cancellation flag.
+        let cleanup_deadline = deadline.min(Instant::now() + CLEANUP_TIME);
+        let service_deadline = cleanup_deadline - MASK_RESTORE_TIME;
+        let mut disabled = true;
+        if let Ok(installed) = installed {
+            disabled = self.disable(privilege, service_deadline) || !installed;
+            if self.created.contains(&"iperf3.service") {
+                cleanup_legacy(service_deadline);
+            }
+        }
+        let restored = self.restore(privilege, cleanup_deadline);
+        if !restored {
+            return Err("could not restore temporary iperf3 systemd masks");
+        }
+        if !disabled {
+            return Err("could not stop and disable the iperf3 systemd service");
+        }
+        installed
+    }
+
+    fn disable(&self, privilege: &Privilege, deadline: Instant) -> bool {
+        if self.created.is_empty() {
+            return true;
+        }
+        let mut stop = vec!["stop"];
+        for &unit in &self.created {
+            stop.push(match unit {
+                "iperf3-server@.service" => "iperf3-server@*.service",
+                "iperf3@.service" => "iperf3@*.service",
+                _ => unit,
+            });
+        }
+        let stopped = privilege.cleanup(self.ctl, &stop, deadline - Duration::from_secs(1));
+        let mut disable = vec!["--root=/", "--no-reload", "disable"];
+        disable.extend(&self.created);
+        let disabled = privilege.cleanup(self.ctl, &disable, deadline);
+        stopped && disabled
+    }
+
+    fn restore(&mut self, privilege: &Privilege, deadline: Instant) -> bool {
+        if self.created.is_empty() {
+            return true;
+        }
+        let mut restored = true;
+        for unit in self.created.drain(..) {
+            let path = self.runtime.join(unit);
+            if is_mask(&path) {
+                let _ = privilege.cleanup(
+                    self.ctl,
+                    &["--runtime", "--no-reload", "unmask", unit],
+                    deadline,
+                );
+                restored &= !is_mask(&path);
+            }
+        }
+        privilege.cleanup(self.ctl, &["daemon-reload"], deadline) && restored
+    }
+}
+
+fn disable_legacy_services(privilege: &Privilege, systemctl: Option<&Path>, deadline: Instant) {
+    let cleanup = |program: &Path, args: &[&str]| privilege.cleanup(program, args, deadline);
     if let Some(ctl) = systemctl {
-        let _ = cleanup(ctl, &["disable", "--now", "iperf3.service"]);
         // An offline root can still have enablement symlinks to remove.
-        let _ = cleanup(ctl, &["--root=/", "disable", "iperf3.service"]);
+        if unit_file(Path::new("/etc/systemd/system/iperf3.service"))
+            .is_ok_and(|state| state == UnitFile::Absent)
+            && unit_file(Path::new("/run/systemd/system/iperf3.service"))
+                .is_ok_and(|state| state == UnitFile::Absent)
+        {
+            let _ = cleanup(ctl, &["--root=/", "disable", "iperf3.service"]);
+        }
     }
     if let Some(service) = system_program("rc-service") {
         let _ = cleanup(&service, &["iperf3", "stop"]);
@@ -323,8 +607,8 @@ fn disable_services(privilege: &Privilege, systemctl: Option<&Path>, deadline: I
             if let Some(service) = system_program("service") {
                 let _ = cleanup(&service, &["iperf3", "stop"]);
             }
+            let _ = cleanup(&update, &["-f", "iperf3", "remove"]);
         }
-        let _ = cleanup(&update, &["-f", "iperf3", "remove"]);
     }
 }
 
@@ -342,11 +626,11 @@ fn install_brew(deadline: Instant) -> Result<(PathBuf, &'static str), &'static s
         .env("NONINTERACTIVE", "1")
         .env("HOMEBREW_NO_AUTO_UPDATE", "1")
         .args(["install", "iperf3"]);
-    if !run_quiet(command, None, deadline) {
+    if !run_quiet(command, None, deadline, true) {
         return Err("Homebrew installation failed or timed out");
     }
     // Homebrew only registers services via an explicit brew services command.
-    usable_iperf3()
+    usable_iperf3_until(deadline)
         .map(|path| (path, "brew"))
         .ok_or("installed iperf3 is not usable")
 }
@@ -354,6 +638,23 @@ fn install_brew(deadline: Instant) -> Result<(PathBuf, &'static str), &'static s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cmd::TempDirGuard;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    fn script(root: &Path, name: &str, body: &str) -> PathBuf {
+        let path = root.join(name);
+        fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    #[test]
+    fn short_install_window_is_rejected_before_probing_a_package_manager() {
+        assert_eq!(
+            install_iperf3(Duration::from_secs(9)).unwrap_err(),
+            "not enough wall-clock budget after reserving benchmark time"
+        );
+    }
 
     #[test]
     fn selects_the_distribution_manager_before_falling_back_to_tool_detection() {
@@ -383,11 +684,11 @@ mod tests {
     #[test]
     fn package_commands_are_noninteractive_and_install_only_the_client_tool() {
         let cases = [
-            (Manager::Apt, "apt-get", "install -y -qq --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold iperf3"),
+            (Manager::Apt, "apt-get", "install -y -qq --no-install-recommends -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold iperf3"),
             (Manager::Dnf, "dnf", "install -y -q iperf3"),
             (Manager::Yum, "yum", "install -y -q iperf3"),
             (Manager::Apk, "apk", "add --no-cache iperf3"),
-            (Manager::Pacman, "pacman", "-Sy --noconfirm --needed iperf3"),
+            (Manager::Pacman, "pacman", "-S --noconfirm --needed iperf3"),
             (Manager::Zypper, "zypper", "--non-interactive install -y iperf3"),
         ];
         for (manager, manager_name, arguments) in cases {
@@ -428,5 +729,248 @@ mod tests {
             "{:?}",
             now.elapsed()
         );
+    }
+
+    #[test]
+    fn busybox_sudo_watchdog_uses_integer_kill_after_and_runs_apk() {
+        let directory = TempDirGuard::new("yabs-test-watchdog").unwrap();
+        let root = directory.path();
+        let sudo = script(root, "sudo", r#"test "$1" = -n; shift; exec "$@""#);
+        let timeout = script(
+            root,
+            "timeout",
+            r#"
+case "$1" in
+    --kill-after=*) case "$3" in */true) exit 1 ;; *) exit 9 ;; esac ;;
+    -k) test "$2" = 1; case "$3" in *[!0-9]*|'') exit 1 ;; esac; shift 3 ;;
+    *) exit 1 ;;
+esac
+exec "$@"
+"#,
+        );
+        let apk = script(
+            root,
+            "apk",
+            r#"
+test "$DEBIAN_FRONTEND" = noninteractive
+printf '%s\n' "$*" > "${0%/*}/apk.called"
+"#,
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let env = system_program("env").unwrap();
+        let truth = system_program("true").unwrap();
+        let privilege =
+            Privilege::sudo(sudo.clone(), timeout, env.clone(), &truth, deadline).unwrap();
+        assert!(privilege.run(&apk, &Manager::Apk.install("iperf3"), None, deadline));
+        assert_eq!(
+            fs::read_to_string(root.join("apk.called")).unwrap(),
+            "add --no-cache iperf3\n"
+        );
+
+        let unsupported = script(root, "no-watchdog", "exit 1");
+        let detection = Privilege::sudo(
+            sudo,
+            unsupported,
+            env,
+            &truth,
+            Instant::now() + Duration::from_secs(3),
+        );
+        assert_eq!(
+            detection.err(),
+            Some("sudo timeout watchdog lacks a supported kill-after option")
+        );
+    }
+
+    struct MockSystemd {
+        directory: TempDirGuard,
+        admin: PathBuf,
+        runtime: PathBuf,
+        program: PathBuf,
+    }
+
+    impl MockSystemd {
+        fn new() -> Self {
+            let directory = TempDirGuard::new("yabs-test-systemd").unwrap();
+            let root = directory.path();
+            let admin = root.join("etc");
+            let runtime = root.join("run");
+            fs::create_dir(&admin).unwrap();
+            fs::create_dir(&runtime).unwrap();
+            let program = script(
+                root,
+                "systemctl",
+                r#"
+root=${0%/*}
+printf '%s\n' "$*" >> "$root/calls"
+case "$*" in
+    '--runtime --no-reload mask '*)
+        ln -s /dev/null "$root/run/$4"
+        test ! -e "$root/fail-mask"
+        ;;
+    '--runtime --no-reload unmask '*)
+        test ! -e "$root/active" && test ! -e "$root/enabled"
+        rm "$root/run/$4"
+        ;;
+    'stop '*) rm -f "$root/active" ;;
+    '--root=/ --no-reload disable '*) rm -f "$root/enabled" ;;
+    'daemon-reload') ;;
+    *) exit 9 ;;
+esac
+"#,
+            );
+            Self {
+                directory,
+                admin,
+                runtime,
+                program,
+            }
+        }
+
+        fn masks(&self) -> Result<RuntimeMasks<'_>, &'static str> {
+            RuntimeMasks::new(&self.program, &self.admin, &self.runtime)
+        }
+
+        fn calls(&self) -> String {
+            fs::read_to_string(self.directory.path().join("calls")).unwrap()
+        }
+    }
+
+    fn exercise_systemd_cleanup(package_command: &str, expected: bool) {
+        let mock = MockSystemd::new();
+        symlink("/dev/null", mock.runtime.join("iperf3-server@.service")).unwrap();
+        let package = script(mock.directory.path(), "package", package_command);
+        let now = Instant::now();
+        let mut masks = mock.masks().unwrap();
+        let installed = masks
+            .around_install(
+                &Privilege::Root,
+                now + Duration::from_secs(2),
+                now + Duration::from_secs(10),
+                || {
+                    let root = mock.directory.path();
+                    fs::write(root.join("active"), "").unwrap();
+                    fs::write(root.join("enabled"), "").unwrap();
+                    Privilege::Root.run(&package, &[], None, now + Duration::from_secs(2))
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(installed, expected);
+        assert!(is_mask(&mock.runtime.join("iperf3-server@.service")));
+        assert_eq!(fs::read_dir(&mock.runtime).unwrap().count(), 1);
+        let calls = mock.calls();
+        assert!(!calls.contains("iperf3-server@"));
+        let unmasked: Vec<_> = calls
+            .lines()
+            .filter_map(|line| line.strip_prefix("--runtime --no-reload unmask "))
+            .collect();
+        assert_eq!(unmasked, ["iperf3.service", "iperf3@.service"]);
+        assert!(calls.find("stop ").unwrap() < calls.find(" disable ").unwrap());
+        assert!(calls.find(" disable ").unwrap() < calls.find(" unmask ").unwrap());
+        assert!(calls.ends_with("daemon-reload\n"));
+    }
+
+    #[test]
+    fn systemd_removes_only_new_masks_after_success_or_failure() {
+        exercise_systemd_cleanup("exit 0", true);
+        exercise_systemd_cleanup("exit 9", false);
+    }
+
+    #[test]
+    fn systemd_restores_a_mask_created_before_mask_command_failed() {
+        let mock = MockSystemd::new();
+        fs::write(mock.directory.path().join("fail-mask"), "").unwrap();
+        let now = Instant::now();
+        assert_eq!(
+            mock.masks().unwrap().around_install(
+                &Privilege::Root,
+                now + Duration::from_secs(2),
+                now + Duration::from_secs(10),
+                || panic!("package install ran without a service guard"),
+                |_| {},
+            ),
+            Err("cannot guard iperf3 systemd units")
+        );
+        assert_eq!(fs::read_dir(&mock.runtime).unwrap().count(), 0);
+        assert!(mock.calls().contains("unmask iperf3.service"));
+    }
+
+    #[test]
+    fn systemd_admin_unit_prevents_automatic_installation() {
+        let mock = MockSystemd::new();
+        symlink("/site/iperf3.service", mock.admin.join("iperf3.service")).unwrap();
+        assert_eq!(
+            mock.masks().err(),
+            Some("administrator-managed iperf3 unit in /etc/systemd/system")
+        );
+        assert!(!mock.directory.path().join("calls").exists());
+        assert_eq!(fs::read_dir(&mock.runtime).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn systemd_cleanup_runs_after_sigint() {
+        // Isolate the process-wide signal flag from the rest of the test harness.
+        const CHILD: &str = "YABS_TEST_IPERF_SIGINT_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            crate::cmd::install_signal_handlers();
+            exercise_systemd_cleanup(
+                r#"
+trap 'exit 0' TERM
+kill -INT "$PPID"
+while :; do sleep 1; done
+"#,
+                false,
+            );
+            assert_eq!(crate::cmd::abort_signal(), Some(libc::SIGINT));
+            return;
+        }
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tools::iperf_install::tests::systemd_cleanup_runs_after_sigint",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+
+    #[test]
+    fn timed_out_package_group_receives_sigterm_before_sigkill() {
+        let directory = TempDirGuard::new("yabs-test-package-timeout").unwrap();
+        let package = script(
+            directory.path(),
+            "package",
+            r#"
+root=${0%/*}
+trap 'echo TERM > "$root/signal"' TERM
+echo "$$" > "$root/pid"
+while :; do :; done
+"#,
+        );
+        let start = Instant::now();
+        assert!(!Privilege::Root.run(
+            Path::new("/bin/sh"),
+            &[package.to_str().unwrap()],
+            None,
+            start + Duration::from_millis(750),
+        ));
+        assert_eq!(
+            fs::read_to_string(directory.path().join("signal")).unwrap(),
+            "TERM\n"
+        );
+        let pid: i32 = fs::read_to_string(directory.path().join("pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(unsafe { libc::kill(-pid, 0) }, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+        assert!((Duration::from_secs(1)..Duration::from_secs(3)).contains(&start.elapsed()));
     }
 }
