@@ -80,11 +80,11 @@ impl PhaseScore {
             });
             rounds.push(rates);
         }
-        // Omit phases that could not complete a first-round unit for every kernel.
-        if rounds[0].iter().any(|&v| !v.is_finite() || v <= 0.0) {
+        let rates = totals.map(|(ops, micros)| rate(ops, micros));
+        // Each kernel must complete some work across the measured rounds.
+        if rates.iter().any(|&v| !v.is_finite() || v <= 0.0) {
             return None;
         }
-        let rates = totals.map(|(ops, micros)| rate(ops, micros));
         let raw_rate = rate(
             totals.iter().map(|v| v.0).sum(),
             totals.iter().map(|v| v.1).sum(),
@@ -93,9 +93,7 @@ impl PhaseScore {
         let normalized: Vec<_> = slices
             .iter()
             .enumerate()
-            .map(|(i, slice)| {
-                rate(slice.ops, slice.interval_us) / rounds[0][(i / 2) % KERNELS] * total
-            })
+            .map(|(i, slice)| rate(slice.ops, slice.interval_us) / rates[(i / 2) % KERNELS] * total)
             .collect();
         let samples = slices
             .iter()
@@ -150,10 +148,12 @@ impl PhaseScore {
             };
             let early = mean(&normalized[..early_len]);
             let late = mean(&normalized[normalized.len() - late_len..]);
-            (
-                Metric::Measured(early),
-                Metric::Measured(((early - late) / early * 100.0).max(0.0)),
-            )
+            let decay = if late < early {
+                (early - late) / early * 100.0
+            } else {
+                0.0
+            };
+            (Metric::Measured(early), Metric::Measured(decay))
         } else {
             (
                 Metric::Unavailable(UnavailReason::InsufficientSamples),
@@ -229,6 +229,61 @@ mod tests {
                 assert!(stats.floor.value().unwrap() < stats.burst.value().unwrap());
             }
         }
+    }
+
+    #[test]
+    fn soak_sustained_scores_stay_on_the_phase_scale_after_early_contention() {
+        let slices: Vec<_> = (0..40 * SLICES_PER_ROUND)
+            .map(|i| {
+                let multiplier = if i < 2 * SLICES_PER_ROUND { 65 } else { 100 };
+                Slice {
+                    ops: (i / 2 % KERNELS + 1).pow(4) as u64 * multiplier,
+                    interval_us: 250_000,
+                    elapsed_ms: (i + 1) as u64 * 250,
+                }
+            })
+            .collect();
+        let score = PhaseScore::new(&slices).unwrap();
+
+        // The early loss lowers the full 40-round score by 2/40 × 35%.
+        let phase_fraction = 1.0 - 2.0 / 40.0 * 0.35;
+        let recovered = score.total / phase_fraction;
+        assert!((score.p50.value().unwrap() - recovered).abs() < 1e-10);
+        assert!((score.floor.value().unwrap() - recovered).abs() < 1e-10);
+        assert!((score.burst.value().unwrap() / recovered - 0.65).abs() < 1e-10);
+        assert_eq!(score.samples[0].score, round1(recovered * 0.65));
+        assert_eq!(score.samples[2 * SLICES_PER_ROUND].score, round1(recovered));
+        assert_eq!(score.decay, Metric::Measured(0.0));
+    }
+
+    #[test]
+    fn normalization_uses_elapsed_time_even_when_early_slices_complete_no_work() {
+        let mut elapsed_ms = 0;
+        let slices: Vec<_> = (0..6 * SLICES_PER_ROUND)
+            .map(|i| {
+                let stalled = i < 2 * SLICES_PER_ROUND;
+                let interval_us = if stalled { 500_000 } else { 250_000 };
+                elapsed_ms += interval_us / 1_000;
+                Slice {
+                    ops: if stalled {
+                        0
+                    } else {
+                        500 * (i / 2 % KERNELS + 1) as u64
+                    },
+                    interval_us,
+                    elapsed_ms,
+                }
+            })
+            .collect();
+        let score = PhaseScore::new(&slices).unwrap();
+
+        // The stalled slices take half the time despite being only a third of the slices.
+        assert_eq!(
+            score.samples[2 * SLICES_PER_ROUND].score,
+            round1(2.0 * score.total)
+        );
+        assert_eq!(score.burst, Metric::Measured(0.0));
+        assert_eq!(score.decay, Metric::Measured(0.0));
     }
 
     #[test]
