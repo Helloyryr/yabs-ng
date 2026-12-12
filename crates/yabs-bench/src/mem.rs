@@ -484,8 +484,7 @@ pub fn run_memory_with_updates(
                 result.seq_write_gbps = write;
                 result.seq_copy_gbps = copy;
                 if affinity_applied {
-                    result.l3_bypassed =
-                        bandwidth_target.map(|target| array_bytes as u64 >= target);
+                    result.l3_bypassed = result.method.as_ref().and_then(MemoryMethod::bandwidth_cache_bypassed);
                 }
             }
             Err(err) => {
@@ -560,6 +559,53 @@ mod tests {
         assert!(!latency_working_sets(&CacheGeometry::default(), 128 * MIB, None)
             .iter()
             .any(|&(_, tier)| tier.is_some()));
+    }
+
+    #[test]
+    fn small_vps_page_rounding_keeps_bandwidth_coverage_with_a_measured_larger_working_set() {
+        for (llc_mib, lower_available, upper_available) in [(16, 2557, 2567), (32, 5117, 5127)] {
+            let llc = llc_mib * MIB as u64;
+            let target = 2 * llc;
+            for available_tenths in [lower_available, upper_available] {
+                let available = available_tenths * MIB as u64 / 10;
+                let budget = memory_budget(Some(available), 4096);
+                let array = bandwidth_array_bytes(budget, 1, 4096, Some(target)) as u64;
+                let cache = CacheGeometry { llc_bytes: Some(llc), ..geometry() };
+                let (largest, region) = *latency_working_sets(&cache, budget, Some(2 * MIB)).last().unwrap();
+                let mut method = MemoryMethod {
+                    available_memory_bytes: Some(available),
+                    allocation_budget_bytes: budget as u64,
+                    dram_target_bytes: dram_target(&cache),
+                    pmd_alignment_bytes: Some(2 * MIB as u64),
+                    bytes_per_bandwidth_array: array,
+                    bandwidth_llc_bytes: Some(llc),
+                    bandwidth_target_array_bytes: Some(target),
+                    latency_cpu: Some(0),
+                    cache,
+                    latency: vec![MemoryLatencySample {
+                        working_set_bytes: largest as u64,
+                        region,
+                        latency_ns: 100.0,
+                        min_latency_ns: 99.0,
+                        max_latency_ns: 101.0,
+                        transition_ratio: None,
+                        thp_advice: Default::default(),
+                        thp_pmd_bytes_before: Default::default(),
+                        thp_pmd_bytes: Default::default(),
+                    }],
+                };
+                assert_eq!(array < target, available_tenths == lower_available);
+                assert!(2 * array <= budget as u64);
+                assert_eq!(method.bandwidth_cache_bypassed(), Some(true));
+                if array < target {
+                    method.latency[0].working_set_bytes = 2 * llc - 1;
+                    assert_eq!(method.bandwidth_cache_bypassed(), Some(false));
+                    method.latency[0].working_set_bytes = largest as u64;
+                    method.bytes_per_bandwidth_array = target - target / 20 - 1;
+                    assert_eq!(method.bandwidth_cache_bypassed(), Some(false));
+                }
+            }
+        }
     }
 
     #[test]

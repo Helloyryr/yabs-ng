@@ -346,6 +346,43 @@ fn ungraded_memory_never_produces_a_pass_profile() {
 }
 
 #[test]
+fn near_target_stream_buffers_keep_the_same_memory_rating_as_full_target_buffers() {
+    use yabs_core::metric::Metric;
+
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    report.stability.psi_mem_some_pct = Metric::Measured(0.0);
+    let mib = 1 << 20;
+    for (working_set, largest, grade, health) in [
+        (64 * mib, 64 * mib, "C", HealthStatus::Pass),
+        (639 * mib / 10, 62 * mib, "C", HealthStatus::Pass),
+        (60 * mib, 60 * mib, "-", HealthStatus::Watch),
+        (639 * mib / 10, 16 * mib, "-", HealthStatus::Watch),
+    ] {
+        let memory = report.memory.as_mut().unwrap();
+        memory.threads_used = 1;
+        memory.seq_copy_gbps = 8.0;
+        memory.dram_lat_ns = None;
+        let method = memory.method.as_mut().unwrap();
+        method.cache.llc_bytes = Some(16 * mib);
+        method.bandwidth_llc_bytes = Some(16 * mib);
+        method.bandwidth_target_array_bytes = Some(32 * mib);
+        method.bytes_per_bandwidth_array = working_set / 2;
+        for sample in &mut method.latency {
+            sample.working_set_bytes = sample.working_set_bytes.min(largest);
+        }
+        let last = method.latency.last_mut().unwrap();
+        last.working_set_bytes = largest;
+        last.latency_ns = 100.0;
+        last.region = None;
+        memory.l3_bypassed = method.bandwidth_cache_bypassed();
+
+        let verdict = evaluate(&report);
+        assert_eq!(verdict.scorecard.memory.grade.as_str(), grade);
+        assert_eq!(verdict.scorecard.memory.health, health);
+    }
+}
+
+#[test]
 fn debug_scores_are_recorded_but_do_not_grade_the_processor() {
     let mut report: ReportV1 = serde_json::from_str(MACOS).unwrap();
     report.cpu.single_core_score = 258.0;

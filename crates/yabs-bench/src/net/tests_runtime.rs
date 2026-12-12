@@ -498,7 +498,7 @@ fn missing_iperf_note_survives_http_success_and_failure_but_not_rtt_only() {
     };
     // An exhausted budget prohibits public requests. The built-in planner still
     // needs to report why it could not schedule regional throughput tests.
-    let builtin = run_online(&cfg, None, Instant::now(), &mut |_| {});
+    let builtin = run_online(&cfg, None, Instant::now(), &[], &mut |_| {});
     assert!(builtin.nodes.is_empty());
     assert!(builtin.note.unwrap().contains(IPERF3_MISSING_NOTE));
 
@@ -519,16 +519,35 @@ fn missing_iperf_note_survives_http_success_and_failure_but_not_rtt_only() {
                 version: 1, nodes: vec![http, region],
             })),
         };
-        let report = run_online(&cfg, None, Instant::now() + Duration::from_secs(5), &mut |_| {});
+        let report = run_online(&cfg, None, Instant::now() + Duration::from_secs(5), &[], &mut |_| {});
         server.join().unwrap();
         let note = report.note.as_deref().unwrap();
         assert!(note.contains(IPERF3_MISSING_NOTE), "{note}");
         assert_eq!(note.contains(UNVERIFIED_NETWORK_TRANSFER), status == 503, "{note}");
         assert_eq!(report.has_throughput(), status == 200);
         cfg.rtt_only = true;
-        let report = run_online(&cfg, None, Instant::now(), &mut |_| {});
+        let report = run_online(&cfg, None, Instant::now(), &[], &mut |_| {});
         assert!(!report.note.unwrap().contains(IPERF3_MISSING_NOTE));
     }
+}
+
+#[test]
+fn http_only_does_not_connect_to_the_automatic_manifest() {
+    let manifest = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    manifest.set_nonblocking(true).unwrap();
+    let (http, server) = mock_source("HTTP-only", 200, Some(200));
+    let cfg = NetBenchConfig {
+        offline: false, reduced: true, rtt_only: false, ip_family: IpFamily::Ipv4Only,
+        probe_timeout_ms: 500, iperf_secs: 2, iperf3_bin: None, manifest: None,
+        remote_manifest_url: Some(format!("http://{}/mirrors-v1.json", manifest.local_addr().unwrap())),
+    };
+    let report = run_online(&cfg, None, Instant::now() + Duration::from_secs(5), &[http], &mut |_| {});
+    server.join().unwrap();
+    assert_eq!(report.nodes.len(), 1);
+    assert_eq!(report.nodes[0].status, "ok");
+    assert!(report.note.as_deref().unwrap().contains(IPERF3_MISSING_NOTE));
+    assert_eq!(manifest.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    assert!(serde_json::to_value(&report).unwrap().get("manifest_source").is_none());
 }
 
 fn regional_iperf_case(
@@ -551,6 +570,7 @@ done
 printf '%s\n' "$port" >> "$0.calls"
 case "$(cat "$0.$port"):$reverse" in
     ok:*|partial:no) printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}' ;;
+    slow-send:no) sleep 3; printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}' ;;
     busy:*) printf '%s\n' '{"error":"the server is busy running a test"}'; exit 1 ;;
     refused:*) printf '%s\n' '{"error":"Connection refused"}'; exit 1 ;;
     unreachable:*) printf '%s\n' 'iperf3: error - unable to connect: No route to host' >&2; exit 1 ;;
@@ -591,7 +611,7 @@ esac
         manifest: Some(ManifestSource::Inline(manifest::Manifest { version: 1, nodes })),
     };
     let started = Instant::now();
-    let report = run_online(&cfg, program.to_str(), started + budget, &mut |_| {});
+    let report = run_online(&cfg, program.to_str(), started + budget, &[], &mut |_| {});
     let elapsed = started.elapsed();
     let calls = std::fs::read_to_string(program.with_extension("calls")).unwrap_or_default()
         .lines().map(|line| line.parse().unwrap()).collect();
@@ -679,6 +699,19 @@ fn regional_iperf_deadline_cuts_a_stalled_process_and_skips_remaining_mirrors() 
     assert_eq!(report.nodes[0].mirrors_tried, Some(1));
     assert!(report.note.unwrap().contains(BUDGET_NOTE));
     assert!(elapsed < budget + Duration::from_millis(250), "{elapsed:?}");
+}
+
+#[test]
+fn a_complete_regional_backup_clears_the_budget_note_from_a_capped_primary() {
+    let (report, ports, calls, _) =
+        regional_iperf_case(&[&["slow-send"], &["ok"]], Duration::from_secs(15));
+    // The primary uses too much of its 8.5 s window to start a reverse run.
+    assert_eq!(calls, [ports[0], ports[1], ports[1]]);
+    assert_eq!(report.nodes.len(), 1);
+    let node = &report.nodes[0];
+    assert_eq!((node.status.as_str(), node.mirrors_tried, node.port_used), ("ok", Some(2), Some(ports[1])));
+    assert_eq!((node.send_mbps, node.recv_mbps), (Some(420.0), Some(420.0)));
+    assert!(!report.note.as_deref().unwrap().contains(BUDGET_NOTE));
 }
 
 #[test]

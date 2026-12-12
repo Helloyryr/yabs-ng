@@ -103,7 +103,7 @@ yabs-ng run --max-duration 45 --disk-size 128
    - 双栈 HTTP(S) 优先尝试 IPv6，握手 250 毫秒未完成就并发尝试 IPv4。同一轮测速会记住已成功回退的地址族。
    - `--net` / `--full` 优先复用本机可用的 `iperf3`。缺失时，Linux 尝试使用系统包管理器静默安装（需要 root 或免密 `sudo -n`），macOS 尝试使用当前用户的 Homebrew。Debian/Ubuntu 优先选择仅客户端包，并为旧版预置禁启守护进程。安装后清理相关服务的运行状态和开机启用配置。安装预算上限为 60 秒，并受整次运行的剩余墙钟预算约束。
    - 使用 `--no-auto-install` 或 `YABS_NO_AUTO_INSTALL=1` 禁止改动系统软件包。普通 Quick、`--offline` / `--skip-net` 和 `--rtt-only` 均不启动安装器。独立的 `--fetch-tools` 仍按已有的签名和 SHA256 策略工作。无法获取 `iperf3` 时保留内置 HTTP(S) 测速，并在报告中说明原因。
-   - `--net` 和 `--full` 默认在网络阶段静默拉取 GitHub 巡检发布的区域镜像清单，最多等待 1.5 秒、读取 64 KiB。拉取或校验失败时使用内置镜像。可用 `--no-remote-manifest` 或 `YABS_NO_REMOTE_MANIFEST=1` 关闭自动拉取，或用 `YABS_NET_MANIFEST_URL` 指定其他 HTTPS 清单。显式 `--net-manifest` 优先。`--offline` 不发起任何网络请求。Audit 与 JSON 记录本次清单来源。区域公益镜像全部不可达且 Cloudflare 双向测速健康时，评级仅作区域备注。
+   - 启用区域 `iperf3` 测速且预算充足时，CLI 静默拉取 GitHub 巡检发布的区域镜像清单，最多等待 1.5 秒、读取 64 KiB。拉取或校验失败时使用内置镜像。可用 `--no-remote-manifest` 或 `YABS_NO_REMOTE_MANIFEST=1` 关闭自动拉取，或用 `YABS_NET_MANIFEST_URL` 指定其他 HTTPS 清单。显式 `--net-manifest` 优先。`--offline` 不发起任何网络请求。Audit 与 JSON 记录区域测速采用的清单来源。区域公益镜像全部不可达且 Cloudflare 双向测速健康时，评级仅作区域备注。
    - 使用 `iperf3` 时默认尝试所有配置区域。可用 `--reduce-net` 缩减覆盖，或用 `--net-manifest <本地JSON或HTTPS>` 指定其他节点。每个区域按同区镜像顺序容错，单区域最多 30 秒，网络阶段最多 60 秒。占线时轮换端口，不可达或超时则切换镜像。传输每方向至少 2 秒，保留 3.5 秒控制和收尾时间，RTT 达到 100ms 时保留 4.5 秒。全部候选均明确占线时标记 `busy`，评级仅作备注。
    - `yabs-ng net-catalog` 可离线导出内置清单。自定义 `iperf3` 节点可通过 `port` 和可选 `port_max` 指定端口池，明确占线时最多尝试三个端口。定时巡检从同一清单检查全部镜像并保留 30 天的 JSON 结果。
 6. **综合评级与落地建议（`VERDICT`）**
