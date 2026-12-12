@@ -1,9 +1,9 @@
-use crate::cmd::{command_exists, is_aborted, run_with_timeout, worker_time_remaining};
+use crate::cmd::{is_aborted, run_with_timeout, worker_time_remaining};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
-use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe, NetworkTransferFailure, TcpRttStats, DOWNLOAD_ONLY_FALLBACK_NOTE};
+use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe, NetworkTransferFailure, TcpRttStats, DOWNLOAD_ONLY_FALLBACK_NOTE, IPERF3_MISSING_NOTE};
 use yabs_core::rating::{UNVERIFIED_NETWORK, UNVERIFIED_NETWORK_TRANSFER};
 
 mod catalog;
@@ -22,6 +22,12 @@ pub enum IpFamily {
     Auto,
     Ipv4Only,
     Ipv6Only,
+}
+
+/// A direct HTTP agent with bounded DNS and connect time, dual-stack fallback,
+/// TLS validation, and no automatic redirects.
+pub fn bounded_http_agent(timeout: Duration, family: IpFamily) -> ureq::Agent {
+    http::agent(timeout, &Dialer::default().with_family(family))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -85,15 +91,30 @@ pub fn run_network_with_updates(
     let iperf = if cfg.rtt_only {
         None
     } else {
-        cfg.iperf3_bin
-            .as_deref()
-            .or_else(|| command_exists("iperf3").then_some("iperf3"))
+        cfg.iperf3_bin.as_deref()
     };
+    run_online(cfg, iperf, deadline, &mut update)
+}
+
+fn run_online(
+    cfg: &NetBenchConfig,
+    iperf: Option<&str>,
+    deadline: Instant,
+    update: &mut impl FnMut(NetworkBenchResult),
+) -> NetworkBenchResult {
+    let missing_iperf = !cfg.rtt_only && iperf.is_none();
     let mut result = NetworkBenchResult::default();
     let dialer = Dialer::default();
     let regional_nodes = match &cfg.manifest {
         Some(source) => match manifest::load(source, &dialer.with_family(cfg.ip_family), time_left(deadline)) {
-            Ok(m) => m.nodes,
+            Ok(m) => {
+                if missing_iperf && m.nodes.iter().any(|node| node.protocol == Protocol::Iperf3) {
+                    result.note = Some(IPERF3_MISSING_NOTE.into());
+                }
+                m.nodes.into_iter().filter(|node| {
+                    !missing_iperf || node.protocol != Protocol::Iperf3 || node.url.is_some()
+                }).collect()
+            },
             Err(error) => {
                 return NetworkBenchResult {
                     unverified: Some(true),
@@ -103,7 +124,10 @@ pub fn run_network_with_updates(
             }
         },
         None => {
-            probe_http_sources(&catalog::http_sources(), cfg, &dialer, deadline, &mut result, &mut update);
+            if missing_iperf {
+                result.note = Some(IPERF3_MISSING_NOTE.into());
+            }
+            probe_http_sources(&catalog::http_sources(), cfg, &dialer, deadline, &mut result, update);
             if cfg.rtt_only || iperf.is_some() {
                 catalog::regional_sources(cfg.reduced)
             } else {
@@ -130,8 +154,17 @@ pub fn run_network_with_updates(
                 break;
             }
             let node_deadline = deadline.min(Instant::now() + Duration::from_secs(10));
-            let mut probe = measure_node(node, cfg, iperf, &dialer, node_deadline);
-            if !probe.reachable
+            let use_http_fallback = missing_iperf && node.protocol == Protocol::Iperf3;
+            let mut probe = if use_http_fallback {
+                let mut fallback = node.clone();
+                fallback.protocol = Protocol::Https;
+                let mut probe = measure_node(&fallback, cfg, None, &dialer, node_deadline);
+                probe.failover_used = true;
+                probe
+            } else {
+                measure_node(node, cfg, iperf, &dialer, node_deadline)
+            };
+            if !use_http_fallback && !probe.reachable
                 && !cfg.rtt_only
                 && node.protocol == Protocol::Iperf3
                 && node.url.is_some()
@@ -150,18 +183,33 @@ pub fn run_network_with_updates(
             }
         }
         if let Some(probe) = outcome {
-            publish_probe(&mut result, probe, &mut update);
+            publish_probe(&mut result, probe, update);
         }
     }
     if !result.nodes.iter().any(|node| node.reachable) {
         result.unverified = Some(true);
-        result.note = Some(if result.nodes.iter().any(NetworkNodeProbe::has_tcp_rtt) {
-            UNVERIFIED_NETWORK_TRANSFER.into()
+        let note = if result.nodes.iter().any(NetworkNodeProbe::has_tcp_rtt) {
+            UNVERIFIED_NETWORK_TRANSFER
         } else {
-            UNVERIFIED_NETWORK.into()
-        });
+            UNVERIFIED_NETWORK
+        };
+        append_note(&mut result.note, note);
     }
     result
+}
+
+fn append_note(note: &mut Option<String>, entry: &str) {
+    if let Some(note) = note {
+        if !note.contains(entry) {
+            if !note.ends_with('.') {
+                note.push('.');
+            }
+            note.push(' ');
+            note.push_str(entry);
+        }
+    } else {
+        *note = Some(entry.into());
+    }
 }
 
 fn publish_probe(
@@ -173,7 +221,7 @@ fn publish_probe(
     result.iperf3_used |= probe.engine.as_deref() == Some("iperf3")
         && (probe.send_mbps.is_some() || probe.recv_mbps.is_some());
     if probe.is_download_only_fallback() {
-        result.note = Some(DOWNLOAD_ONLY_FALLBACK_NOTE.into());
+        append_note(&mut result.note, DOWNLOAD_ONLY_FALLBACK_NOTE);
     }
     result.nodes.push(probe);
     result.unverified = result.nodes.iter().all(|node| !node.reachable).then_some(true);

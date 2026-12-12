@@ -8,6 +8,28 @@ use super::*;
 use yabs_core::rating::{Grade, Scorecard, Tier};
 
 #[test]
+fn narrow_share_status_keeps_url_and_delete_token_intact() {
+    let options = RenderOptions { width: 40, ..RenderOptions::plain_default() };
+    let url = "https://yabs-ng.vps-craft.com/s/MockShare01";
+    let token = "0123456789012345678901234567890123456789012";
+    assert_eq!(
+        render_share_status("Share URL", url, options),
+        format!("  Share URL :\n  {url}\n")
+    );
+    assert_eq!(
+        render_share_status("Delete token (keep private)", token, options),
+        format!("  Delete token (keep private) :\n  {token}\n")
+    );
+    let unavailable = render_share_status(
+        "Share URL",
+        "unavailable (the share server took too long to respond)",
+        options,
+    );
+    assert_eq!(unavailable.lines().count(), 3);
+    assert!(unavailable.lines().all(|line| visible_width(line) <= 40));
+}
+
+#[test]
 fn banner_and_closed_verdict_box_align_at_any_adaptive_width() {
     for width in [78usize, 88usize] {
         for color in [false, true] {

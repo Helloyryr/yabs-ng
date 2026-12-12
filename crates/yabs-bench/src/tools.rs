@@ -1,9 +1,13 @@
 use crate::cmd::{download_file, which_program, TempDirGuard};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::{Duration, Instant};
 use yabs_core::envelope::ToolProvenance;
 use yabs_supplychain::manifest::ComponentManifest;
 use yabs_supplychain::verify::{compute_file_sha256, verify_or_enforce_policy};
+
+mod iperf_install;
 
 const FIO_RELEASE_TAG: &str = "fio-3.42";
 const IPERF3_RELEASE_TAG: &str = "iperf3-3.21";
@@ -15,6 +19,7 @@ pub struct ToolResolveConfig<'a> {
     pub manifest: Option<&'a ComponentManifest>,
     pub need_fio: bool,
     pub need_iperf3: bool,
+    pub iperf3_install_window: Option<Duration>,
 }
 
 pub struct ResolvedTools {
@@ -22,10 +27,21 @@ pub struct ResolvedTools {
     pub iperf3_bin: Option<String>,
     pub provenance: Vec<ToolProvenance>,
     pub notes: Vec<String>,
+    pub iperf3_note: Option<String>,
     _guard: Option<TempDirGuard>,
 }
 
 impl ResolvedTools {
+    fn local_iperf3(&mut self, path: &Path, source: &str) {
+        self.iperf3_bin = Some(path.to_string_lossy().into_owned());
+        self.provenance.push(ToolProvenance {
+            name: "iperf3".into(),
+            source: source.into(),
+            sha256: compute_file_sha256(path).unwrap_or_else(|_| "unavailable".into()),
+            verified: true,
+        });
+    }
+
     pub fn executed(&self, started_programs: &[String]) -> Vec<ToolProvenance> {
         [
             ("fio", self.fio_bin.as_deref()),
@@ -64,11 +80,13 @@ pub fn yabs_upstream_arch(rust_arch: &str) -> Option<&'static str> {
 }
 
 pub fn resolve_external_tools(cfg: &ToolResolveConfig<'_>) -> ResolvedTools {
+    let install_deadline = cfg.iperf3_install_window.map(|window| Instant::now() + window);
     let mut out = ResolvedTools {
         fio_bin: None,
         iperf3_bin: None,
         provenance: Vec::new(),
         notes: Vec::new(),
+        iperf3_note: None,
         _guard: None,
     };
 
@@ -85,16 +103,20 @@ pub fn resolve_external_tools(cfg: &ToolResolveConfig<'_>) -> ResolvedTools {
             out.fio_bin = Some(p.to_string_lossy().into_owned());
         }
     }
-    if cfg.need_iperf3 {
-        if let Some(p) = which_program("iperf3") {
-            let sha = compute_file_sha256(&p).unwrap_or_else(|_| "unavailable".to_string());
-            out.provenance.push(ToolProvenance {
-                name: "iperf3".to_string(),
-                source: "local-path".to_string(),
-                sha256: sha,
-                verified: true,
-            });
-            out.iperf3_bin = Some(p.to_string_lossy().into_owned());
+    if cfg.need_iperf3 && !cfg.offline {
+        if let Some(path) = iperf_install::usable_iperf3() {
+            out.local_iperf3(&path, "local-path");
+            out.iperf3_note = Some("iperf3 source: already installed".into());
+        } else if let Some(deadline) = install_deadline {
+            match iperf_install::install_iperf3(deadline.saturating_duration_since(Instant::now())) {
+                Ok((path, manager)) => {
+                    out.local_iperf3(&path, "package-manager");
+                    out.iperf3_note = Some(format!("iperf3 source: auto-installed ({manager})"));
+                }
+                Err(reason) => out.iperf3_note = Some(format!("iperf3 auto-install unavailable ({reason})")),
+            }
+        } else {
+            out.iperf3_note = Some("iperf3 auto-install disabled".into());
         }
     }
 
@@ -151,6 +173,8 @@ pub fn resolve_external_tools(cfg: &ToolResolveConfig<'_>) -> ResolvedTools {
         ) {
             Ok((bin_path, prov)) => {
                 out.iperf3_bin = Some(bin_path);
+                let trust = if prov.verified { "verified" } else { "explicitly unpinned" };
+                out.iperf3_note = Some(format!("iperf3 source: {trust} download"));
                 out.provenance.push(prov);
             }
             Err(reason) => out.notes.push(format!("iperf3 fetch skipped: {reason}")),
@@ -219,6 +243,7 @@ mod tests {
                 verified: true,
             }).to_vec(),
             notes: Vec::new(),
+            iperf3_note: None,
             _guard: None,
         };
         assert!(resolved.executed(&[]).is_empty());

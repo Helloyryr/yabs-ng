@@ -286,7 +286,8 @@ pub(crate) fn render_envelope(out: &mut String, report: &ReportV1, ctx: &RenderC
                 } else {
                     st.yellow("unpinned")
                 };
-                format!("{} ({tag}, {})", t.name, st.dim(&short_hash(&t.sha256)))
+                let source = if t.name == "iperf3" { format!(", {}", t.source) } else { String::new() };
+                format!("{} ({tag}{source}, {})", t.name, st.dim(&short_hash(&t.sha256)))
             })
             .collect();
         write_kv_segments(

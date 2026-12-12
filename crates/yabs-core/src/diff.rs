@@ -1,7 +1,8 @@
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::bench_model::{Confidence, NetworkNodeProbe, ReportV1};
+use crate::bench_model::{Confidence, DiskEngineTier, NativeCpuKernel, NetworkNodeProbe, ReportV1};
+use crate::model::{ContainerKind, HypervisorKind, VirtInfo};
 use crate::rating::{HealthStatus, ScoreScale, Verdict};
 
 const DEFAULT_NOISE_PCT: f64 = 3.0;
@@ -182,7 +183,100 @@ fn cpu_block(base: &ReportV1, target: &ReportV1) -> Option<String> {
     if base.cpu.unoptimized_native_workload() || target.cpu.unoptimized_native_workload() {
         return Some("unoptimized CPU build".into());
     }
+    if known_difference(cpu_kernel(base), cpu_kernel(target)) {
+        return Some("different native CPU kernels".into());
+    }
+    if known_difference(native_profile(base), native_profile(target)) {
+        return Some("different native CPU workload profiles".into());
+    }
+    if virt_conflict(base, target) {
+        return Some("different virtualization stacks".into());
+    }
     None
+}
+
+fn cpu_kernel(report: &ReportV1) -> Option<NativeCpuKernel> {
+    report.cpu.method.as_ref()?.native_kernel
+}
+
+fn native_profile(report: &ReportV1) -> Option<&str> {
+    let profile = report.preflight.cpu_engine.as_str();
+    (score_scale(report) == ScoreScale::NativeIndex
+        && matches!(profile, "native_full" | "native_lite"))
+    .then_some(profile)
+}
+
+fn known_difference<T: PartialEq>(a: Option<T>, b: Option<T>) -> bool {
+    a.zip(b).is_some_and(|(a, b)| a != b)
+}
+
+fn cpu_cores(report: &ReportV1) -> (Option<usize>, Option<usize>) {
+    let cpu = &report.system.cpu;
+    let physical = cpu
+        .topology
+        .as_ref()
+        .and_then(|topology| topology.physical_cores.value())
+        .or(cpu.physical_cores)
+        .filter(|&count| count > 0);
+    let logical = cpu
+        .topology
+        .as_ref()
+        .map(|topology| topology.logical_cpus)
+        .filter(|&count| count > 0)
+        .or_else(|| (cpu.logical_cores > 0).then_some(cpu.logical_cores));
+    (physical, logical)
+}
+
+fn different_cores(base: &ReportV1, target: &ReportV1) -> bool {
+    let (bp, bl) = cpu_cores(base);
+    let (tp, tl) = cpu_cores(target);
+    known_difference(bp, tp) || known_difference(bl, tl)
+}
+
+fn thread_count(report: &ReportV1) -> Option<usize> {
+    (report.cpu.threads_used > 0).then_some(report.cpu.threads_used)
+}
+
+fn disk_tier(report: &ReportV1, size: &str) -> Option<DiskEngineTier> {
+    let disk = &report.disk;
+    let block = disk.blocks.iter().find(|block| block.block_size == size)?;
+    let tier = block.engine_tier.unwrap_or(disk.engine_tier);
+    (tier != DiskEngineTier::Unknown).then_some(tier)
+}
+
+fn disk_io_mode(report: &ReportV1) -> &'static str {
+    let disk = &report.disk;
+    if !disk.direct_io_effective
+        && report.preflight.notes.iter().any(|note| {
+            note.contains("tmpfs disk benchmark")
+                || note.contains("is on tmpfs (in-memory)")
+                || note.contains("tmpfs disk workload")
+        })
+    {
+        "tmpfs (buffered)"
+    } else if disk.blocks.is_empty() {
+        "N/A"
+    } else if disk.direct_io_effective {
+        "direct"
+    } else {
+        "buffered (page cache)"
+    }
+}
+
+fn disk_block(base: &ReportV1, target: &ReportV1, size: &str) -> Option<&'static str> {
+    let a = disk_io_mode(base);
+    let b = disk_io_mode(target);
+    if a == "tmpfs (buffered)" || b == "tmpfs (buffered)" {
+        Some("tmpfs results include memory filesystem effects")
+    } else if a != b && a != "N/A" && b != "N/A" {
+        Some("different disk I/O modes")
+    } else if known_difference(disk_tier(base, size), disk_tier(target, size)) {
+        Some("different disk engine tiers")
+    } else if virt_conflict(base, target) {
+        Some("different virtualization stacks")
+    } else {
+        None
+    }
 }
 
 fn positive(v: f64) -> Option<f64> {
@@ -264,6 +358,11 @@ fn metrics(base: &ReportV1, target: &ReportV1, mode: Mode) -> Vec<MetricDiff> {
     let b = &base.cpu;
     let t = &target.cpu;
     let cpu_block = cpu_block(base, target);
+    let multi_block = cpu_block.as_deref().or_else(|| {
+        (known_difference(thread_count(base), thread_count(target))
+            || different_cores(base, target))
+        .then_some("different CPU topology or worker count")
+    });
     let faster = Rule::Higher(DEFAULT_NOISE_PCT);
     let lower = Rule::Lower(DEFAULT_NOISE_PCT);
     let mut rows = vec![
@@ -281,7 +380,7 @@ fn metrics(base: &ReportV1, target: &ReportV1, mode: Mode) -> Vec<MetricDiff> {
                     .flatten()
             }),
             Rule::Higher(noise(b.mc_cv_pct, t.mc_cv_pct)),
-            cpu_block.as_deref(),
+            multi_block,
         ),
     ];
     let mut add = |id, values, rule| rows.push(metric(id, values, rule, None));
@@ -307,7 +406,15 @@ fn metrics(base: &ReportV1, target: &ReportV1, mode: Mode) -> Vec<MetricDiff> {
         pair(base, target, |r| positive(r.memory.as_ref()?.dram_lat_ns?)),
         lower,
     );
-    add(
+    let mut add_disk = |id, values: (Option<f64>, Option<f64>), rule, size| {
+        let reason = if values.0.is_some() && values.1.is_some() {
+            disk_block(base, target, size)
+        } else {
+            None
+        };
+        rows.push(metric(id, values, rule, reason));
+    };
+    add_disk(
         ("disk.4k_read_iops", "Disk 4K Read", "IOPS"),
         pair(base, target, |r| {
             positive(
@@ -319,8 +426,9 @@ fn metrics(base: &ReportV1, target: &ReportV1, mode: Mode) -> Vec<MetricDiff> {
             )
         }),
         faster,
+        "4K",
     );
-    add(
+    add_disk(
         ("disk.4k_write_iops", "Disk 4K Write", "IOPS"),
         pair(base, target, |r| {
             positive(
@@ -332,8 +440,9 @@ fn metrics(base: &ReportV1, target: &ReportV1, mode: Mode) -> Vec<MetricDiff> {
             )
         }),
         faster,
+        "4K",
     );
-    add(
+    add_disk(
         ("disk.4k_qd1_p99", "Disk 4K QD1 P99", "ms"),
         pair(base, target, |r| {
             r.disk
@@ -343,8 +452,9 @@ fn metrics(base: &ReportV1, target: &ReportV1, mode: Mode) -> Vec<MetricDiff> {
                 .map(|p| p.p99_ms)
         }),
         lower,
+        "4K",
     );
-    add(
+    add_disk(
         ("disk.1m_read", "Disk 1M Read", "MB/s"),
         pair(base, target, |r| {
             positive(
@@ -356,8 +466,9 @@ fn metrics(base: &ReportV1, target: &ReportV1, mode: Mode) -> Vec<MetricDiff> {
             )
         }),
         faster,
+        "1M",
     );
-    add(
+    add_disk(
         ("disk.1m_write", "Disk 1M Write", "MB/s"),
         pair(base, target, |r| {
             positive(
@@ -369,7 +480,9 @@ fn metrics(base: &ReportV1, target: &ReportV1, mode: Mode) -> Vec<MetricDiff> {
             )
         }),
         faster,
+        "1M",
     );
+    let mut add = |id, values, rule| rows.push(metric(id, values, rule, None));
     let mut add_network = |id, read: fn(&NetworkNodeProbe) -> Option<f64>, rule| {
         let (values, rule) = network_delta(base, target, mode, rule, read);
         add(id, values, rule);
@@ -431,15 +544,77 @@ fn format_isolation(r: &ReportV1) -> String {
     }
 }
 
+fn observed_hypervisor(virt: &VirtInfo) -> Option<HypervisorKind> {
+    use HypervisorKind::*;
+    if let Some(kind) = virt.layers.as_ref().and_then(|layers| layers.hypervisor.value()) {
+        return (kind != UnknownGuest).then_some(kind);
+    }
+    match virt.hypervisor.trim().to_ascii_lowercase().as_str() {
+        "bare-metal" | "no hypervisor detected" => Some(NoneDetected),
+        "kvm" => Some(Kvm),
+        "hyper-v" => Some(HyperV),
+        "nitro" => Some(Nitro),
+        "xen" => Some(Xen),
+        "vmware" => Some(Vmware),
+        "bhyve" => Some(Bhyve),
+        "virtualbox" => Some(VirtualBox),
+        "parallels" => Some(Parallels),
+        _ => None,
+    }
+}
+
+fn observed_containers(virt: &VirtInfo) -> Option<&[ContainerKind]> {
+    match &virt.layers.as_ref()?.containers {
+        crate::metric::Metric::Measured(kinds) => Some(kinds),
+        _ => None,
+    }
+}
+
+fn observed_container_types(virt: &VirtInfo) -> Option<BTreeSet<&'static str>> {
+    let kinds = observed_containers(virt)?;
+    if kinds.contains(&ContainerKind::Unknown) {
+        return None;
+    }
+    Some(kinds.iter().map(|kind| kind.as_str()).collect())
+}
+
+fn observed_container_presence(virt: &VirtInfo) -> Option<bool> {
+    observed_containers(virt)
+        .map(|kinds| !kinds.is_empty())
+        .or_else(|| virt.is_container.then_some(true))
+}
+
+fn virt_conflict(base: &ReportV1, target: &ReportV1) -> bool {
+    let a = &base.system.virt;
+    let b = &target.system.virt;
+    known_difference(observed_hypervisor(a), observed_hypervisor(b))
+        || known_difference(observed_container_presence(a), observed_container_presence(b))
+        || known_difference(observed_container_types(a), observed_container_types(b))
+        || a.layers.as_ref().zip(b.layers.as_ref()).is_some_and(|(a, b)| {
+            known_difference(a.cloud, b.cloud)
+                || known_difference(a.additional_cloud.as_deref(), b.additional_cloud.as_deref())
+        })
+}
+
 fn virt(r: &ReportV1) -> String {
     let v = &r.system.virt;
+    let measured = v.layers.as_ref().and_then(|layers| layers.hypervisor.value());
+    let hypervisor = match measured.or_else(|| observed_hypervisor(v)) {
+        Some(kind) => kind.as_str(),
+        None => v.hypervisor.as_str(),
+    };
     if let Some(layers) = &v.layers {
-        let mut parts = vec![layers
-            .hypervisor
-            .value()
-            .map_or_else(|| v.hypervisor.clone(), |h| h.as_str().into())];
+        let mut parts = vec![hypervisor.to_owned()];
         if let crate::metric::Metric::Measured(containers) = &layers.containers {
-            parts.extend(containers.iter().copied().map(|c| c.as_str().into()));
+            let mut names: Vec<_> = containers
+                .iter()
+                .map(|container| container.as_str())
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            parts.extend(names.into_iter().map(String::from));
+        } else if v.is_container {
+            parts.push("container".into());
         }
         if let Some(cloud) = layers.cloud {
             parts.push(cloud.as_str().into());
@@ -451,7 +626,7 @@ fn virt(r: &ReportV1) -> String {
     }
     format!(
         "{}{}",
-        v.hypervisor,
+        hypervisor,
         if v.is_container { " / container" } else { "" }
     )
 }
@@ -598,7 +773,6 @@ fn envelope(base: &ReportV1, target: &ReportV1, mode: Mode) -> Vec<EnvelopeCheck
             &target.system.kernel_release,
         ),
         ("distro", Info, &base.system.distro, &target.system.distro),
-        ("disk_engine", Warn, &base.disk.engine, &target.disk.engine),
         (
             "run_profile",
             Warn,
@@ -620,7 +794,76 @@ fn envelope(base: &ReportV1, target: &ReportV1, mode: Mode) -> Vec<EnvelopeCheck
         format_isolation(base),
         format_isolation(target),
     );
-    check("virt_stack", host_check, virt(base), virt(target));
+    let virt_severity = if virt_conflict(base, target) { Warn } else { Info };
+    check("virt_stack", virt_severity, virt(base), virt(target));
+    check(
+        "disk_engine",
+        Warn,
+        base.disk.result_engine().into(),
+        target.disk.result_engine().into(),
+    );
+    let describe_tiers = |report: &ReportV1| {
+        report
+            .disk
+            .blocks
+            .iter()
+            .filter_map(|block| {
+                let size = block.block_size.as_str();
+                Some((size.to_owned(), disk_tier(report, size)?))
+            })
+            .collect::<BTreeMap<_, _>>()
+            .into_iter()
+            .map(|(size, tier)| format!("{size} {tier:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let common_tier_differs = base.disk.blocks.iter().any(|block| {
+        let size = block.block_size.as_str();
+        known_difference(disk_tier(base, size), disk_tier(target, size))
+    });
+    if common_tier_differs {
+        check(
+            "disk_engine_tier",
+            Warn,
+            describe_tiers(base),
+            describe_tiers(target),
+        );
+    }
+    let base_disk_mode = disk_io_mode(base);
+    let target_disk_mode = disk_io_mode(target);
+    if base_disk_mode != target_disk_mode
+        && (base_disk_mode == "tmpfs (buffered)"
+            || target_disk_mode == "tmpfs (buffered)"
+            || (base_disk_mode != "N/A" && target_disk_mode != "N/A"))
+    {
+        check(
+            "disk_io_mode",
+            Warn,
+            base_disk_mode.into(),
+            target_disk_mode.into(),
+        );
+    }
+    let kernel = |report| {
+        cpu_kernel(report)
+            .map_or("N/A", NativeCpuKernel::as_str)
+            .to_owned()
+    };
+    if known_difference(cpu_kernel(base), cpu_kernel(target)) {
+        check("cpu_native_kernel", Warn, kernel(base), kernel(target));
+    }
+    if known_difference(native_profile(base), native_profile(target)) {
+        let profile = |report| native_profile(report).unwrap_or("N/A").to_owned();
+        check("cpu_workload_profile", Warn, profile(base), profile(target));
+    }
+    if different_cores(base, target) {
+        let cores = |report| {
+            let (physical, logical) = cpu_cores(report);
+            let count =
+                |value: Option<usize>| value.map_or_else(|| "N/A".into(), |n| n.to_string());
+            format!("{} physical / {} logical", count(physical), count(logical))
+        };
+        check("cpu_cores", Warn, cores(base), cores(target));
+    }
     check(
         "mem_working_set",
         Warn,
@@ -668,6 +911,14 @@ fn envelope(base: &ReportV1, target: &ReportV1, mode: Mode) -> Vec<EnvelopeCheck
             .join(", ")
     };
     check("disk_access", Warn, disk_access(base), disk_access(target));
+    if base_disk_mode == "tmpfs (buffered)" && base_disk_mode == target_disk_mode {
+        checks.push(EnvelopeCheck {
+            field: "disk_io_mode",
+            severity: Warn,
+            base: base_disk_mode.into(),
+            target: target_disk_mode.into(),
+        });
+    }
     let net_a = reachable_endpoints(base);
     let net_b = reachable_endpoints(target);
     if net_a != net_b {
@@ -769,5 +1020,67 @@ pub fn compare<'a>(
         },
         regression_threshold_pct: threshold_pct,
         exit_reason,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report() -> ReportV1 {
+        serde_json::from_str(include_str!("../../../schema/fixtures/linux-kvm.json")).unwrap()
+    }
+
+    #[test]
+    fn audited_native_suite_revisions_warn_but_stay_comparable() {
+        let mut base = report();
+        let mut target = base.clone();
+        base.suite_revision = 7;
+        target.suite_revision = 9;
+        let diff = compare(&base, &target, Mode::Regression, Some(1.0), true);
+        assert_eq!(diff.exit_code(), 0);
+        assert!(diff
+            .envelope_checks
+            .iter()
+            .any(|check| check.field == "suite_revision" && check.severity == Severity::Warn));
+        assert_eq!(diff.metrics[0].status, Status::Noise);
+    }
+
+    #[test]
+    fn absent_legacy_topology_and_kernel_do_not_invent_drift() {
+        let base = report();
+        let mut target = base.clone();
+        target.cpu.method = None;
+        target.system.cpu.physical_cores = None;
+        target.system.cpu.topology = None;
+        let diff = compare(&base, &target, Mode::Compare, None, false);
+        assert!(!diff
+            .envelope_checks
+            .iter()
+            .any(|check| matches!(check.field, "cpu_native_kernel" | "cpu_cores")));
+        assert!(diff.metrics[0].delta_pct.is_some());
+    }
+
+    #[test]
+    fn engine_tier_blocks_only_disk_workloads_with_changed_provenance() {
+        let base = report();
+        let mut target = base.clone();
+        target
+            .disk
+            .blocks
+            .iter_mut()
+            .find(|block| block.block_size == "4K")
+            .unwrap()
+            .engine_tier = Some(DiskEngineTier::NativeMt);
+        let diff = compare(&base, &target, Mode::Regression, Some(1.0), false);
+        let by_key = |key| {
+            diff.metrics
+                .iter()
+                .find(|metric| metric.key == key)
+                .unwrap()
+        };
+        assert_eq!(by_key("disk.4k_read_iops").status, Status::Incomparable);
+        assert_ne!(by_key("disk.1m_read").status, Status::Incomparable);
+        assert_eq!(diff.metrics[0].status, Status::Noise);
     }
 }

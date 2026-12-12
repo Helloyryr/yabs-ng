@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 const TRANSFER_LIMIT: u64 = 32 * 1024 * 1024;
 
-fn agent(timeout: Duration, dialer: &Dialer) -> ureq::Agent {
+pub(super) fn agent(timeout: Duration, dialer: &Dialer) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .timeout_connect(Some(timeout.min(Duration::from_secs(3))))

@@ -322,6 +322,7 @@ fn iperf_pool_case(mode: &str, budget: Duration) -> (NetworkNodeProbe, Vec<u16>,
     let path = dir.path().join("iperf3");
     let ports = test_port_pool(5);
     let script = r#"#!/bin/sh
+if [ "${1-}" = "--version" ]; then exit 0; fi
 mode=$(cat "$0.mode")
 reverse=0
 while [ "$#" -gt 0 ]; do
@@ -362,6 +363,14 @@ exit 1
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(path.with_extension("mode"), mode).unwrap();
     let program = (mode != "not-installed").then(|| path.to_str().unwrap());
+    if let Some(program) = program {
+        // Charge fixture startup to setup, as the CLI does when probing iperf3.
+        assert!(std::process::Command::new(program)
+            .arg("--version")
+            .status()
+            .unwrap()
+            .success());
+    }
     let cfg = NetBenchConfig {
         offline: false,
         reduced: true,
@@ -468,4 +477,45 @@ fn iperf_pool_without_an_installed_binary_probes_only_the_configured_port() {
     assert!(report.rtt.is_some());
     assert_eq!(report.send_failure, Some(NetworkTransferFailure::Unavailable));
     assert_eq!(report.recv_failure, Some(NetworkTransferFailure::Unavailable));
+}
+
+#[test]
+fn missing_iperf_note_survives_http_success_and_failure_but_not_rtt_only() {
+    let cfg = NetBenchConfig {
+        offline: false, reduced: true, rtt_only: false, ip_family: IpFamily::Ipv4Only,
+        probe_timeout_ms: 300, iperf_secs: 1, iperf3_bin: None, manifest: None,
+    };
+    // An exhausted budget prohibits public requests. The built-in planner still
+    // needs to report why it could not schedule regional throughput tests.
+    let builtin = run_online(&cfg, None, Instant::now(), &mut |_| {});
+    assert!(builtin.nodes.is_empty());
+    assert!(builtin.note.unwrap().contains(IPERF3_MISSING_NOTE));
+
+    for status in [200, 503] {
+        let (http, server) = mock_source("Primary", status, Some(status));
+        let mut region = http.clone();
+        region.region = "Regional".into();
+        region.protocol = Protocol::Iperf3;
+        let (host, port) = http.endpoint().unwrap();
+        region.host = Some(host);
+        region.port = Some(port);
+        region.url = None;
+        region.upload_url = None;
+        let mut cfg = NetBenchConfig {
+            offline: false, reduced: true, rtt_only: false,
+            ip_family: IpFamily::Ipv4Only, probe_timeout_ms: 500, iperf_secs: 1,
+            iperf3_bin: None, manifest: Some(ManifestSource::Inline(manifest::Manifest {
+                version: 1, nodes: vec![http, region],
+            })),
+        };
+        let report = run_online(&cfg, None, Instant::now() + Duration::from_secs(5), &mut |_| {});
+        server.join().unwrap();
+        let note = report.note.as_deref().unwrap();
+        assert!(note.contains(IPERF3_MISSING_NOTE), "{note}");
+        assert_eq!(note.contains(UNVERIFIED_NETWORK_TRANSFER), status == 503, "{note}");
+        assert_eq!(report.has_throughput(), status == 200);
+        cfg.rtt_only = true;
+        let report = run_online(&cfg, None, Instant::now(), &mut |_| {});
+        assert!(!report.note.unwrap().contains(IPERF3_MISSING_NOTE));
+    }
 }

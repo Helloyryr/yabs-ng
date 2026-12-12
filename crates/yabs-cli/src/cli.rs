@@ -87,6 +87,15 @@ pub struct RunArgs {
     /// Force strictly offline mode (zero network requests, even with --full)
     #[arg(long, visible_alias = "skip-net", default_value_t = false, conflicts_with_all = ["net", "upload", "fetch_tools", "gb"])]
     pub offline: bool,
+    /// Skip automatic iperf3 package installation (also YABS_NO_AUTO_INSTALL=1)
+    #[arg(long)]
+    pub no_auto_install: bool,
+    /// Disable automatic report sharing with --net or --full (also YABS_NO_UPLOAD=1 or YABS_SHARE=0)
+    #[arg(long)]
+    pub no_upload: bool,
+    /// Share service HTTPS origin or upload URL (also YABS_SHARE_ENDPOINT; local HTTP requires a loopback address)
+    #[arg(long, value_name = "URL")]
+    pub share_endpoint: Option<String>,
     /// Limit the total benchmark wall clock in seconds
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400))]
     pub max_duration: Option<u64>,
@@ -96,7 +105,7 @@ pub struct RunArgs {
     /// Reduce network locations to 3 primary regions (EU-West, US-East, AP-East)
     #[arg(short = 'r', long, default_value_t = false, conflicts_with = "all_regions")]
     pub reduce_net: bool,
-    /// Probe all configured regions even in --quick --net mode
+    /// Probe all configured regions (the default)
     #[arg(long, default_value_t = false, conflicts_with = "reduce_net")]
     pub all_regions: bool,
     /// Only run TCP RTT failover probes (skip iperf3 bandwidth transfers)
@@ -111,10 +120,10 @@ pub struct RunArgs {
     /// Run official Geekbench 6 or 7 wrapped with 4Hz isolated telemetry
     #[arg(long, value_parser = parse_gb_version)]
     pub gb: Option<u8>,
-    /// Explicitly allow uploading results (required for unlicensed Geekbench Tryout)
+    /// Allow official Geekbench result upload (required for unlicensed Geekbench Tryout)
     #[arg(long, default_value_t = false)]
     pub upload: bool,
-    /// Path to Geekbench Pro license file ('<email> <key>') for offline --no-upload scoring
+    /// Geekbench Pro license file ('<email> <key>') for scoring without official upload
     #[arg(long)]
     pub gb_license: Option<PathBuf>,
     /// Pin expected SHA256 for downloaded Geekbench tarball (zero-trust gate)

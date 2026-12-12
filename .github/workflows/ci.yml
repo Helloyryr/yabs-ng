@@ -1,10 +1,9 @@
 name: CI
 
-
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
-  
+
 on:
   push:
     branches: [main, 'codex/**', 'verify/**']
@@ -25,21 +24,28 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Three pairs share per-run slots (one slot is only used by opt-in networking).
+  # Each pair has at most two jobs, so a pending check cannot be replaced.
+  # Including matrix entries, no more than 15 jobs can run in one workflow.
   compatibility-and-bootstrap:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Install Schema and POSIX tooling
+      - name: Install Schema, POSIX and RISC-V packaging tooling
         run: |
+          echo 'deb [trusted=yes] https://repo.goreleaser.com/apt/ /' | sudo tee /etc/apt/sources.list.d/goreleaser.list
           sudo apt-get update
-          sudo apt-get install -y python3-jsonschema shellcheck busybox
+          sudo apt-get install -y python3-jsonschema shellcheck busybox gcc-riscv64-linux-gnu nfpm
       - name: ShellCheck and POSIX bootstrap under dash and BusyBox ash
         run: |
           sh -n run.sh
           shellcheck -s sh run.sh
           dash ops/check_bootstrap.sh
           YABS_TEST_BUSYBOX=1 busybox ash ops/check_bootstrap.sh
-          /usr/bin/python3 -m unittest discover -s ops -p 'test_*.py'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: PAL boundary on FreeBSD
         run: |
           rustup target add x86_64-unknown-freebsd
@@ -52,11 +58,26 @@ jobs:
             /usr/bin/python3 ops/verify_report_contract.py --strict-fields "$report"
           done
 
+      - name: Cross-build and package RISC-V
+        env:
+          CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: riscv64-linux-gnu-gcc
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/build --remap-path-prefix=$HOME=/home -C target-feature=+crt-static"
+          cargo build --release --locked --target riscv64gc-unknown-linux-musl -p yabs-cli
+          sh ops/ci_package.sh riscv64gc-unknown-linux-musl riscv64
+
   macos-basics:
+    concurrency:
+      group: ci-${{ github.run_id }}-${{ github.run_attempt }}-optional-network
+      cancel-in-progress: false
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7.0.1
 
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Run workspace unit tests
         run: bash ops/check_workspace_tests.sh
 
@@ -88,7 +109,7 @@ jobs:
           PY
 
   linux-full-contract:
-    needs: test-and-repro
+    needs: build-dist
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -96,48 +117,12 @@ jobs:
         with:
           name: yabs-ng-ci-dist
           path: dist
-      - name: Validate native Ubuntu and offline Alpine with all local benchmarks
-        shell: bash
+      - name: Validate offline Alpine with all local benchmarks
         run: |
-          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y python3-jsonschema
-          cargo build --release --locked -p yabs-cli
           chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
-          work="$RUNNER_TEMP/yabs-full"
-          mkdir -p "$work/test" "$work/out"
-          chmod 777 "$work/test" "$work/out"
-          for platform in ubuntu alpine; do
-            for variant in simple-88 audit-88 simple-50; do
-              case "$variant" in
-                simple-88) width=88; view=--simple ;;
-                audit-88) width=88; view=--audit ;;
-                simple-50) width=50; view=--simple ;;
-              esac
-              name="$platform-$variant"
-              # Exercise the complete workload independently of terminal layout.
-              args=(run --full "$view" --offline --no-html --no-md --force-native-disk --disk-mb 64 --cpu-secs 2 --color never)
-              export YABS_WIDTH="$width"
-              if [[ "$platform" == "ubuntu" ]]; then
-                command=(target/release/yabs-ng "${args[@]}" --disk-dir "$work/test" --json-out "$work/out/$name.json")
-              else
-                command=(docker run --rm --network none -e "YABS_WIDTH=$width" \
-                  -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
-                  -v "$work:/work" alpine:latest yabs-ng "${args[@]}" --disk-dir /work/test --json-out "/work/out/$name.json")
-              fi
-              if ! "${command[@]}" > "$work/out/$name.txt" 2> "$work/out/$name.stderr"; then
-                cat "$work/out/$name.stderr"
-                printf '::error title=%s::Benchmark process failed to return a report\n' "$name"
-                exit 1
-              fi
-              if ! result=$(/usr/bin/python3 ops/verify_report_contract.py "$work/out/$name.json" \
-                --terminal "$work/out/$name.txt" --width "$width" --disk-dir "$work/test" --full --platform linux --strict-fields 2>&1); then
-                printf '::error title=%s::%s\n' "$name" "${result//$'\n'/%0A}"
-                exit 1
-              fi
-              printf '%s\n' "$result"
-            done
-          done
+          bash ops/ci_linux_contract.sh alpine
       - name: Verify restricted DMI access and narrow CLI output as UID 1000
         shell: bash
         run: |
@@ -190,7 +175,7 @@ jobs:
           assert terminal.isascii() and "\x1b" not in terminal
           assert "UUID N/A" in terminal and "Serial N/A" in terminal
           PY
-      - name: Upload full Linux acceptance reports
+      - name: Upload Alpine and non-root acceptance reports
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
@@ -198,143 +183,115 @@ jobs:
           path: ${{ runner.temp }}/yabs-full/out
           retention-days: 7
 
-  test-and-repro:
+  linux-full-contract-ubuntu:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Validate native Ubuntu with all local benchmarks
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-jsonschema
+          cargo build --release --locked -p yabs-cli
+          bash ops/ci_linux_contract.sh ubuntu
+      - name: Upload native Ubuntu acceptance reports
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: linux-full-reports-ubuntu
+          path: ${{ runner.temp }}/yabs-full/out
+          retention-days: 7
 
+  build-dist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
       - name: Install locked Rust toolchain from rust-toolchain.toml
         run: rustup show
-
-      - name: Install Linux cross linkers and nfpm
+      - name: Set deterministic build flags
+        run: echo "RUSTFLAGS=--remap-path-prefix=$GITHUB_WORKSPACE=/build --remap-path-prefix=$HOME=/home -C target-feature=+crt-static" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Install musl linker and nfpm
         run: |
           echo 'deb [trusted=yes] https://repo.goreleaser.com/apt/ /' | sudo tee /etc/apt/sources.list.d/goreleaser.list
           sudo apt-get update
-          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu nfpm
+          sudo apt-get install -y musl-tools nfpm
+      - name: Build x86_64 static binary and deb/rpm/apk/archlinux packages
+        run: |
+          set -eu
+          cargo build --release --locked --target x86_64-unknown-linux-musl -p yabs-cli
+          sh ops/ci_package.sh x86_64-unknown-linux-musl amd64
+      - name: Upload x86_64 binary and packages
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: yabs-ng-ci-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
 
-      - name: Validate POSIX bootstrapper and CI summary script syntax
+  rust-test-clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Verify bootstrap and CI summary script syntax
         run: |
           sh -n run.sh
           python3 -m py_compile ops/ci_summary.py
-
       - name: Run workspace unit tests
         run: bash ops/check_workspace_tests.sh
-
       - name: Run strict Clippy
+        if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Run CI helper unit tests
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-jsonschema
+          /usr/bin/python3 -m unittest discover -s ops -p 'test_*.py'
 
+  repro-check:
+    needs: build-dist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: yabs-ng-ci-dist
+          path: dist
+      - name: Set deterministic build flags
+        run: echo "RUSTFLAGS=--remap-path-prefix=$GITHUB_WORKSPACE=/build --remap-path-prefix=$HOME=/home -C target-feature=+crt-static" >> "$GITHUB_ENV"
       - name: Verify byte-for-byte reproducible build (x86_64-unknown-linux-musl)
         shell: bash
         run: |
           set -euo pipefail
-          export RUSTFLAGS="--remap-path-prefix=${GITHUB_WORKSPACE}=/build --remap-path-prefix=${HOME}=/home -C target-feature=+crt-static"
-          D1=$(mktemp -d /tmp/yabs-ci-a.XXXXXX)
-          D2=$(mktemp -d /tmp/yabs-ci-b.XXXXXX)
-          trap 'rm -rf "$D1" "$D2"' EXIT
-
-          CARGO_TARGET_DIR="$D1" cargo build --release --locked --target x86_64-unknown-linux-musl -p yabs-cli
-          CARGO_TARGET_DIR="$D2" cargo build --release --locked --target x86_64-unknown-linux-musl -p yabs-cli
-
-          H1=$(sha256sum "$D1/x86_64-unknown-linux-musl/release/yabs-ng" | awk '{print $1}')
-          H2=$(sha256sum "$D2/x86_64-unknown-linux-musl/release/yabs-ng" | awk '{print $1}')
-          echo "Pass 1: $H1"
-          echo "Pass 2: $H2"
-          test "$H1" = "$H2"
-
-      - name: Build 3-arch static binaries and deb/rpm/apk/archlinux packages
-        shell: bash
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
-          CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER: riscv64-linux-gnu-gcc
-        run: |
-          set -euo pipefail
-          export RUSTFLAGS="--remap-path-prefix=${GITHUB_WORKSPACE}=/build --remap-path-prefix=${HOME}=/home -C target-feature=+crt-static"
-          mkdir -p dist
-          VERSION="$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)"
-
-          declare -A ARCH_MAP=(
-            ["x86_64-unknown-linux-musl"]="amd64"
-            ["aarch64-unknown-linux-musl"]="arm64"
-            ["riscv64gc-unknown-linux-musl"]="riscv64"
-          )
-
-          for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl riscv64gc-unknown-linux-musl; do
-            cargo build --release --locked --target "$t" -p yabs-cli
-            cp "target/$t/release/yabs-ng" "dist/yabs-ng-$t"
-
-            NFPM_ARCH="${ARCH_MAP[$t]}"
-            BIN_PATH="${PWD}/dist/yabs-ng-$t"
-            sed \
-              -e "s|\${VERSION}|${VERSION}|g" \
-              -e "s|\${NFPM_ARCH}|${NFPM_ARCH}|g" \
-              -e "s|\${BIN_PATH}|${BIN_PATH}|g" \
-              ops/nfpm.yaml > /tmp/nfpm-rendered.yaml
-            for pkg in deb rpm apk archlinux; do
-              nfpm pkg --config /tmp/nfpm-rendered.yaml --packager "$pkg" --target dist/
-            done
-          done
-
-          file dist/yabs-ng-*-unknown-linux-musl
-          ls -lh dist/
-
-      - name: Upload x86_64 packages for distro matrix testing
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: yabs-ng-ci-dist
-          path: |
-            dist/yabs-ng-x86_64-unknown-linux-musl
-            dist/yabs-ng-aarch64-unknown-linux-musl
-            dist/*_amd64.deb
-            dist/*.x86_64.rpm
-            dist/*_x86_64.apk
-            dist/*-x86_64.pkg.tar.zst
-          retention-days: 7
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          scratch="$(mktemp -d "$RUNNER_TEMP/yabs-repro.XXXXXX")"
+          trap 'rm -rf "$scratch"' EXIT
+          CARGO_TARGET_DIR="$scratch" cargo build --release --locked --target x86_64-unknown-linux-musl -p yabs-cli
+          published=$(sha256sum dist/yabs-ng-x86_64-unknown-linux-musl | cut -d ' ' -f 1)
+          rebuilt=$(sha256sum "$scratch/x86_64-unknown-linux-musl/release/yabs-ng" | cut -d ' ' -f 1)
+          printf 'build-dist: %s\nrepro-check: %s\n' "$published" "$rebuilt"
+          test "$published" = "$rebuilt"
 
   distro-matrix:
-    needs: test-and-repro
+    name: Distribution smoke tests (${{ matrix.group }})
+    needs: build-dist
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - image: ubuntu:22.04
-            pkg: deb
-          - image: ubuntu:24.04
-            pkg: deb
-          - image: ubuntu:26.04
-            pkg: deb
-          - image: debian:11
-            pkg: deb
-          - image: debian:12
-            pkg: deb
-          - image: debian:13
-            pkg: deb
-          - image: rockylinux/rockylinux:8
-            pkg: rpm
-          - image: rockylinux/rockylinux:9
-            pkg: rpm
-          - image: rockylinux/rockylinux:10
-            pkg: rpm
-          - image: almalinux:8
-            pkg: rpm
-          - image: almalinux:9
-            pkg: rpm
-          - image: almalinux:10
-            pkg: rpm
-          - image: quay.io/centos/centos:stream9
-            pkg: rpm
-          - image: oraclelinux:9
-            pkg: rpm
-          - image: amazonlinux:2023
-            pkg: rpm
-          - image: fedora:latest
-            pkg: rpm
-          - image: opensuse/leap:latest
-            pkg: rpm
-          - image: alpine:latest
-            pkg: apk
-          - image: archlinux:latest
-            pkg: arch
+        group: [deb, rpm-el, rpm-other, apk-arch]
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Download built packages
@@ -342,89 +299,24 @@ jobs:
         with:
           name: yabs-ng-ci-dist
           path: dist
-
-      - name: Smoke-test native package install & execution in ${{ matrix.image }}
-        id: smoke
-        shell: bash
-        run: |
-          set -euo pipefail
-          IMAGE="${{ matrix.image }}"
-          PKG="${{ matrix.pkg }}"
-          SLUG="$(printf '%s' "$IMAGE" | tr '/:' '--' | tr -cd 'a-zA-Z0-9._-')"
-          echo "slug=${SLUG}" >> "$GITHUB_OUTPUT"
-
-          case "$PKG" in
-            deb)  INSTALL_CMD='dpkg -i /dist/yabs-ng*_amd64.deb' ;;
-            rpm)  INSTALL_CMD='rpm -ivh --nosignature /dist/yabs-ng*.x86_64.rpm' ;;
-            apk)  INSTALL_CMD='apk add --no-network --allow-untrusted /dist/yabs-ng*_x86_64.apk' ;;
-            arch) INSTALL_CMD='pacman -U --noconfirm /dist/yabs-ng*-x86_64.pkg.tar.zst' ;;
-            *)    echo "Unknown pkg type"; exit 1 ;;
-          esac
-
-          mkdir -p ci-out
-          chmod 777 ci-out
-
-          rc=0
-          failed_stage=
-          if python3 ops/ci_pull_image.py "$IMAGE" > ci-out/image-pull.log 2>&1; then
-            docker run --rm --pull=never \
-              -v "${PWD}/dist:/dist:ro" \
-              -v "${PWD}/ci-out:/out" \
-              "$IMAGE" sh -eu -c "
-                ${INSTALL_CMD}
-                yabs-ng --version
-                env_json=\"\$(yabs-ng inspect-env)\"
-                case \"\$env_json\" in
-                  *'\"distro\"'*) ;;
-                  *) echo 'inspect-env missing distro field' >&2; exit 1 ;;
-                esac
-                yabs-ng run --simple --offline --skip-disk --skip-mem --cpu-secs 2 --color never --json-out /out/report.json > /out/terminal.txt
-                if [ '$IMAGE' = 'ubuntu:24.04' ]; then
-                  yabs-ng run --audit --offline --skip-disk --skip-mem --cpu-secs 2 --color never > /out/audit.txt
-                  chmod 644 /out/audit.txt
-                fi
-                chmod 644 /out/report.json /out/terminal.txt
-                cat /out/terminal.txt
-              " 2>&1 | tee ci-out/container.log || rc=$?
-            if [ "$rc" -ne 0 ]; then
-              failed_stage=container
-            fi
-          else
-            rc=$?
-            failed_stage=image_pull
-            cat ci-out/image-pull.log
-          fi
-          if [ "$rc" -ne 0 ]; then
-            printf '::error title=Distro smoke test::%s %s exited with code %s\n' "$IMAGE" "$failed_stage" "$rc"
-          fi
-
-          python3 - "$IMAGE" "$PKG" "$SLUG" "$rc" "$failed_stage" <<'PY'
-          import json, sys
-          with open("ci-out/meta.json", "w", encoding="utf-8") as f:
-              json.dump(
-                  {
-                      "image": sys.argv[1],
-                      "pkg": sys.argv[2],
-                      "slug": sys.argv[3],
-                      "exit_code": int(sys.argv[4]),
-                      "failed_stage": sys.argv[5] or None,
-                  },
-                  f,
-                  indent=2,
-              )
-          PY
-          exit "$rc"
-
-      - name: Upload distro smoke-test result
-        if: always() && steps.smoke.outputs.slug != ''
+      - name: Smoke-test all native packages in the group
+        env:
+          DISTRO_GROUP: ${{ matrix.group }}
+        run: python3 ops/ci_distro_smoke.py "$DISTRO_GROUP" dist ci-out
+      - name: Upload this group's distro reports
+        if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: ci-result-${{ steps.smoke.outputs.slug }}
+          name: ci-result-${{ matrix.group }}
           path: ci-out/
+          if-no-files-found: error
           retention-days: 7
 
   robustness-matrix:
-    needs: test-and-repro
+    concurrency:
+      group: ci-${{ github.run_id }}-${{ github.run_attempt }}-resource-constraints
+      cancel-in-progress: false
+    needs: build-dist
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -524,7 +416,10 @@ jobs:
           test -z "$(ls -A /tmp/yabs-rob-4)"
 
   hostile-constraints:
-    needs: test-and-repro
+    concurrency:
+      group: ci-${{ github.run_id }}-${{ github.run_attempt }}-resource-constraints
+      cancel-in-progress: false
+    needs: build-dist
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -600,8 +495,11 @@ jobs:
           retention-days: 7
 
   real-network-smoke:
+    concurrency:
+      group: ci-${{ github.run_id }}-${{ github.run_attempt }}-optional-network
+      cancel-in-progress: false
     if: github.event_name == 'workflow_dispatch' && inputs.real_network
-    needs: test-and-repro
+    needs: build-dist
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -616,7 +514,7 @@ jobs:
           {"version":1,"nodes":[{"region":"Global","provider":"Cloudflare","protocol":"https","url":"https://speed.cloudflare.com/__down?bytes=8000000"}]}
           JSON
           mkdir -p "$RUNNER_TEMP/real-network"
-          YABS_WIDTH=88 dist/yabs-ng-x86_64-unknown-linux-musl run --quick --net --net-manifest "$RUNNER_TEMP/public-endpoint.json" \
+          YABS_WIDTH=88 dist/yabs-ng-x86_64-unknown-linux-musl run --quick --net --no-upload --net-manifest "$RUNNER_TEMP/public-endpoint.json" \
             --skip-disk --skip-mem --cpu-secs 2 --max-duration 25 --color never --json-out "$RUNNER_TEMP/real-network/report.json" \
             > "$RUNNER_TEMP/real-network/report.txt"
           python3 - "$RUNNER_TEMP/real-network/report.json" <<'PY'
@@ -632,49 +530,59 @@ jobs:
           retention-days: 7
 
   linux-e2e-full:
-    needs: test-and-repro
+    needs: build-dist
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - image: ubuntu:24.04
-            slug: ubuntu
-          - image: alpine:latest
-            slug: alpine
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v8.0.2
         with:
           name: yabs-ng-ci-dist
           path: dist
-      - name: Exercise the complete offline report workflow
+      - name: Exercise the complete offline report workflow on Ubuntu and Alpine
         shell: bash
-        env:
-          IMAGE: ${{ matrix.image }}
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y python3-jsonschema
           chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
-          out="$RUNNER_TEMP/linux-e2e-full"
-          mkdir -p "$out"
-          docker pull "$IMAGE"
-          docker run --rm --pull never --network none --user "$(id -u):$(id -g)" \
-            -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
-            -v "$PWD/ops/run_linux_e2e.sh:/run-e2e.sh:ro" -v "$out:/out" \
-            "$IMAGE" sh /run-e2e.sh full /usr/local/bin/yabs-ng /out
-          /usr/bin/python3 ops/verify_linux_e2e.py full "$out"
+          failed=0
+          for slug in ubuntu alpine; do
+            case "$slug" in
+              ubuntu) image=ubuntu:24.04 ;;
+              alpine) image=alpine:latest ;;
+            esac
+            out="$RUNNER_TEMP/linux-e2e-full-$slug"
+            mkdir -p "$out"
+            if ! (docker pull "$image" &&
+              docker run --rm --pull never --network none --user "$(id -u):$(id -g)" \
+                -v "$PWD/dist/yabs-ng-x86_64-unknown-linux-musl:/usr/local/bin/yabs-ng:ro" \
+                -v "$PWD/ops/run_linux_e2e.sh:/run-e2e.sh:ro" -v "$out:/out" \
+                "$image" sh /run-e2e.sh full /usr/local/bin/yabs-ng /out &&
+              /usr/bin/python3 ops/verify_linux_e2e.py full "$out"); then
+              printf '::error title=Full offline E2E::%s failed\n' "$image"
+              failed=1
+            fi
+          done
+          exit "$failed"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: linux-e2e-full-${{ matrix.slug }}
-          path: ${{ runner.temp }}/linux-e2e-full
+          name: linux-e2e-full-ubuntu
+          path: ${{ runner.temp }}/linux-e2e-full-ubuntu
+          retention-days: 7
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: linux-e2e-full-alpine
+          path: ${{ runner.temp }}/linux-e2e-full-alpine
           retention-days: 7
 
   linux-e2e-constrained:
-    needs: test-and-repro
+    concurrency:
+      group: ci-${{ github.run_id }}-${{ github.run_attempt }}-disk-memory
+      cancel-in-progress: false
+    needs: build-dist
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -707,7 +615,10 @@ jobs:
           retention-days: 7
 
   linux-disk-safety:
-    needs: test-and-repro
+    concurrency:
+      group: ci-${{ github.run_id }}-${{ github.run_attempt }}-disk-memory
+      cancel-in-progress: false
+    needs: build-dist
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -739,7 +650,7 @@ jobs:
           retention-days: 7
 
   run-sh-hardening:
-    needs: test-and-repro
+    needs: build-dist
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -760,23 +671,38 @@ jobs:
             x86_64-unknown-linux-musl yabs-ci-debian-wget alpine:latest
 
   aarch64-linux-smoke:
-    needs: test-and-repro
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Download built aarch64 static binary
-        uses: actions/download-artifact@v8.0.2
+      - name: Set deterministic build flags
+        run: echo "RUSTFLAGS=--remap-path-prefix=$GITHUB_WORKSPACE=/build --remap-path-prefix=$HOME=/home -C target-feature=+crt-static" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          name: yabs-ng-ci-dist
-          path: dist
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Build and package native ARM64 musl
+        env:
+          CC_aarch64_unknown_linux_musl: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+        run: |
+          set -eu
+          echo 'deb [trusted=yes] https://repo.goreleaser.com/apt/ /' | sudo tee /etc/apt/sources.list.d/goreleaser.list
+          sudo apt-get update
+          sudo apt-get install -y musl-tools nfpm python3-jsonschema
+          cargo build --release --locked --target aarch64-unknown-linux-musl -p yabs-cli
+          sh ops/ci_package.sh aarch64-unknown-linux-musl arm64
+      - name: Upload ARM64 binary and packages
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: yabs-ng-ci-arm64-dist
+          path: dist/
+          retention-days: 7
 
       - name: Validate native ARM64 hardware discovery, workloads and CPU dispatch
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y python3-jsonschema
           chmod +x dist/yabs-ng-aarch64-unknown-linux-musl
           out="$RUNNER_TEMP/aarch64-linux-smoke"
           sh ops/run_linux_e2e.sh arm64 "$PWD/dist/yabs-ng-aarch64-unknown-linux-musl" "$out"
@@ -788,8 +714,8 @@ jobs:
           retention-days: 7
 
   ci-summary:
-    needs: [test-and-repro, distro-matrix]
-    if: always() && needs.test-and-repro.result == 'success'
+    needs: [build-dist, distro-matrix]
+    if: always() && needs.build-dist.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -820,6 +746,7 @@ jobs:
           echo "run_slug=${RUN_SLUG}" >> "$GITHUB_OUTPUT"
 
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          rc=0
           python3 ops/ci_summary.py \
             --input-dir ci-results \
             --out-dir ci-report \
@@ -827,11 +754,15 @@ jobs:
             --ref-name "${GITHUB_REF_NAME}" \
             --sha "${GITHUB_SHA}" \
             --run-url "${RUN_URL}" \
-            --run-slug "${RUN_SLUG}"
-
-          cat ci-report/summary.md >> "$GITHUB_STEP_SUMMARY"
+            --run-slug "${RUN_SLUG}" \
+            --require-all || rc=$?
+          if test -f ci-report/summary.md; then
+            cat ci-report/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$rc"
 
       - name: Upload consolidated CI report artifact
+        if: always() && steps.gen.outputs.run_slug != ''
         uses: actions/upload-artifact@v7.0.2
         with:
           name: yabs-ng-ci-summary-${{ steps.gen.outputs.run_slug }}

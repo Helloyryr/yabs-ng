@@ -412,6 +412,29 @@ pub struct DiskBenchResult {
     pub latency_4k: Vec<DiskLatencyProbe>,
 }
 
+impl DiskBenchResult {
+    /// Historical reports can lack per-block provenance. Use their recorded
+    /// title unless every workload declares which native engine produced it.
+    pub fn result_engine(&self) -> &str {
+        use DiskEngineTier::{NativeMt, NativeUring};
+        if self.blocks.is_empty()
+            || !self.blocks.iter().all(|block| matches!(block.engine_tier, Some(NativeMt | NativeUring)))
+        {
+            return &self.engine;
+        }
+        let uring = self.blocks.iter().filter(|block| block.engine_tier == Some(NativeUring)).count();
+        if uring == self.blocks.len() {
+            "native-io_uring (incompressible-chacha8)"
+        } else if uring != 0 {
+            "native mixed engines (see per-block results)"
+        } else if self.direct_io_effective {
+            "native-direct-mt (incompressible-chacha8)"
+        } else {
+            "native-buffered-mt (incompressible-chacha8)"
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiskAdaptiveProfile {
     pub requested_mib: u64,
@@ -475,6 +498,8 @@ impl NetworkNodeProbe {
         self.rtt_ms.is_some() || self.rtt.is_some()
     }
 }
+
+pub const IPERF3_MISSING_NOTE: &str = "iperf3 not installed. Regional tests skipped. Install iperf3 or use --fetch-tools.";
 
 pub const DOWNLOAD_ONLY_FALLBACK_NOTE: &str = "download-only fallback (upload not configured)";
 

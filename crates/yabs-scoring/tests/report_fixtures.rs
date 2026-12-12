@@ -356,3 +356,23 @@ fn debug_scores_are_recorded_but_do_not_grade_the_processor() {
     assert!(verdict.final_title.contains("unoptimized CPU build"));
     assert_eq!(report.cpu.single_core_score, 258.0);
 }
+
+#[test]
+fn real_low_queue_stalls_still_warn_and_a_clean_measured_tail_passes() {
+    use yabs_core::bench_model::DiskLatencyProbe;
+
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    report.disk.latency_4k = vec![
+        DiskLatencyProbe { iodepth: 1, p50_ms: 1.0, p99_ms: 2.0, operations: 120 },
+        DiskLatencyProbe { iodepth: 4, p50_ms: 1.0, p99_ms: 3.6, operations: 400 },
+    ];
+    assert_eq!(evaluate(&report).scorecard.disk.health, HealthStatus::Pass);
+    report.disk.latency_4k[0].p99_ms = 25.47;
+    let verdict = evaluate(&report);
+    assert_eq!(verdict.scorecard.disk.health, HealthStatus::Warn);
+    assert!(verdict.warnings.iter().any(|warning| warning.contains("Severe storage tail latency")));
+
+    report.disk.latency_4k.swap_remove(0);
+    report.disk.latency_4k[0].p99_ms = 25.47;
+    assert_eq!(evaluate(&report).scorecard.disk.health, HealthStatus::Warn);
+}

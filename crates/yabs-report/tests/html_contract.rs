@@ -408,3 +408,94 @@ fn verdict_findings_and_scorecard_use_separate_theme_status_classes() {
         assert!(html.contains(markup), "missing {markup}");
     }
 }
+
+#[test]
+fn missing_iperf3_guidance_wraps_at_both_widths_and_survives_successful_http() {
+    use yabs_core::bench_model::IPERF3_MISSING_NOTE;
+    use yabs_report::style::visible_width;
+
+    let mut report = linux_report();
+    report.network = NetworkBenchResult {
+        note: Some(IPERF3_MISSING_NOTE.into()),
+        nodes: vec![NetworkNodeProbe {
+            region: "Global".into(), provider: "Cloudflare (anycast)".into(),
+            engine: Some("https".into()), reachable: true, recv_mbps: Some(120.0),
+            send_mbps: Some(80.0), status: "ok".into(), ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let unwrapped = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    for view in [TerminalView::Simple, TerminalView::Audit] {
+        for width in [50, 88] {
+            let output = render_terminal_with_options(&report, &[], RenderOptions {
+                view, width, ..RenderOptions::plain_default()
+            });
+            assert!(unwrapped(&output).contains(IPERF3_MISSING_NOTE), "{output}");
+            assert!(output.lines().all(|line| visible_width(line) <= width));
+        }
+    }
+    for output in [render_html(&report), render_markdown(&report)] {
+        assert!(unwrapped(&output).contains(IPERF3_MISSING_NOTE));
+    }
+    assert_eq!(serde_json::to_value(&report).unwrap()["network"]["note"], IPERF3_MISSING_NOTE);
+}
+
+#[test]
+fn fallback_titles_follow_measured_disk_tiers_without_rewriting_saved_reports() {
+    use yabs_core::bench_model::DiskEngineTier;
+
+    let mut report = linux_report();
+    report.disk.engine = "native-io_uring (incompressible-chacha8)".into();
+    report.disk.engine_fallback_reason = Some("io_uring did not finish draining requests".into());
+    for block in &mut report.disk.blocks {
+        block.engine_tier = Some(DiskEngineTier::NativeMt);
+    }
+    for output in audit_formats(&report) {
+        let text = output.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains("native-direct-mt (incompressible-chacha8)"));
+        assert!(text.contains("Fallback: native-direct-mt from native-io_uring"));
+        assert!(text.contains("io_uring did not finish draining requests"));
+        assert!(!text.contains("native-io_uring (incompressible-chacha8)"));
+    }
+    assert_eq!(report.disk.engine, "native-io_uring (incompressible-chacha8)");
+
+    for block in &mut report.disk.blocks {
+        block.engine_tier = Some(DiskEngineTier::NativeUring);
+    }
+    for output in audit_formats(&report) {
+        assert!(output.contains("native-io_uring (incompressible-chacha8)"));
+        assert!(!output.contains("Fallback: native-direct-mt"));
+    }
+}
+
+#[test]
+fn current_renderers_replay_all_historical_wire_reports() {
+    use std::{fs, path::Path};
+    use yabs_report::style::visible_width;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut reports: Vec<_> = fs::read_dir(root.join("../yabs-core/tests/compat_fixtures")).unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    reports.push(root.join("../../schema/fixtures/legacy-v1-1.json"));
+    reports.sort();
+    assert!(reports.len() >= 15);
+    for path in reports {
+        let report: ReportV1 = serde_json::from_slice(&fs::read(&path).unwrap())
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        for view in [TerminalView::Simple, TerminalView::Audit] {
+            for width in [50, 88] {
+                let output = render_terminal_with_options(&report, &[], RenderOptions {
+                    view, width, ..RenderOptions::plain_default()
+                });
+                assert!(output.contains("YABS-NG") && !output.contains('\u{fffd}'), "{}", path.display());
+                assert!(output.lines().all(|line| visible_width(line) <= width), "{} ({width})", path.display());
+            }
+        }
+        let html = render_html(&report);
+        assert!(html.contains("<svg") && html.ends_with("</html>\n"), "{}", path.display());
+        let markdown = render_markdown(&report);
+        assert!(markdown.contains("## Measurement details") && markdown.contains("YABS-NG"), "{}", path.display());
+    }
+}

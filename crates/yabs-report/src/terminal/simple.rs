@@ -1,7 +1,7 @@
 use super::primitives::{format_subscore_badge, render_kv_block, write_section_header};
 use super::RenderCtx;
 use crate::format::{
-    format_bw_mbps, format_lat_ms, memory_latency, memory_status, net_direction, net_note, net_region, net_status,
+    disk_fallback_note, format_bw_mbps, format_lat_ms, memory_latency, memory_status, net_direction, net_note, net_region, net_status,
     virt_environment,
 };
 use crate::style::visible_width;
@@ -10,17 +10,13 @@ use yabs_core::bench_model::ReportV1;
 use yabs_core::metric::Metric;
 use yabs_core::rating::{HealthStatus, StabilityTelemetry};
 
-pub(super) fn render(
-    out: &mut String,
-    report: &ReportV1,
-    artifacts: &[(&str, String)],
-    ctx: &RenderCtx,
-) {
+fn write_row(out: &mut String, ctx: &RenderCtx, label: &str, values: &[String]) {
+    let value = values.join(&ctx.sep);
+    render_kv_block(out, &[(label, &value)], 12, ctx.width);
+}
+
+pub(super) fn render_summary(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
     let st = ctx.st;
-    let write = |out: &mut String, label: &str, values: &[String]| {
-        let value = values.join(&ctx.sep);
-        render_kv_block(out, &[(label, &value)], 12, ctx.width);
-    };
     let sys = &report.system;
     let verdict = &report.verdict;
     write_section_header(out, ctx.width, ctx.compact, st, "▸ PERFORMANCE SUMMARY");
@@ -37,7 +33,7 @@ pub(super) fn render(
                 )
             }),
     );
-    write(out, "System", &platform);
+    write_row(out, ctx, "System", &platform);
     let cpu = &report.cpu;
     let cpu_spec = format!(
         "{} ({})",
@@ -106,10 +102,10 @@ pub(super) fn render(
     } else {
         None
     };
-    write(out, "Contention", &[contention_summary(&report.stability, jitter.as_deref())]);
+    write_row(out, ctx, "Contention", &[contention_summary(&report.stability, jitter.as_deref())]);
     if let Some(mem) = &report.memory {
         if let Some(reason) = memory_status(report) {
-            write(out, "Memory", &[reason.into()]);
+            write_row(out, ctx, "Memory", &[reason.into()]);
         } else {
             let mut metrics = vec![format!("Copy {:.2} GB/s", mem.seq_copy_gbps)];
             if mem.l3_bypassed != Some(true) {
@@ -121,19 +117,19 @@ pub(super) fn render(
                     memory_latency(mem.dram_lat_ns)
                 ));
             }
-            write(out, "Memory", &metrics);
+            write_row(out, ctx, "Memory", &metrics);
         }
     }
     let disk = disk_summary(report);
     if !disk.is_empty() {
-        write(out, "Disk", &disk);
+        write_row(out, ctx, "Disk", &disk);
     }
     if !report.network.offline_skipped {
-        let note = net_note(&report.network);
-        if report.network.unverified == Some(true) || report.network.has_throughput() {
-            if let Some(note) = note {
-                write(out, "Network", &[note.into()]);
-            }
+        if let Some(note) = net_note(&report.network).filter(|note| {
+            report.network.unverified == Some(true) || report.network.has_throughput()
+                || crate::format::iperf3_note(note)
+        }) {
+            write_row(out, ctx, "Network", &[note.into()]);
         }
         for node in &report.network.nodes {
             let mut metrics = vec![net_region(node).to_owned()];
@@ -150,9 +146,15 @@ pub(super) fn render(
             if metrics.len() == 1 || !node.reachable {
                 metrics.push(net_status(node).into());
             }
-            write(out, "Network", &metrics);
+            write_row(out, ctx, "Network", &metrics);
         }
     }
+}
+
+pub(super) fn render_verdict(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
+    let st = ctx.st;
+    let verdict = &report.verdict;
+    let cpu = &report.cpu;
     let _ = writeln!(out);
     write_section_header(out, ctx.width, ctx.compact, st, "▸ VERDICT");
     let grades = [
@@ -165,22 +167,27 @@ pub(super) fn render(
     .filter(|(_, score)| score.health != HealthStatus::Skip)
     .map(|(name, score)| format_subscore_badge(st, name, score))
     .collect::<Vec<_>>();
-    write(out, "Scorecard", &grades);
-    write(out, "Profile", std::slice::from_ref(&verdict.final_title));
+    write_row(out, ctx, "Scorecard", &grades);
+    write_row(out, ctx, "Profile", std::slice::from_ref(&verdict.final_title));
     if let Some(url) = &cpu.result_url {
-        write(out, "Geekbench", std::slice::from_ref(url));
+        write_row(out, ctx, "Geekbench", std::slice::from_ref(url));
     }
     for warning in verdict.warnings.iter().chain(&verdict.watches).take(2) {
-        write(out, "Finding", std::slice::from_ref(warning));
+        write_row(out, ctx, "Finding", std::slice::from_ref(warning));
     }
     if verdict.warnings.len() + verdict.watches.len() > 2 {
-        write(out, "Details", &["See --audit for all findings".into()]);
+        write_row(out, ctx, "Details", &["See --audit for all findings".into()]);
     }
-    write(
+    write_row(
         out,
+        ctx,
         "Best For",
         std::slice::from_ref(&verdict.recommended_uses),
     );
+}
+
+pub(super) fn render_timing(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
+    let verdict = &report.verdict;
     let mut skipped = Vec::new();
     if report.memory.is_none() {
         skipped.push("mem");
@@ -195,15 +202,19 @@ pub(super) fn render(
     if !skipped.is_empty() {
         elapsed.push_str(&format!(" ({} skipped)", skipped.join("/")));
     }
-    write(out, "Elapsed", &[elapsed]);
+    write_row(out, ctx, "Elapsed", &[elapsed]);
+}
+
+pub(super) fn render_footer(out: &mut String, artifacts: &[(&str, String)], ctx: &RenderCtx) {
     for (label, path) in artifacts
         .iter()
         .filter(|(label, _)| *label == "Report JSON")
     {
-        write(out, label, std::slice::from_ref(path));
+        write_row(out, ctx, label, std::slice::from_ref(path));
     }
-    write(
+    write_row(
         out,
+        ctx,
         "Tip",
         &["Run with --audit for full telemetry & reproducibility envelope.".into()],
     );
@@ -236,6 +247,9 @@ fn disk_summary(report: &ReportV1) -> Vec<String> {
         } else {
             disk.skipped_reason.iter().cloned().collect()
         };
+    }
+    if let Some(note) = disk_fallback_note(disk) {
+        metrics.push(note);
     }
     if report.disk_budget_capped() && largest.is_none_or(|(block, _)| block.block_size != "1M") {
         metrics.push("Partial (time budget reached)".into());

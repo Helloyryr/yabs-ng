@@ -13,6 +13,15 @@ pub enum ManifestSource {
     Https(String),
 }
 
+impl ManifestSource {
+    pub fn may_use_iperf3(&self) -> bool {
+        match self {
+            Self::Inline(manifest) => manifest.nodes.iter().any(|node| node.protocol == Protocol::Iperf3),
+            Self::Https(_) => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {

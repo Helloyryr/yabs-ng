@@ -243,26 +243,29 @@ fn snapshots() {
 #[test]
 fn current_reader_diffs_every_historical_report() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../yabs-core/tests/compat_fixtures");
-    let target = fixtures.join("v081-ubuntu.json");
-    for entry in fs::read_dir(fixtures).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-            continue;
+    let target: Value = serde_json::from_str(include_str!(
+        "../../yabs-core/tests/compat_fixtures/v092-alpine-scalar.json"
+    )).unwrap();
+    let mut reports: Vec<_> = fs::read_dir(fixtures).unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    reports.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/fixtures/legacy-v1-1.json"));
+    reports.sort();
+    for path in reports {
+        let historical: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for (base, next) in [(&historical, &target), (&target, &historical)] {
+            let pair = Pair::new(base, next);
+            for args in [&[][..], &["--markdown"][..], &["--json"][..]] {
+                let output = pair.run("88", args);
+                assert!(output.status.success(), "{}: {}", path.display(), String::from_utf8_lossy(&output.stderr));
+                if args == ["--json"] {
+                    assert!(json(&output)["metrics"].is_array());
+                } else {
+                    assert!(String::from_utf8_lossy(&output.stdout).contains("YABS-NG Diff"));
+                }
+            }
         }
-        let output = Command::new(env!("CARGO_BIN_EXE_yabs-ng"))
-            .arg("diff")
-            .arg(&path)
-            .arg(&target)
-            .arg("--json")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}: {}",
-            path.display(),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(json(&output)["metrics"].is_array());
     }
 }
 
@@ -437,4 +440,110 @@ fn diff_compares_displayed_verdict_and_measurement_quality() {
         .find(|c| c["field"] == "measurement_quality")
         .unwrap();
     assert_ne!(quality["base"], quality["target"]);
+}
+
+#[test]
+fn historical_bare_metal_and_unobserved_hypervisors_keep_performance_deltas() {
+    let (mut base, mut target) = cpu_pair(3800.0, 4200.0, Some(0.5));
+    let virt = &mut base["system"]["virt"];
+    virt["hypervisor"] = "Bare-Metal".into();
+    virt["is_container"] = false.into();
+    virt.as_object_mut().unwrap().remove("layers");
+
+    let virt = &mut target["system"]["virt"];
+    virt["hypervisor"] = "No hypervisor detected".into();
+    virt["is_container"] = false.into();
+    virt["layers"]["hypervisor"] = serde_json::json!({"state": "measured", "value": "none_detected"});
+    virt["layers"]["containers"] = serde_json::json!({"state": "measured", "value": []});
+    virt["layers"]["cloud"] = Value::Null;
+    virt["layers"].as_object_mut().unwrap().remove("additional_cloud");
+    target["disk"]["blocks"][0]["read_iops"] = 9000.0.into();
+
+    for legacy_label in ["Bare-Metal", "Unknown", "KVM"] {
+        base["system"]["virt"]["hypervisor"] = legacy_label.into();
+        if legacy_label == "KVM" {
+            target["system"]["virt"]["hypervisor"] = "Hyper-V".into();
+            target["system"]["virt"]["layers"]["hypervisor"]["value"] = "hyper_v".into();
+        }
+        let diff = json(&Pair::new(&base, &target).run("88", &["--json"]));
+        for metric in ["cpu.single_core", "disk.4k_read_iops"] {
+            let row = row(&diff, metric);
+            if legacy_label == "KVM" {
+                assert_eq!(row["status"], "incomparable");
+                assert!(row["delta_pct"].is_null());
+            } else {
+                assert!(row["delta_pct"].is_number(), "{legacy_label}: {row}");
+            }
+        }
+        if legacy_label == "Bare-Metal" {
+            assert!(!diff["envelope_checks"].as_array().unwrap().iter()
+                .any(|check| check["field"] == "virt_stack"));
+        }
+    }
+}
+
+#[test]
+fn method_drift_is_visible_and_cannot_trigger_a_fake_regression() {
+    use serde_json::json;
+
+    let (normal, _) = cpu_pair(3800.0, 3800.0, Some(0.5));
+    let cases = [
+        ("/suite_revision", json!(123), "suite_revision", "BREAKING", "cpu.single_core"),
+        ("/cpu/score_scale", json!("geekbench_6"), "score_scale", "BREAKING", "cpu.single_core"),
+        ("/cpu/method/native_kernel", json!("scalar"), "cpu_native_kernel", "WARN", "cpu.single_core"),
+        ("/preflight/cpu_engine", json!("native_full"), "cpu_workload_profile", "WARN", "cpu.single_core"),
+        ("/cpu/threads_used", json!(1), "cpu_threads", "WARN", "cpu.multi_core"),
+        ("/system/cpu/logical_cores", json!(12), "cpu_cores", "WARN", "cpu.multi_core"),
+        ("/system/virt/layers/hypervisor/value", json!("hyper_v"), "virt_stack", "WARN", "cpu.single_core"),
+        ("/disk/blocks/0/engine_tier", json!("NativeMt"), "disk_engine_tier", "WARN", "disk.4k_read_iops"),
+    ];
+    for (pointer, value, field, severity, metric) in cases {
+        let mut target = normal.clone();
+        if field == "disk_engine_tier" {
+            target["disk"]["blocks"][0]["engine_tier"] = value;
+            target["disk"]["blocks"][0]["read_iops"] = 1.0.into();
+        } else {
+            if field == "score_scale" {
+                target["cpu"]["score_scale"] = Value::Null;
+            }
+            *target.pointer_mut(pointer).unwrap_or_else(|| panic!("{pointer}")) = value;
+            let score = if metric == "cpu.multi_core" { "multi_core_score" } else { "single_core_score" };
+            target["cpu"][score] = 1.0.into();
+        }
+        let pair = Pair::new(&normal, &target);
+        let output = pair.run("88", &["--mode", "regression", "--json", "--fail-on-regression", "1"]);
+        assert!(output.status.success(), "{field}: {}", String::from_utf8_lossy(&output.stderr));
+        let data = self::json(&output);
+        assert!(data["envelope_checks"].as_array().unwrap().iter()
+            .any(|entry| entry["field"] == field && entry["severity"] == severity), "{field}: {data}");
+        let row = row(&data, metric);
+        assert_eq!(row["status"], "incomparable", "{field}: {row}");
+        assert!(row["delta_pct"].is_null());
+        assert!(row["base"].is_number() && row["target"].is_number());
+        let text = pair.run("50", &["--ascii"]);
+        assert!(String::from_utf8_lossy(&text.stdout).contains(&format!("[{severity}] {field}")));
+        let drift = pair.run("88", &["--json", "--fail-on-drift"]);
+        assert_eq!(drift.status.code(), Some(i32::from(severity == "BREAKING")));
+    }
+}
+
+#[test]
+fn tmpfs_warns_on_either_side_and_is_not_a_disk_baseline() {
+    let (direct, mut buffered) = cpu_pair(3800.0, 3800.0, None);
+    buffered["disk"]["direct_io_effective"] = false.into();
+    buffered["preflight"]["notes"] = serde_json::json!([
+        "Explicit tmpfs disk benchmark uses buffered I/O and is ungraded"
+    ]);
+    for (base, target) in [(&direct, &buffered), (&buffered, &direct), (&buffered, &buffered)] {
+        let pair = Pair::new(base, target);
+        let result = pair.run("88", &["--json", "--fail-on-regression", "1", "--fail-on-drift"]);
+        assert!(result.status.success());
+        let data = json(&result);
+        assert!(data["envelope_checks"].as_array().unwrap().iter().any(|check| {
+            check["field"] == "disk_io_mode" && check["severity"] == "WARN"
+            && (check["base"] == "tmpfs (buffered)" || check["target"] == "tmpfs (buffered)")
+        }));
+        assert_eq!(row(&data, "disk.4k_read_iops")["status"], "incomparable");
+        assert!(row(&data, "disk.4k_read_iops")["delta_pct"].is_null());
+    }
 }

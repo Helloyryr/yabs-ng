@@ -1,3 +1,4 @@
+use serde::Serialize;
 use unicode_width::UnicodeWidthChar;
 
 pub const NARROW_MIN_WIDTH: usize = 40;
@@ -9,6 +10,40 @@ pub enum ColorMode {
     Auto,
     Always,
     Never,
+}
+
+/// The common color palette for terminal escapes and exported share snapshots.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct TerminalPalette {
+    pub foreground: &'static str,
+    pub background: &'static str,
+    pub ansi16: [&'static str; 16],
+}
+
+pub const TERMINAL_PALETTE: TerminalPalette = TerminalPalette {
+    foreground: "#e5efee",
+    background: "#101518",
+    ansi16: [
+        "#101518", "#f4777e", "#83d996", "#f1c674", "#8fb8ef", "#c8a4ef", "#7dd7d8", "#d9e4e6",
+        "#9aaab0", "#ffa5aa", "#a8f4b8", "#ffe0a4", "#abcfff", "#e1c3ff", "#9ef1ef", "#f7fbfc",
+    ],
+};
+
+#[derive(Clone, Copy)]
+enum Color {
+    Red = 1,
+    Green = 2,
+    Yellow = 3,
+    Magenta = 5,
+    Cyan = 6,
+}
+
+impl Color {
+    fn rgb(self) -> (u8, u8, u8) {
+        let hex = TERMINAL_PALETTE.ansi16[self as usize];
+        let value = u32::from_str_radix(&hex[1..], 16).expect("terminal palette uses #RRGGBB");
+        ((value >> 16) as u8, (value >> 8) as u8, value as u8)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -37,40 +72,49 @@ impl Styler {
         self.wrap("1", s)
     }
 
+    fn foreground(&self, color: Color, bold: bool, text: &str) -> String {
+        if !self.enabled {
+            return text.to_owned();
+        }
+        let (r, g, b) = color.rgb();
+        let emphasis = if bold { "1;" } else { "" };
+        format!("\x1b[{emphasis}38;2;{r};{g};{b}m{text}\x1b[0m")
+    }
+
     pub fn cyan(&self, s: &str) -> String {
-        self.wrap("36", s)
+        self.foreground(Color::Cyan, false, s)
     }
 
     pub fn bold_cyan(&self, s: &str) -> String {
-        self.wrap("1;36", s)
+        self.foreground(Color::Cyan, true, s)
     }
 
     pub fn green(&self, s: &str) -> String {
-        self.wrap("32", s)
+        self.foreground(Color::Green, false, s)
     }
 
     pub fn bold_green(&self, s: &str) -> String {
-        self.wrap("1;32", s)
+        self.foreground(Color::Green, true, s)
     }
 
     pub fn yellow(&self, s: &str) -> String {
-        self.wrap("33", s)
+        self.foreground(Color::Yellow, false, s)
     }
 
     pub fn bold_yellow(&self, s: &str) -> String {
-        self.wrap("1;33", s)
+        self.foreground(Color::Yellow, true, s)
     }
 
     pub fn red(&self, s: &str) -> String {
-        self.wrap("31", s)
+        self.foreground(Color::Red, false, s)
     }
 
     pub fn bold_red(&self, s: &str) -> String {
-        self.wrap("1;31", s)
+        self.foreground(Color::Red, true, s)
     }
 
     pub fn magenta(&self, s: &str) -> String {
-        self.wrap("35", s)
+        self.foreground(Color::Magenta, false, s)
     }
 }
 
@@ -98,9 +142,10 @@ pub fn detect_color_enabled(mode: ColorMode) -> bool {
 /// 读取当前终端列宽并限制在 40..=88 列（< 78 自动切窄屏紧凑卡片，桌面收敛至 78..=88 黄金阅读宽度）；
 /// 优先支持 YABS_WIDTH 显式指定，其次交互式 TIOCGWINSZ，其次 COLUMNS，非 TTY 默认 88 列
 pub fn detect_terminal_width() -> usize {
-    if let Ok(cols) = std::env::var("YABS_WIDTH")
-        .and_then(|s| s.parse::<usize>().map_err(|_| std::env::VarError::NotPresent))
-    {
+    if let Ok(cols) = std::env::var("YABS_WIDTH").and_then(|s| {
+        s.parse::<usize>()
+            .map_err(|_| std::env::VarError::NotPresent)
+    }) {
         if cols > 0 {
             return cols.clamp(NARROW_MIN_WIDTH, MAX_RENDER_WIDTH);
         }
@@ -116,9 +161,10 @@ pub fn detect_terminal_width() -> usize {
         }
     }
 
-    if let Ok(cols) = std::env::var("COLUMNS")
-        .and_then(|s| s.parse::<usize>().map_err(|_| std::env::VarError::NotPresent))
-    {
+    if let Ok(cols) = std::env::var("COLUMNS").and_then(|s| {
+        s.parse::<usize>()
+            .map_err(|_| std::env::VarError::NotPresent)
+    }) {
         if cols > 0 {
             return cols.clamp(NARROW_MIN_WIDTH, MAX_RENDER_WIDTH);
         }
@@ -148,6 +194,33 @@ pub fn visible_width(s: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_styles_use_the_exported_palette() {
+        let palette = TERMINAL_PALETTE;
+        for color in palette
+            .ansi16
+            .into_iter()
+            .chain([palette.foreground, palette.background])
+        {
+            assert_eq!(color.len(), 7);
+            assert!(
+                color.starts_with('#') && color[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
+            );
+        }
+        let st = Styler::new(true);
+        for (rendered, index) in [
+            (st.red("text"), 1),
+            (st.green("text"), 2),
+            (st.yellow("text"), 3),
+            (st.magenta("text"), 5),
+            (st.cyan("text"), 6),
+        ] {
+            let rgb = u32::from_str_radix(&palette.ansi16[index][1..], 16).unwrap();
+            let sgr = format!("38;2;{};{};{}", rgb >> 16, (rgb >> 8) & 255, rgb & 255);
+            assert_eq!(rendered, format!("\x1b[{sgr}mtext\x1b[0m"));
+        }
+    }
 
     #[test]
     fn visible_width_ignores_ansi_csi_sequences_and_handles_cjk() {

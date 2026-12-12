@@ -30,18 +30,15 @@ fn assert_fields_preserved(original: &Value, roundtrip: &Value, path: &str) {
 #[test]
 fn historical_reports_preserve_every_observed_field() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/compat_fixtures");
-    for name in [
-        "v080-ubuntu.json",
-        "v080-alpine.json",
-        "v080-arm64.json",
-        "v080-macos.json",
-        "v081-ubuntu.json",
-        "v081-alpine.json",
-        "v081-arm64.json",
-        "v081-macos.json",
-        "v081-hostile.json",
-    ] {
-        let data = fs::read(dir.join(name)).unwrap_or_else(|err| panic!("{name}: {err}"));
+    let mut paths: Vec<_> = fs::read_dir(dir).unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    paths.sort();
+    assert!(paths.len() >= 14);
+    for path in paths {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let data = fs::read(&path).unwrap_or_else(|err| panic!("{name}: {err}"));
         let original: Value = serde_json::from_slice(&data).unwrap();
         let report: ReportV1 = serde_json::from_slice(&data).unwrap();
         assert!(

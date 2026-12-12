@@ -1,6 +1,6 @@
 ╭──────────────────────────────────────────────────────────────────────────────────────╮
 │  YABS-NG v0.8.4-dev [Full · Capped] · Performance Instrument   2026-12-07 02:00 UTC  │
-│  Mode: Net-iperf3 (No-Upload)    │ Privacy: Redacted   │ Seed: 0x59414253            │
+│  Mode: Net-iperf3                │ Privacy: Redacted   │ Seed: 0x59414253            │
 ╰──────────────────────────────────────────────────────────────────────────────────────╯
 
 ▸ MEASUREMENT ENVELOPE (Environment & Provenance)
@@ -19,7 +19,7 @@
   KSM sharing pages : 0
   Cgroup periods    : 12.5%
   External Bins     : fio (verified, aaaa1111...0000)
-                      iperf3 (unpinned, 12345678...cdef)
+                      iperf3 (unpinned, local-path, 12345678...cdef)
 
 ▸ CPU BENCHMARK & STABILITY TELEMETRY (30.0s Seeded Deterministic Suite)
   Processor         : ARM Neoverse N2 (Hetzner CAX / Cobalt) (4 logical available)

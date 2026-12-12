@@ -23,7 +23,7 @@
   Not affected      : 1 entry (full list in JSON)
   Other mitigations : 1 entry (full list in JSON)
   External Bins     : fio (verified, aaaa1111...0000)
-                      iperf3 (unpinned, 12345678...cdef)
+                      iperf3 (unpinned, local-path, 12345678...cdef)
 
 ▸ CPU BENCHMARK & STABILITY TELEMETRY (30.0s Seeded Deterministic Suite)
   Processor         : ARM Neoverse N2 (Hetzner CAX / Cobalt) (4 logical available)
@@ -46,10 +46,10 @@
   Pointer chase     : DRAM working set 128.0 MiB (142.50 ns) │ Range 139.80–146.40 ns
                       THP advice accepted │ PMD THP 32.0 MiB → 96.0 MiB
 
-▸ DISK I/O (fio (YABS-compat, incompressible))
-  Profile           : QD=32x2 (64, io_uring) │ 2048 MiB │ Direct-IO ON
-                      System I/O PSI 15.6% (during disk test)
-                      Fallback: native-direct-mt (io_uring initialization failed: EPERM)
+▸ DISK I/O (native-direct-mt (incompressible-chacha8))
+  Profile           : QD=32x2 (64, io_uring) │ 2048 MiB │ Direct-IO ON │ System I/O PSI
+                      15.6% (during disk test) │ Fallback: native-direct-mt from
+                      native-io_uring (io_uring initialization failed: EPERM)
   4K Rand response  : QD1 P99 0.71 ms
   Block / QD      │ Read BW (IOPS)        │ Write BW (IOPS)       │  P50 Lat │   P99 Lat
   ────────────────┼───────────────────────┼───────────────────────┼──────────┼──────────

@@ -1001,6 +1001,11 @@ fn audit_explains_phased_psi_quota_and_engine_selection() {
         ("other".into(), "Vulnerable".into()),
         ("unknown".into(), "Unknown".into()),
     ];
+    report.disk.engine = "native-direct-mt (incompressible-chacha8)".into();
+    report.disk.engine_tier = DiskEngineTier::NativeMt;
+    for block in &mut report.disk.blocks {
+        block.engine_tier = Some(DiskEngineTier::NativeMt);
+    }
     let artifact = [("Report JSON", "result.json".into())];
     for (distro, fallback) in [
         ("ubuntu", "io_uring initialization failed: EPERM"),
@@ -1082,9 +1087,11 @@ fn warning_box_closes_every_row_with_ansi_and_multibyte_findings() {
     });
     let verdict = rendered.split_once("FINAL VERDICT").unwrap().1;
     let mut frame = String::new();
+    let border_style = yabs_report::style::Styler::new(true).red("");
+    let border_prefix = format!("  {}", border_style.trim_end_matches("\x1b[0m"));
     for line in verdict.lines().skip(1) {
         assert_eq!(visible_width(line), width, "{line:?}");
-        assert!(line.starts_with("  \x1b[31m"), "{line:?}");
+        assert!(line.starts_with(&border_prefix), "{line:?}");
         let mut plain = String::new();
         let mut chars = line.chars();
         while let Some(ch) = chars.next() {
@@ -1602,4 +1609,41 @@ fn low_ram_notes_and_cache_regions_reflect_observed_geometry() {
     report.memory.as_mut().unwrap().method.as_mut().unwrap().cache.l2_bytes = None;
     let unknown = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
     assert!(unknown.contains("Working set 2.0 MiB"), "{unknown}");
+}
+
+#[test]
+fn share_snapshot_uses_the_same_sections_and_ansi_as_the_local_terminal() {
+    use yabs_report::terminal::{render_terminal_view, LayoutHint};
+
+    for (report, view, layout) in [
+        (quick_pass_fixture(), TerminalView::Simple, LayoutHint::Single),
+        (cpu_only_fixture(), TerminalView::Audit, LayoutHint::Single),
+        (full_warn_fixture(), TerminalView::Audit, LayoutHint::Tabs),
+    ] {
+        let options = RenderOptions { width: 88, color: true, view, ascii: false };
+        let snapshot = render_terminal_view(&report, options);
+        assert_eq!(snapshot.layout_hint, layout);
+        assert_eq!(snapshot.width, 88);
+        assert_eq!(snapshot.version, 1);
+        assert!(snapshot.header_ansi.contains("\x1b[1;38;2;"));
+        let complete = render_terminal_with_options(&report, &[], options);
+        assert_eq!(snapshot.full_ansi, complete);
+        let artifact = ("Report JSON", "/private/benchmark/report.json".to_owned());
+        let local = render_terminal_with_options(&report, &[artifact], options);
+        assert!(local.contains("/private/benchmark/report.json"));
+        assert!(!snapshot.full_ansi.contains("/private/benchmark/report.json"));
+        assert!(!snapshot.full_ansi.contains("ARTIFACTS GENERATED"));
+        assert!(snapshot.sections.iter().any(|part| part.id == "timing"));
+        if layout == LayoutHint::Tabs {
+            let mut stitched = snapshot.header_ansi;
+            for part in &snapshot.sections {
+                if part.id == "timing" {
+                    stitched.push_str(&snapshot.verdict_ansi);
+                }
+                stitched.push_str(&part.ansi);
+            }
+            assert_eq!(stitched, complete);
+        }
+        assert_max_width(&complete, 88);
+    }
 }

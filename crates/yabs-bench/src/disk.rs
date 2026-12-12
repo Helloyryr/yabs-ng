@@ -28,6 +28,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::AsRawFd;
 
 const ALIGNMENT: usize = 4096;
+const LATENCY_IO_ALLOWANCE: Duration = Duration::from_secs(1);
 
 /// fio 引擎自动探测顺序：(引擎名称, 是否支持高并发异步队列深度)
 pub const FIO_ENGINE_CANDIDATES: &[(&str, bool)] = &[
@@ -327,13 +328,13 @@ fn run_fio_benchmark(
         update(report.clone(), None);
     }
 
-    if !crate::cmd::is_aborted() {
+    if has_base_throughput(&report.blocks) && !crate::cmd::is_aborted() {
         if let Ok((file, true)) = open_direct_rw(test_path) {
             if let Ok(metadata) = file.metadata() {
-                report.latency_4k = measure_low_queue_latency(&file, metadata.len(), cfg.seed, |probes| {
+                report.latency_4k = measure_low_queue_latency(&file, metadata.len(), cfg.seed, |probes, limit| {
                     let mut partial = report.clone();
                     partial.latency_4k = probes.to_vec();
-                    update(partial, None);
+                    update(partial, limit);
                 });
             }
         }
@@ -493,14 +494,15 @@ fn run_native_disk_benchmark(
         if crate::cmd::is_aborted() {
             break;
         }
-        // Leave the base throughput results as checkpoints before running
-        // latency probes or large blocks on slow or unverified storage.
-        let latency_before = if slow { "512K" } else { "4K" };
-        if direct_effective && label == latency_before {
-            latency_4k = measure_low_queue_latency(&file, file_bytes, cfg.seed, |probes| {
+        // Publish both base throughput blocks before any QD1 warmup or flush.
+        if direct_effective && label == "512K" && has_base_throughput(&blocks) {
+            latency_4k = measure_low_queue_latency(&file, file_bytes, cfg.seed, |probes, limit| {
                 update(native_report(file_size_mb, direct_effective, blocks.clone(), probes.to_vec(),
-                    engine_fallback_reason.clone(), Metric::default()), None);
+                    engine_fallback_reason.clone(), Metric::default()), limit);
             });
+            if crate::cmd::is_aborted() {
+                break;
+            }
         }
         let qd = throughput_qd(cfg.iodepth, label);
         if (bs as u64) > file_bytes {
@@ -568,28 +570,21 @@ fn native_report(file_size_mb: u64, direct_effective: bool, blocks: Vec<DiskBloc
         .and_then(|block| block.effective_iodepth)
         .unwrap_or(0);
     let engine_tier = four_k
+        .or_else(|| blocks.first())
         .and_then(|block| block.engine_tier)
         .unwrap_or_default();
-    let engine = if blocks
-        .iter()
-        .any(|block| block.engine_tier != Some(engine_tier))
-    {
-        "native mixed engines (see per-block results)"
-    } else if engine_tier == DiskEngineTier::NativeUring {
-        "native-io_uring (incompressible-chacha8)"
-    } else if !direct_effective {
-        "native-buffered-mt (incompressible-chacha8)"
-    } else {
-        "native-direct-mt (incompressible-chacha8)"
-    };
     let skipped_reason = blocks
         .is_empty()
         .then(|| "no disk throughput workloads completed".into());
 
-    DiskBenchResult {
+    let mut report = DiskBenchResult {
         adaptive_profile: None,
         unavailable_reason: None,
-        engine: engine.to_string(),
+        engine: if direct_effective {
+            "native-direct-mt (incompressible-chacha8)".into()
+        } else {
+            "native-buffered-mt (incompressible-chacha8)".into()
+        },
         engine_fallback_reason,
         queue_depth: format!("4K QD={effective_iodepth}, depth varies by workload"),
         effective_iodepth,
@@ -601,7 +596,9 @@ fn native_report(file_size_mb: u64, direct_effective: bool, blocks: Vec<DiskBloc
         skipped_reason,
         blocks,
         latency_4k,
-    }
+    };
+    report.engine = report.result_engine().into();
+    report
 }
 
 fn throughput_qd(planned: usize, label: &str) -> usize {
@@ -609,31 +606,81 @@ fn throughput_qd(planned: usize, label: &str) -> usize {
     planned.clamp(1, maximum)
 }
 
+fn has_base_throughput(blocks: &[DiskBlockResult]) -> bool {
+    ["4K", "64K"].into_iter().all(|label| blocks.iter().any(|block| block.block_size == label))
+}
+
 fn measure_low_queue_latency(
     file: &File,
     bytes: u64,
     seed: u64,
-    mut checkpoint: impl FnMut(&[DiskLatencyProbe]),
+    checkpoint: impl FnMut(&[DiskLatencyProbe], Option<u64>),
 ) -> Vec<DiskLatencyProbe> {
     let mut rng = ChaCha8Rng::new(seed, 0xD15C_4000);
     let mut pool = vec![0; 16 * 1024];
     rng.fill_bytes(&mut pool);
-    let mut probes = Vec::new();
-    for iodepth in [1, 4] {
+    collect_low_queue_probes(
+        crate::cmd::worker_time_remaining,
+        |iodepth| warm_low_queue(file, bytes, seed ^ iodepth as u64).is_ok(),
+        |iodepth, duration| {
+            run_mt_mixed_random_rw(file, bytes, ("4K", ALIGNMENT), seed, &pool, iodepth, duration)
+        },
+        checkpoint,
+    )
+}
+
+fn warm_low_queue(file: &File, bytes: u64, seed: u64) -> std::io::Result<()> {
+    let block_size = ALIGNMENT as u64;
+    let blocks = bytes / block_size;
+    if blocks == 0 {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    let mut rng = ChaCha8Rng::new(seed, 0xD15C_4100);
+    let mut buffer = AlignedBuf::new(ALIGNMENT);
+    // Exercise both direct I/O paths without counting startup latency.
+    // Rewriting the same bytes preserves the incompressible working set.
+    for _ in 0..2 {
         if crate::cmd::is_aborted() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        let offset = (rng.next_u64() % blocks) * block_size;
+        read_exact_at(file, &mut buffer, offset)?;
+        write_all_at(file, &buffer, offset)?;
+    }
+    // Drain our warmup writes (and any earlier fio writes) before sample timing.
+    file.sync_data()
+}
+
+fn collect_low_queue_probes(
+    mut remaining: impl FnMut() -> Option<Duration>,
+    mut prepare: impl FnMut(usize) -> bool,
+    mut measure: impl FnMut(usize, Duration) -> Option<(DiskBlockResult, u64)>,
+    mut checkpoint: impl FnMut(&[DiskLatencyProbe], Option<u64>),
+) -> Vec<DiskLatencyProbe> {
+    let mut probes = Vec::new();
+    let mut guarded = false;
+    for (iodepth, seconds) in [(1, 2), (4, 1)] {
+        let duration = Duration::from_secs(seconds);
+        let allowance = duration + LATENCY_IO_ALLOWANCE;
+        if crate::cmd::is_aborted() || remaining().is_some_and(|left| left < allowance) {
             break;
         }
-        let Some((result, operations)) = run_mt_mixed_random_rw(
-                file,
-                bytes,
-                ("4K", 4096),
-                seed,
-                &pool,
-                iodepth,
-                Duration::from_secs(if iodepth == 1 { 2 } else { 1 }),
-        ) else {
-            continue;
+        guarded = true;
+        checkpoint(&probes, Some(allowance.as_millis() as u64));
+        let deadline = Instant::now() + allowance;
+        if !prepare(iodepth)
+            || crate::cmd::is_aborted()
+            || deadline.saturating_duration_since(Instant::now()) < duration
+            || remaining().is_some_and(|left| left < duration)
+        {
+            break;
+        }
+        let Some((result, operations)) = measure(iodepth, duration) else {
+            break;
         };
+        if crate::cmd::is_aborted() || Instant::now() >= deadline {
+            break;
+        }
         // Below 100 operations the nearest-rank P99 collapses to a maximum.
         if operations >= 100 {
             probes.push(DiskLatencyProbe {
@@ -642,8 +689,12 @@ fn measure_low_queue_latency(
                 p99_ms: result.latency_p99_ms,
                 operations,
             });
-            checkpoint(&probes);
+            checkpoint(&probes, None);
+            guarded = false;
         }
+    }
+    if guarded {
+        checkpoint(&probes, None);
     }
     probes
 }
@@ -924,6 +975,119 @@ mod tests {
     use super::*;
 
     #[test]
+    fn low_queue_warmup_and_flush_precede_each_measured_window() {
+        use std::cell::RefCell;
+
+        let events = RefCell::new(Vec::new());
+        let probes = collect_low_queue_probes(
+            || None,
+            |qd| { events.borrow_mut().push(("warm/flush", qd, 0)); true },
+            |qd, duration| {
+                events.borrow_mut().push(("sample", qd, duration.as_secs()));
+                let mut hist = LatencyHistogram::new();
+                // A single cold operation belongs to the setup phase. The
+                // measured tail still includes all repeated slow operations.
+                for _ in 0..116 { hist.record(1000); }
+                if qd == 1 {
+                    for _ in 0..4 { hist.record(25_000); }
+                }
+                let result = DiskBlockResult {
+                    block_size: "4K".into(), read_bw_mbps: 0.0, write_bw_mbps: 0.0,
+                    read_iops: 0.0, write_iops: 0.0, latency_p50_ms: hist.percentile_ms(0.5),
+                    latency_p99_ms: hist.percentile_ms(0.99), effective_iodepth: Some(qd),
+                    engine_tier: Some(DiskEngineTier::NativeMt), access_pattern: Some(DiskAccessPattern::Random),
+                };
+                Some((result, hist.count()))
+            },
+            |_, _| {},
+        );
+        assert_eq!(events.into_inner(), [("warm/flush", 1, 0), ("sample", 1, 2),
+            ("warm/flush", 4, 0), ("sample", 4, 1)]);
+        assert!(probes[0].p99_ms > 20.0);
+        assert_eq!(probes[1].p99_ms, 1.0);
+        assert!(probes.iter().all(|probe| probe.operations >= 100));
+
+        let invalid = collect_low_queue_probes(|| None, |_| false, |_, _| panic!("sync failed"), |_, _| {});
+        assert!(invalid.is_empty());
+    }
+
+    #[test]
+    fn low_queue_budget_and_failures_leave_the_throughput_checkpoint_intact() {
+        use std::cell::Cell;
+        let report = native_report(
+            32, true,
+            ["4K", "64K"].map(|label| DiskBlockResult {
+                block_size: label.into(),
+                read_bw_mbps: 10.0,
+                write_bw_mbps: 8.0,
+                read_iops: 10.0,
+                write_iops: 8.0,
+                latency_p50_ms: 1.0,
+                latency_p99_ms: 2.0,
+                effective_iodepth: Some(8),
+                engine_tier: Some(DiskEngineTier::NativeMt),
+                access_pattern: Some(DiskAccessPattern::Random),
+            }).to_vec(),
+            Vec::new(), None, Metric::default(),
+        );
+        for (initial, after_warmup, warmed) in [
+            (2, 2, true), // too short to attempt warmup
+            (3, 3, false), // write/flush failed
+            (3, 1, true), // warmup exhausted the remaining measurement time
+            (3, 3, true), // I/O failed during the measured window
+        ] {
+            let mut saved = report.clone();
+            let budget = Cell::new(Duration::from_secs(initial));
+            let mut guards = Vec::new();
+            let samples = collect_low_queue_probes(
+                || Some(budget.get()),
+                |_| {
+                    assert!(initial >= 3);
+                    budget.set(Duration::from_secs(after_warmup));
+                    warmed
+                },
+                |_, _| {
+                    assert!(warmed && after_warmup >= 2);
+                    None
+                },
+                |probes, limit| {
+                    saved.latency_4k = probes.to_vec();
+                    guards.push(limit);
+                },
+            );
+            assert!(samples.is_empty() && saved.latency_4k.is_empty());
+            assert!(has_base_throughput(&saved.blocks));
+            if initial < 3 {
+                assert!(guards.is_empty());
+            } else {
+                assert_eq!(guards, [Some(3000), None]);
+            }
+        }
+    }
+
+    #[test]
+    fn native_report_uses_completed_workloads_even_when_4k_is_missing() {
+        let template = DiskBlockResult {
+            block_size: "64K".into(), read_bw_mbps: 10.0, write_bw_mbps: 8.0,
+            read_iops: 10.0, write_iops: 8.0, latency_p50_ms: 1.0, latency_p99_ms: 2.0,
+            effective_iodepth: Some(8), engine_tier: Some(DiskEngineTier::NativeMt),
+            access_pattern: Some(DiskAccessPattern::Random),
+        };
+        let report = native_report(32, true, vec![template.clone()], vec![],
+            Some("io_uring did not finish draining requests".into()), Metric::default());
+        assert!(report.engine.starts_with("native-direct-mt"));
+        assert_eq!(report.engine_tier, DiskEngineTier::NativeMt);
+        assert!(report.engine_fallback_reason.is_some());
+
+        let mut uring = template.clone();
+        uring.block_size = "4K".into();
+        uring.engine_tier = Some(DiskEngineTier::NativeUring);
+        let report = native_report(32, true, vec![uring, template], vec![], None, Metric::default());
+        assert!(report.engine.starts_with("native mixed engines"));
+        assert_eq!(report.engine_tier, DiskEngineTier::NativeUring);
+    }
+
+    #[test]
     fn direct_io_einval_reopens_buffered_and_preserves_throughput() {
         let work = DiskWorkdir::new(&std::env::temp_dir()).unwrap();
         let path = work.path().join("buffered.bin");
@@ -1016,8 +1180,7 @@ mod tests {
             if limit.is_some() || !report.latency_4k.is_empty() {
                 assert!(base_pair_checkpointed);
             }
-            if let Some(ms) = limit {
-                assert_eq!(ms, 2500);
+            if limit == Some(2500) {
                 optional_guards += 1;
             }
             if limit.is_none() && report.blocks.len() == 2 {
