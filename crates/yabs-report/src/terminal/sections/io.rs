@@ -197,6 +197,9 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
         let _ = writeln!(out);
         return;
     }
+    if let Some(source) = report.network.manifest_source {
+        write_kv_plain(out, width, compact, st, "Manifest", source.as_str(), |text| st.dim(text));
+    }
     if let Some(note) = net_note(&report.network) {
         write_kv_plain(out, width, compact, st, "Note         ", note, |text| st.dim(text));
     }

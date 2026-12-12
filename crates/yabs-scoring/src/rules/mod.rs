@@ -41,6 +41,7 @@ pub struct RatingContext<'a> {
     pub net_max_retransmits: Option<u64>,
     pub net_failed_nodes: usize,
     pub net_busy_pools: usize,
+    pub net_unavailable_public_pools: usize,
     pub net_endpoint_failures: usize,
     pub net_partial_nodes: usize,
     pub net_partial_http_nodes: usize,

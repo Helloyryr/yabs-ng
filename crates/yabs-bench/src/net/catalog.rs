@@ -1,4 +1,5 @@
 use super::manifest::{Manifest, Node, Protocol};
+pub(super) use crate::net_mirrors::core_regions;
 use crate::net_mirrors::default_regional_mirrors;
 
 pub(super) fn http_sources() -> Vec<Node> {

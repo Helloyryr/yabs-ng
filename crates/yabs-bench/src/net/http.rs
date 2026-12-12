@@ -1,4 +1,4 @@
-use super::manifest::{decode, Manifest};
+use super::manifest::{decode_limited, Manifest, MAX_MANIFEST};
 use super::{Dialer, NodeFailure};
 use crate::prng::ChaCha8Rng;
 use std::io::{self, Read};
@@ -46,6 +46,15 @@ pub(super) fn read_manifest(
     timeout: Duration,
     dialer: &Dialer,
 ) -> Result<Manifest, String> {
+    read_manifest_limited(url, timeout, dialer, MAX_MANIFEST)
+}
+
+pub(super) fn read_manifest_limited(
+    url: &str,
+    timeout: Duration,
+    dialer: &Dialer,
+    limit: u64,
+) -> Result<Manifest, String> {
     if timeout.is_zero() || crate::cmd::is_aborted() {
         return Err("HTTPS manifest request: network budget exhausted".into());
     }
@@ -55,7 +64,7 @@ pub(super) fn read_manifest(
         .map_err(|err| format!("HTTPS manifest request: {err}"))?;
     checked_status(response.status().as_u16())
         .map_err(|failure| format!("HTTPS manifest request: {}", failure.label()))?;
-    decode(response.body_mut().as_reader())
+    decode_limited(response.body_mut().as_reader(), limit)
 }
 
 pub(super) fn download(url: &str, timeout: Duration, dialer: &Dialer) -> Result<f64, NodeFailure> {

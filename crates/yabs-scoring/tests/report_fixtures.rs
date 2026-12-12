@@ -413,3 +413,52 @@ fn busy_iperf_pools_do_not_mask_real_failures_or_retransmits() {
     assert_eq!(congested.scorecard.network.health, HealthStatus::Warn);
     assert!(congested.warnings.iter().any(|note| note.contains("Heavy TCP retransmissions")));
 }
+
+#[test]
+fn confirmed_unreachable_public_pool_with_healthy_cloudflare_is_a_note() {
+    use yabs_core::bench_model::{Iperf3Diagnostics, Iperf3FailureDetail, NetworkBenchResult, NetworkManifestSource, NetworkNodeProbe};
+
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    let primary = NetworkNodeProbe {
+        region: "Global".into(), provider: "Cloudflare (anycast)".into(),
+        host: "speed.cloudflare.com".into(), engine: Some("https".into()),
+        reachable: true, status: "ok".into(), send_mbps: Some(250.0), recv_mbps: Some(400.0),
+        ..Default::default()
+    };
+    let refused = NetworkNodeProbe {
+        region: "EU-West".into(), engine: Some("iperf3".into()), status: "unreachable".into(),
+        mirrors_tried: Some(3), all_mirrors_unreachable: Some(true),
+        iperf3_diagnostics: Some(Iperf3Diagnostics { connect: Some(Iperf3FailureDetail::Refused), ..Default::default() }),
+        ..Default::default()
+    };
+    report.network = NetworkBenchResult {
+        manifest_source: Some(NetworkManifestSource::Remote),
+        nodes: vec![primary.clone()], ..Default::default()
+    };
+    let control = evaluate(&report);
+    report.network.nodes.push(refused.clone());
+    let verdict = evaluate(&report);
+    assert_eq!(verdict.scorecard.network, control.scorecard.network);
+    assert_eq!(verdict.scorecard.network.health, HealthStatus::Pass);
+    assert!(verdict.notes.iter().any(|msg| msg.contains("Cloudflare HTTPS confirmed healthy egress")));
+
+    for cause in ["no-receive", "no-send", "slow", "retransmits", "mixed-pool", "custom"] {
+        report.network.manifest_source = Some(NetworkManifestSource::Builtin);
+        report.network.nodes = vec![primary.clone(), refused.clone()];
+        match cause {
+            "no-receive" => report.network.nodes[0].recv_mbps = None,
+            "no-send" => report.network.nodes[0].send_mbps = None,
+            "slow" => report.network.nodes[0].recv_mbps = Some(99.0),
+            "retransmits" => report.network.nodes[1].retransmits = Some(20_000),
+            "mixed-pool" => report.network.nodes[1].all_mirrors_unreachable = None,
+            "custom" => report.network.manifest_source = Some(NetworkManifestSource::Custom),
+            _ => unreachable!(),
+        }
+        let verdict = evaluate(&report);
+        assert_ne!(verdict.scorecard.network.health, HealthStatus::Pass, "{cause}");
+        assert!(!verdict.notes.iter().any(|msg| msg.contains("confirmed healthy egress")), "{cause}");
+        if cause == "retransmits" {
+            assert_eq!(verdict.scorecard.network.health, HealthStatus::Warn);
+        }
+    }
+}

@@ -1,5 +1,5 @@
 use crate::rules::{evaluate_context, RatingContext};
-use yabs_core::bench_model::{MemoryRegion, NetworkNodeProbe, NetworkTransferFailure, ReportV1};
+use yabs_core::bench_model::{MemoryRegion, NetworkManifestSource, NetworkNodeProbe, NetworkTransferFailure, ReportV1};
 use yabs_core::model::HypervisorKind;
 use yabs_core::rating::Verdict;
 
@@ -35,12 +35,28 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         _ => 0,
     };
     let net_busy_pools = net_res.nodes.iter().filter(|node| node.is_busy_iperf3_pool()).count();
+    let public_egress_healthy = net_res.manifest_source != Some(NetworkManifestSource::Custom)
+        && net_max_retransmits.is_none_or(|count| count < crate::thresholds::NET_RETR_WATCH)
+        && net_res.nodes.iter().any(|node| {
+            node.is_default_http_primary()
+                && node.used_http()
+                && node.host.eq_ignore_ascii_case("speed.cloudflare.com")
+                && node.reachable
+                && node.send_mbps.is_some_and(|rate| rate > 0.0)
+                && node.recv_mbps.is_some_and(|rate| rate >= 100.0)
+        });
+    let public_pool_unavailable = |node: &NetworkNodeProbe| public_egress_healthy
+        && node.engine.as_deref() == Some("iperf3")
+        && node.all_mirrors_unreachable == Some(true)
+        && !node.reachable
+        && node.status == "unreachable";
+    let net_unavailable_public_pools = net_res.nodes.iter().filter(|node| public_pool_unavailable(node)).count();
     let issue_nodes: Vec<_> = net_res.nodes.iter().enumerate()
         .filter(|(index, node)| {
             *index >= recovered || (node.reachable && node.recv_mbps.is_some())
         })
         .map(|(_, node)| node)
-        .filter(|node| !node.is_busy_iperf3_pool())
+        .filter(|node| !node.is_busy_iperf3_pool() && !public_pool_unavailable(node))
         .collect();
     let (net_failed_nodes, net_partial_nodes) =
         count_net_node_issues(issue_nodes.iter().copied(), net_res.has_throughput());
@@ -144,6 +160,7 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         net_max_retransmits,
         net_failed_nodes,
         net_busy_pools,
+        net_unavailable_public_pools,
         net_endpoint_failures: issue_nodes.iter().filter(|node| {
             !node.reachable && matches!(
                 node.status.as_str(), "NodeUnreachable" | "ConnectionRefused" | "Busy" | "Timeout" | "unreachable" | "timeout"

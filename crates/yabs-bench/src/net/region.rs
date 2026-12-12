@@ -4,7 +4,7 @@ use super::{
 };
 use std::time::{Duration, Instant};
 
-const MAX_MIRRORS: usize = 3;
+pub(super) const MAX_MIRRORS: usize = 3;
 const EARLY_SEND_CAP: Duration = Duration::from_millis(8500);
 const NEXT_MIRROR_RESERVE: Duration = Duration::from_secs(8);
 
@@ -36,6 +36,7 @@ pub(super) fn measure(
     let mut mirrors_tried = 0;
     let mut busy_retries = 0;
     let mut capped = false;
+    let mut unreachable_mirrors = 0;
     let count = group.len().min(MAX_MIRRORS);
     for (index, node) in group.iter().take(count).enumerate() {
         let is_iperf = node.protocol == Protocol::Iperf3 && !cfg.rtt_only;
@@ -70,6 +71,9 @@ pub(super) fn measure(
             attempt
         };
         attempt.failover_used |= index > 0;
+        if is_iperf && attempt.mirrors_tried == Some(1) && attempt.status == "unreachable" {
+            unreachable_mirrors += 1;
+        }
         let quality = quality(&attempt, is_iperf);
         // Keep the first useful partial or the first hard failure. A later
         // busy mirror cannot hide a real failure or displace measured data.
@@ -87,6 +91,9 @@ pub(super) fn measure(
         if mirrors_tried > 0 {
             probe.mirrors_tried = Some(mirrors_tried);
             probe.busy_retries = Some(busy_retries);
+        }
+        if !capped && unreachable_mirrors == group.len() {
+            probe.all_mirrors_unreachable = Some(true);
         }
         if capped && quality == Outcome::Busy {
             // Untested candidates cannot justify an all-mirrors-busy result.

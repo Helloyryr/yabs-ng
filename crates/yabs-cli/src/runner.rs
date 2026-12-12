@@ -64,6 +64,7 @@ fn run(args: RunArgs) -> RunOutcome {
         share_endpoint,
         max_duration,
         net_manifest,
+        no_remote_manifest,
         reduce_net,
         all_regions: _,
         rtt_only,
@@ -123,6 +124,10 @@ fn run(args: RunArgs) -> RunOutcome {
                 return RunOutcome::BeforeCommit(ExitCode::from(2));
             }
         };
+    let remote_manifest_url = (effective_net && manifest_source.is_none()
+        && !no_remote_manifest && std::env::var("YABS_NO_REMOTE_MANIFEST").as_deref() != Ok("1"))
+        .then(|| std::env::var("YABS_NET_MANIFEST_URL")
+            .unwrap_or_else(|_| yabs_bench::net::DEFAULT_REMOTE_MANIFEST_URL.into()));
     let effective_reduce_net = reduce_net;
     let effective_iperf_secs = if full { 5 } else { 3 };
 
@@ -639,6 +644,7 @@ fn run(args: RunArgs) -> RunOutcome {
                     iperf_secs: effective_iperf_secs,
                     iperf3_bin: resolved_tools.iperf3_bin.clone(),
                     manifest: manifest_source,
+                    remote_manifest_url,
                 }),
             )
             .unwrap_or_else(|| NetworkBenchResult {

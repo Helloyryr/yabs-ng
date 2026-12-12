@@ -112,3 +112,7 @@ pub fn default_regional_mirrors(reduced: bool) -> Vec<Vec<RegionalMirror>> {
         .map(|pool| pool.to_vec())
         .collect()
 }
+
+pub(crate) fn core_regions() -> impl DoubleEndedIterator<Item = &'static str> {
+    REGIONAL_POOLS.iter().map(|pool| pool[0].region)
+}

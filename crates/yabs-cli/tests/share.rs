@@ -173,6 +173,12 @@ impl Run {
     }
 
     fn command(&self, width: usize) -> Command {
+        let mut command = self.base_command(width);
+        command.arg("--net-manifest").arg(&self.manifest);
+        command
+    }
+
+    fn base_command(&self, width: usize) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_yabs-ng"));
         command
             .current_dir(self.directory.path())
@@ -195,9 +201,7 @@ impl Run {
                 "25",
                 "--color",
                 "always",
-                "--net-manifest",
-            ])
-            .arg(&self.manifest);
+            ]);
         command
     }
 
@@ -582,8 +586,15 @@ fn offline_and_opt_out_modes_do_not_contact_the_mock() {
         (vec!["--audit"], None, "skipped (offline mode)"),
     ];
     for (args, env, expected) in cases {
-        let mut command = run.command(88);
-        command.args(args).env("YABS_SHARE_ENDPOINT", &endpoint);
+        let mut command = if args.contains(&"--net") {
+            run.command(88)
+        } else {
+            run.base_command(88)
+        };
+        command.args(args)
+            .env("YABS_SHARE_ENDPOINT", &endpoint)
+            .env("YABS_NET_MANIFEST_URL", format!("{endpoint}/mirrors-v1.json"))
+            .env_remove("YABS_NO_REMOTE_MANIFEST");
         if let Some((key, value)) = env {
             command.env(key, value);
         }

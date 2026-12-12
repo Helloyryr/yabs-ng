@@ -23,6 +23,7 @@ struct Endpoint {
     host: String,
     port: u16,
     family: IpFamily,
+    public_only: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -35,6 +36,7 @@ struct Resolved {
 #[derive(Clone, Debug)]
 pub(super) struct Dialer {
     family: IpFamily,
+    public_only: bool,
     endpoints: Arc<Mutex<HashMap<Endpoint, Resolved>>>,
     start: fn(SocketAddr) -> io::Result<(Socket, bool)>,
 }
@@ -43,6 +45,7 @@ impl Default for Dialer {
     fn default() -> Self {
         Self {
             family: IpFamily::Auto,
+            public_only: false,
             endpoints: Default::default(),
             start: start_socket,
         }
@@ -55,6 +58,10 @@ impl Dialer {
             family,
             ..self.clone()
         }
+    }
+
+    pub(super) fn public_only(&self) -> Self {
+        Self { public_only: true, ..self.clone() }
     }
 
     pub(super) fn agent(&self, config: Config) -> ureq::Agent {
@@ -72,6 +79,7 @@ impl Dialer {
             host: host.trim_matches(['[', ']']).to_ascii_lowercase(),
             port,
             family: self.family,
+            public_only: self.public_only,
         }
     }
 
@@ -85,10 +93,17 @@ impl Dialer {
         let host = endpoint.host.clone();
         let port = endpoint.port;
         let family = endpoint.family;
+        let public_only = endpoint.public_only;
+        let host = if public_only && !host.ends_with('.') && host.parse::<std::net::IpAddr>().is_err() {
+            format!("{host}.")
+        } else {
+            host
+        };
         let (send, receive) = mpsc::sync_channel(1);
         std::thread::Builder::new().spawn(move || {
             let result = (host.as_str(), port).to_socket_addrs().map(|addresses| {
                 addresses
+                    .filter(|addr| !public_only || super::remote::is_public_ip(addr.ip()))
                     .filter(|addr| match family {
                         IpFamily::Auto => true,
                         IpFamily::Ipv4Only => addr.is_ipv4(),
@@ -123,6 +138,14 @@ impl Dialer {
             .unwrap()
             .insert(endpoint.clone(), resolved.clone());
         Ok(resolved)
+    }
+
+    #[cfg(test)]
+    pub(super) fn mock_dns(&self, host: &str, address: SocketAddr) {
+        self.endpoints.lock().unwrap().insert(
+            self.endpoint(host, address.port()),
+            Resolved { addresses: [address].into(), prefer_ipv4: false },
+        );
     }
 
     pub(super) fn dial(

@@ -4,7 +4,7 @@ use std::io::Read;
 use std::time::Duration;
 use ureq::http::Uri;
 
-const MAX_MANIFEST: u64 = 256 * 1024;
+pub(super) const MAX_MANIFEST: u64 = 256 * 1024;
 const MAX_NODES: usize = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,7 +61,7 @@ pub enum Protocol {
     TcpRtt,
 }
 
-fn checked_uri(value: &str, allow_http: bool) -> Result<Uri, String> {
+pub(super) fn checked_uri(value: &str, allow_http: bool) -> Result<Uri, String> {
     let uri: Uri = value.parse().map_err(|_| "invalid HTTP URL")?;
     if !(uri.scheme_str() == Some("https") || (allow_http && uri.scheme_str() == Some("http")))
         || uri.host().is_none_or(str::is_empty)
@@ -117,13 +117,17 @@ impl Node {
 }
 
 pub(super) fn decode(reader: impl Read) -> Result<Manifest, String> {
+    decode_limited(reader, MAX_MANIFEST)
+}
+
+pub(super) fn decode_limited(reader: impl Read, limit: u64) -> Result<Manifest, String> {
     let mut bytes = Vec::new();
     reader
-        .take(MAX_MANIFEST + 1)
+        .take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > MAX_MANIFEST {
-        return Err("manifest is larger than 256 KiB".into());
+    if bytes.len() as u64 > limit {
+        return Err(format!("manifest is larger than {} KiB", limit / 1024));
     }
     let m: Manifest =
         serde_json::from_slice(&bytes).map_err(|e| format!("schema/JSON error: {e}"))?;
