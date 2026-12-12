@@ -298,8 +298,13 @@ fn shares_gzip_by_default_and_keeps_unredacted_local_artifacts() {
         }
         let output = run.run(command, false);
         let terminal = text(&output.stdout);
+        let share_label = if view == "--audit" {
+            "  Share URL         :"
+        } else {
+            "  Share URL   :"
+        };
         assert!(
-            terminal.contains("Share URL :") && terminal.contains(URL),
+            terminal.lines().any(|line| line.starts_with(share_label)) && terminal.contains(URL),
             "{terminal}"
         );
         assert!(terminal.contains("Shared copy redacted"));

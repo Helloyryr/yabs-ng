@@ -32,6 +32,14 @@ const fn dual_stack(
 // The CLI's offline net-catalog export reads these same pools for CI.
 const REGIONAL_POOLS: &[&[RegionalMirror]] = &[
     &[
+        dual_stack("EU-West", "Eranium", "iperf-ams-nl.eranium.net", 5201, 5210),
+        dual_stack(
+            "EU-West",
+            "Leaseweb",
+            "speedtest.ams1.nl.leaseweb.net",
+            5201,
+            5210,
+        ),
         dual_stack(
             "EU-West",
             "Clouvider",
@@ -39,7 +47,6 @@ const REGIONAL_POOLS: &[&[RegionalMirror]] = &[
             5200,
             5209,
         ),
-        dual_stack("EU-West", "Eranium", "iperf-ams-nl.eranium.net", 5201, 5210),
     ],
     &[
         dual_stack(
@@ -61,6 +68,13 @@ const REGIONAL_POOLS: &[&[RegionalMirror]] = &[
         dual_stack(
             "AP-East",
             "Leaseweb",
+            "speedtest.tyo11.jp.leaseweb.net",
+            5201,
+            5210,
+        ),
+        dual_stack(
+            "AP-East",
+            "Leaseweb",
             "speedtest.sin1.sg.leaseweb.net",
             5201,
             5210,
@@ -72,28 +86,21 @@ const REGIONAL_POOLS: &[&[RegionalMirror]] = &[
             5201,
             5210,
         ),
-        dual_stack(
-            "AP-East",
-            "Leaseweb",
-            "speedtest.tyo11.jp.leaseweb.net",
-            5201,
-            5210,
-        ),
     ],
     &[
-        dual_stack(
-            "US-West",
-            "Clouvider",
-            "la.speedtest.clouvider.net",
-            5200,
-            5209,
-        ),
         dual_stack(
             "US-West",
             "Leaseweb",
             "speedtest.lax12.us.leaseweb.net",
             5201,
             5210,
+        ),
+        dual_stack(
+            "US-West",
+            "Clouvider",
+            "la.speedtest.clouvider.net",
+            5200,
+            5209,
         ),
     ],
 ];

@@ -176,6 +176,9 @@ pub(crate) fn style_profile_badge(st: Styler, profile: &str) -> String {
     }
 }
 
+pub(super) const SIMPLE_LABEL_WIDTH: usize = 12;
+pub(super) const AUDIT_LABEL_WIDTH: usize = 18;
+
 pub(crate) fn render_kv_block(out: &mut String, rows: &[(&str, &str)], label_width: usize, total_width: usize) {
     let indent = label_width + 4;
     let limit = total_width.saturating_sub(indent);
@@ -269,8 +272,7 @@ pub(crate) fn write_section_header(out: &mut String, width: usize, compact: bool
 
 fn audit_kv_prefix(st: Styler, label: &str) -> (String, String) {
     let label = label.trim();
-    const LABEL_WIDTH: usize = 18;
-    let prefix = format!("  {}", st.dim(&format!("{label:LABEL_WIDTH$}: ")));
+    let prefix = format!("  {}", st.dim(&format!("{label:AUDIT_LABEL_WIDTH$}: ")));
     let indent = " ".repeat(visible_width(&prefix));
     (prefix, indent)
 }

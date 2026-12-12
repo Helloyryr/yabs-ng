@@ -51,6 +51,16 @@ impl RenderOptions {
         }
     }
 
+    /// Resolve the report view for status lines written after the terminal report.
+    pub fn for_report(mut self, report: &ReportV1) -> Self {
+        self.view = if self.view.is_audit(&resolve_run_profile(report)) {
+            TerminalView::Audit
+        } else {
+            TerminalView::Simple
+        };
+        self
+    }
+
     pub fn plain_default() -> Self {
         Self {
             width: MAX_RENDER_WIDTH,
@@ -181,7 +191,15 @@ pub fn render_terminal_view(report: &ReportV1, opts: RenderOptions) -> TerminalS
 pub fn render_share_status(label: &str, value: &str, opts: RenderOptions) -> String {
     use std::fmt::Write;
     let width = opts.width.clamp(NARROW_MIN_WIDTH, MAX_RENDER_WIDTH);
-    let prefix = format!("  {label} : ");
+    let label_width = match opts.view {
+        TerminalView::Audit => primitives::AUDIT_LABEL_WIDTH,
+        TerminalView::Auto | TerminalView::Simple => primitives::SIMPLE_LABEL_WIDTH,
+    };
+    let prefix = if visible_width(label) <= label_width {
+        format!("  {label:label_width$}: ")
+    } else {
+        format!("  {label} : ")
+    };
     let mut out = String::new();
     if visible_width(&prefix) + visible_width(value) <= width {
         let _ = writeln!(out, "{prefix}{value}");

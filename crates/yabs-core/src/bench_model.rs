@@ -477,6 +477,9 @@ pub struct NetworkNodeProbe {
     /// Port that produced the retained throughput, including partial results.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port_used: Option<u16>,
+    /// Structured iperf3 diagnostics, without raw stderr or resolved addresses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iperf3_diagnostics: Option<Iperf3Diagnostics>,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rtt: Option<TcpRttStats>,
@@ -524,6 +527,31 @@ pub enum NetworkTransferFailure {
     Timeout,
     Unavailable,
     NotConfigured,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Iperf3Diagnostics {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect: Option<Iperf3FailureDetail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send: Option<Iperf3FailureDetail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recv: Option<Iperf3FailureDetail>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Iperf3FailureDetail {
+    Busy,
+    Budget,
+    Timeout,
+    Refused,
+    Reset,
+    Dns,
+    NoRoute,
+    Control,
+    Connect,
+    Client,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

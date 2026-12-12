@@ -12,7 +12,7 @@ use yabs_core::rating::{HealthStatus, StabilityTelemetry};
 
 fn write_row(out: &mut String, ctx: &RenderCtx, label: &str, values: &[String]) {
     let value = values.join(&ctx.sep);
-    render_kv_block(out, &[(label, &value)], 12, ctx.width);
+    render_kv_block(out, &[(label, &value)], super::primitives::SIMPLE_LABEL_WIDTH, ctx.width);
 }
 
 pub(super) fn render_summary(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
