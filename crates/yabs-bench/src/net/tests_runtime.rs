@@ -86,7 +86,7 @@ fn closed_loopback_port_records_connection_refused() {
     drop(listener);
     assert!(matches!(
         probe_rtt("127.0.0.1", address.port(), &Dialer::default().with_family(IpFamily::Ipv4Only), Instant::now() + Duration::from_secs(1)),
-        Err(NodeFailure::ConnectionRefused)
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused
     ));
 }
 
@@ -402,7 +402,7 @@ exit 1
         assert!(!path.with_extension("ports").exists());
         return (report, Vec::new(), elapsed);
     }
-    let ports: Vec<_> = std::fs::read_to_string(path.with_extension("ports")).unwrap()
+    let ports: Vec<_> = std::fs::read_to_string(path.with_extension("ports")).unwrap_or_default()
         .lines().map(|line| line.parse().unwrap()).collect();
     assert!(ports.iter().all(|port| (node.port.unwrap()..=node.port_max.unwrap()).contains(port)));
     let unique: std::collections::BTreeSet<_> = ports.iter().collect();
@@ -414,7 +414,7 @@ exit 1
 
 #[test]
 fn iperf_busy_switches_twice_and_records_successful_port() {
-    let (report, ports, _) = iperf_pool_case("success", Duration::from_secs(3));
+    let (report, ports, _) = iperf_pool_case("success", Duration::from_secs(10));
     assert_eq!(ports.len(), 4);
     assert_ne!(ports[0], ports[1]);
     assert_ne!(ports[0], ports[2]);
@@ -428,29 +428,35 @@ fn iperf_busy_switches_twice_and_records_successful_port() {
 
 #[test]
 fn iperf_busy_pool_stops_at_three_ports_or_the_node_deadline() {
-    let (report, ports, _) = iperf_pool_case("busy", Duration::from_secs(3));
+    let (report, ports, _) = iperf_pool_case("busy", Duration::from_secs(10));
     assert_eq!(ports.len(), 3);
     assert_eq!(ports.iter().collect::<std::collections::BTreeSet<_>>().len(), 3);
     assert_eq!(report.status, "busy");
     assert_eq!(report.port, ports[2]);
     let (report, ports, _) = iperf_pool_case("budget", Duration::from_millis(900));
-    assert_eq!(ports.len(), 1);
+    assert!(ports.is_empty(), "the budget cannot fit a two-second transfer");
     assert_eq!(report.status, "timeout");
-    assert_eq!(report.port, ports[0]);
+    assert_eq!(report.iperf3_diagnostics.unwrap().connect, Some(Iperf3FailureDetail::Budget));
 }
 
 #[test]
 fn iperf_non_busy_errors_do_not_switch_ports() {
-    for (mode, status) in [("refused", "unreachable"), ("unreachable", "unreachable"), ("timeout", "timeout"), ("failed", "failed")] {
-        let (report, ports, _) = iperf_pool_case(mode, Duration::from_secs(3));
-        assert!(ports.iter().all(|&port| port == report.port));
+    for (mode, status, detail) in [
+        ("refused", "unreachable", Iperf3FailureDetail::Refused),
+        ("unreachable", "unreachable", Iperf3FailureDetail::NoRoute),
+        ("timeout", "timeout", Iperf3FailureDetail::Timeout),
+        ("failed", "failed", Iperf3FailureDetail::Client),
+    ] {
+        let (report, ports, _) = iperf_pool_case(mode, Duration::from_secs(10));
+        assert!(!ports.is_empty() && ports.iter().all(|&port| port == report.port));
         assert_eq!(report.status, status);
+        assert_eq!(report.iperf3_diagnostics.unwrap().send, Some(detail));
     }
 }
 
 #[test]
 fn iperf_reverse_busy_retries_without_mixing_measurements_from_different_ports() {
-    let (report, ports, _) = iperf_pool_case("reverse_ok", Duration::from_secs(3));
+    let (report, ports, _) = iperf_pool_case("reverse_ok", Duration::from_secs(10));
     assert_eq!(ports.len(), 4);
     assert_eq!(ports[0], ports[1]);
     assert_ne!(ports[1], ports[2]);
@@ -460,7 +466,7 @@ fn iperf_reverse_busy_retries_without_mixing_measurements_from_different_ports()
     assert_eq!((report.send_mbps, report.recv_mbps), (Some(230.0), Some(310.0)));
     assert_eq!(report.retransmits, Some(4));
 
-    let (report, ports, _) = iperf_pool_case("reverse_exhausted", Duration::from_secs(3));
+    let (report, ports, _) = iperf_pool_case("reverse_exhausted", Duration::from_secs(10));
     assert_eq!(ports.len(), 4);
     assert_eq!(ports[0], ports[1]);
     assert_eq!(ports.iter().collect::<std::collections::BTreeSet<_>>().len(), 3);
@@ -522,8 +528,7 @@ fn missing_iperf_note_survives_http_success_and_failure_but_not_rtt_only() {
 }
 
 fn regional_iperf_case(
-    primary: &[&str],
-    backup: &[&str],
+    mirrors: &[&[&str]],
     budget: Duration,
 ) -> (NetworkBenchResult, Vec<u16>, Vec<u16>, Duration) {
     use std::os::unix::fs::PermissionsExt;
@@ -546,7 +551,9 @@ case "$(cat "$0.$port"):$reverse" in
     unreachable:*) printf '%s\n' 'iperf3: error - unable to connect: No route to host' >&2; exit 1 ;;
     timeout:*) printf '%s\n' '{"error":"Connection timed out"}'; exit 1 ;;
     partial:yes) printf '%s\n' '{"error":"unexpected control message"}'; exit 1 ;;
-    stall:*) sleep 3 ;;
+    stall:*) sleep 20 ;;
+    reset:*) printf '%s\n' '{"error":"unable to receive control message: Connection reset by peer"}'; exit 1 ;;
+    control:*) printf '%s\n' '{"error":"unable to receive control message"}'; exit 1 ;;
     *) exit 2 ;;
 esac
 "#).unwrap();
@@ -555,7 +562,8 @@ esac
     let mut nodes = Vec::new();
     let mut bound = Vec::new();
     let mut configured_ports = Vec::new();
-    for (provider, modes) in [("Primary", primary), ("Backup", backup)] {
+    for (index, modes) in mirrors.iter().copied().enumerate() {
+        let provider = ["Primary", "Backup", "Last backup"][index];
         let listeners = test_port_pool(modes.len() as u16);
         let port = listeners[0].local_addr().unwrap().port();
         let last = listeners.last().unwrap().local_addr().unwrap().port();
@@ -587,34 +595,39 @@ esac
 #[test]
 fn regional_iperf_retries_busy_ports_in_manifest_order_and_stops_on_success() {
     let (report, ports, calls, _) =
-        regional_iperf_case(&["busy", "ok"], &["ok"], Duration::from_secs(5));
+        regional_iperf_case(&[&["busy", "ok"], &["ok"]], Duration::from_secs(20));
     assert_eq!(ports[1], ports[0] + 1);
     assert_eq!(calls, [ports[0], ports[1], ports[1]]);
     let node = &report.nodes[0];
     assert_eq!((node.status.as_str(), node.port_used), ("ok", Some(ports[1])));
     assert_eq!((node.mirrors_tried, node.busy_retries), (Some(1), Some(1)));
     assert!(!node.failover_used);
-    assert!(report.note.unwrap().contains("1 busy port retries"));
+    let note = report.note.unwrap();
+    assert!(note.contains("1 busy port retry"));
+    assert!(!note.contains("1 busy port retries"));
 }
 
 #[test]
 fn regional_iperf_tries_backup_after_busy_ports_or_hard_failure() {
     for (mode, attempts) in [("busy", 3), ("unreachable", 1), ("timeout", 1)] {
         let (report, ports, calls, _) =
-            regional_iperf_case(&[mode; 3], &["ok"], Duration::from_secs(5));
+            regional_iperf_case(&[&[mode; 3], &["ok"]], Duration::from_secs(20));
         assert_eq!(&calls[..attempts], &ports[..attempts], "{mode}");
         assert_eq!(&calls[attempts..], [ports[3], ports[3]], "{mode}");
         let node = &report.nodes[0];
         assert!(node.failover_used);
         assert_eq!((node.status.as_str(), node.port_used), ("ok", Some(ports[3])));
         assert_eq!((node.mirrors_tried, node.busy_retries), (Some(2), Some((attempts - 1) as u16)));
+        if mode == "busy" {
+            assert!(report.note.unwrap().contains("2 busy port retries"));
+        }
     }
 }
 
 #[test]
 fn regional_iperf_keeps_partial_data_when_backup_times_out() {
     let (report, ports, calls, _) =
-        regional_iperf_case(&["partial"], &["timeout", "ok"], Duration::from_secs(5));
+        regional_iperf_case(&[&["partial"], &["timeout", "ok"]], Duration::from_secs(20));
     assert_eq!(calls, [ports[0], ports[0], ports[1]]);
     let node = &report.nodes[0];
     assert_eq!((node.status.as_str(), node.port_used), ("partial", Some(ports[0])));
@@ -630,7 +643,7 @@ fn regional_iperf_marks_busy_only_when_all_mirrors_were_busy() {
         ("busy", "busy", None), ("unreachable", "unreachable", Some(true)),
     ] {
         let (report, ports, calls, _) =
-            regional_iperf_case(&["busy", "busy"], &[backup], Duration::from_secs(5));
+            regional_iperf_case(&[&["busy", "busy"], &[backup]], Duration::from_secs(20));
         assert_eq!(calls, ports);
         let node = &report.nodes[0];
         assert_eq!(node.status, status);
@@ -642,11 +655,79 @@ fn regional_iperf_marks_busy_only_when_all_mirrors_were_busy() {
 
 #[test]
 fn regional_iperf_deadline_cuts_a_stalled_process_and_skips_remaining_mirrors() {
-    let budget = Duration::from_millis(1100);
-    let (report, ports, calls, elapsed) = regional_iperf_case(&["stall"], &["ok"], budget);
+    let budget = Duration::from_secs(7);
+    let (report, ports, calls, elapsed) = regional_iperf_case(&[&["stall"], &["ok"]], budget);
     assert_eq!(calls, [ports[0]]);
     assert_eq!(report.nodes[0].status, "timeout");
     assert_eq!(report.nodes[0].mirrors_tried, Some(1));
     assert!(report.note.unwrap().contains(BUDGET_NOTE));
     assert!(elapsed < budget + Duration::from_millis(250), "{elapsed:?}");
+}
+
+#[test]
+fn third_iperf_mirror_gets_both_directions_after_two_forward_process_timeouts() {
+    let (report, ports, calls, elapsed) =
+        regional_iperf_case(&[&["stall"], &["stall"], &["ok"]], REGION_CAP);
+    assert_eq!(calls, [ports[0], ports[1], ports[2], ports[2]]);
+    let node = &report.nodes[0];
+    assert_eq!((node.status.as_str(), node.mirrors_tried, node.port_used), ("ok", Some(3), Some(ports[2])));
+    assert_eq!((node.send_mbps, node.recv_mbps), (Some(420.0), Some(420.0)));
+    assert!(elapsed < REGION_CAP, "{elapsed:?}");
+}
+
+#[test]
+fn control_errors_keep_their_typed_details_without_becoming_unreachable() {
+    for (mode, detail) in [
+        ("reset", Iperf3FailureDetail::Reset), ("control", Iperf3FailureDetail::Control),
+    ] {
+        let (report, ports, calls, _) =
+            regional_iperf_case(&[&[mode], &["busy"]], Duration::from_secs(18));
+        assert_eq!(calls, [ports[0], ports[0], ports[1]]);
+        let node = &report.nodes[0];
+        assert_eq!(node.status, "failed");
+        assert!(node.rtt_ms.is_some());
+        let diagnostics = node.iperf3_diagnostics.as_ref().unwrap();
+        assert_eq!((diagnostics.send, diagnostics.recv), (Some(detail), Some(detail)));
+    }
+}
+
+#[test]
+fn iperf_command_uses_the_rtt_peer_for_both_directions_and_keeps_the_hostname() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let work = crate::cmd::TempDirGuard::new("yabs-iperf-peer").unwrap();
+    let program = work.path().join("iperf3");
+    std::fs::write(&program, r#"#!/bin/sh
+printf '%s %s %s %s\n' "$1" "$3" "$5" "$9" >> "$0.args"
+printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}'
+"#).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut cfg = NetBenchConfig {
+        offline: false, reduced: false, rtt_only: false, ip_family: IpFamily::Auto,
+        probe_timeout_ms: 300, iperf_secs: 3, iperf3_bin: None, manifest: None,
+    };
+    for (address, family, flag) in [
+        ("127.0.0.1", IpFamily::Ipv4Only, "-4"),
+        ("::1", IpFamily::Ipv6Only, "-6"),
+    ] {
+        let listener = match TcpListener::bind((address, 0)) {
+            Err(_) if family == IpFamily::Ipv6Only => continue,
+            result => result.unwrap(),
+        };
+        let port = listener.local_addr().unwrap().port();
+        let node = Node {
+            region: "Local".into(), provider: "Test".into(), protocol: Protocol::Iperf3,
+            host: Some("localhost".into()), port: Some(port), port_max: None,
+            url: None, upload_url: None, ipv4: Some(true), ipv6: Some(true),
+        };
+        cfg.ip_family = family;
+        std::fs::write(program.with_extension("args"), "").unwrap();
+        let measured = measure_node(&node, &cfg, program.to_str(), &Dialer::default(), Instant::now() + MIRROR_CAP);
+        assert_eq!(measured.status, "ok");
+        assert_eq!(measured.host, "localhost");
+        assert!(measured.rtt_ms.is_some());
+        let args = std::fs::read_to_string(program.with_extension("args")).unwrap();
+        let expected = format!("{flag} {address} {port} 3");
+        assert_eq!(args.lines().collect::<Vec<_>>(), [&expected, &expected]);
+    }
 }

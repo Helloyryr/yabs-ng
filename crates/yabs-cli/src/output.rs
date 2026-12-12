@@ -190,7 +190,8 @@ pub fn emit_run_outputs(
             }
         }
     };
-    let mut status = render_share_status("Share URL", &status, render_opts);
+    let share_render_opts = render_opts.for_report(report);
+    let mut status = render_share_status("Share URL", &status, share_render_opts);
     if shared_copy {
         status.push_str("  Shared copy redacted\n");
     }
@@ -203,7 +204,7 @@ pub fn emit_run_outputs(
     if let Some(token) = delete_token {
         eprint!(
             "{}",
-            render_share_status("Delete token (keep private)", &token, render_opts)
+            render_share_status("Delete token (keep private)", &token, share_render_opts)
         );
     }
 

@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
+use yabs_core::bench_model::Iperf3FailureDetail;
 use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe, NetworkTransferFailure, TcpRttStats, DOWNLOAD_ONLY_FALLBACK_NOTE, IPERF3_MISSING_NOTE};
 use yabs_core::rating::{UNVERIFIED_NETWORK, UNVERIFIED_NETWORK_TRANSFER};
 
@@ -43,10 +44,12 @@ pub struct NetBenchConfig {
     pub manifest: Option<ManifestSource>,
 }
 
-const NETWORK_CAP: Duration = Duration::from_secs(50);
+const NETWORK_CAP: Duration = Duration::from_secs(60);
 const HTTP_CAP: Duration = Duration::from_secs(12);
-const REGION_CAP: Duration = Duration::from_secs(22);
-const MIRROR_CAP: Duration = Duration::from_secs(12);
+const REGION_CAP: Duration = Duration::from_secs(30);
+const LATER_REGION_RESERVE: Duration = Duration::from_secs(9);
+const MIRROR_CAP: Duration = Duration::from_secs(16);
+const HTTP_NODE_CAP: Duration = Duration::from_secs(12);
 const REPLY_ALLOWANCE: Duration = Duration::from_millis(300);
 const BUDGET_NOTE: &str = "Network probe budget exhausted; remaining attempts skipped";
 
@@ -177,8 +180,11 @@ fn run_online(
             capped = true;
             break;
         }
-        // Reserve a share of the remaining stage time for each later region.
-        let share = remaining / (groups.len() - index) as u32;
+        // Lend unused time to multi-mirror regions while retaining a viable
+        // first transfer for each region still waiting.
+        let later = (groups.len() - index - 1) as u32;
+        let share = remaining.saturating_sub(LATER_REGION_RESERVE * later)
+            .max(remaining / (later + 1));
         let region_deadline = deadline.min(Instant::now() + share.min(REGION_CAP));
         let (probe, region_capped) = region::measure(group, cfg, iperf, &dialer, region_deadline);
         capped |= region_capped;
@@ -189,9 +195,10 @@ fn run_online(
     let backup_pools = result.nodes.iter().filter(|node| node.mirrors_tried.is_some_and(|n| n > 1)).count();
     let busy_retries: u32 = result.nodes.iter().filter_map(|node| node.busy_retries).map(u32::from).sum();
     if backup_pools > 0 || busy_retries > 0 {
+        let retry = if busy_retries == 1 { "retry" } else { "retries" };
         append_note(
             &mut result.note,
-            &format!("iperf3 failover: {backup_pools} regional pool(s) probed backups; {busy_retries} busy port retries"),
+            &format!("iperf3 failover: {backup_pools} regional pool(s) probed backups; {busy_retries} busy port {retry}"),
         );
     }
     if capped {
@@ -276,8 +283,9 @@ fn measure_node(
     cfg: &NetBenchConfig,
     iperf: Option<&str>,
     dialer: &Dialer,
-    deadline: Instant,
+    budget: impl Into<iperf::Budget>,
 ) -> NetworkNodeProbe {
+    let budget = budget.into();
     // Keep the selected protocol even when no TCP connection or transfer succeeds.
     let engine = match (cfg.rtt_only, node.protocol) {
         (true, _) | (_, Protocol::TcpRtt) => "tcp_rtt",
@@ -306,12 +314,15 @@ fn measure_node(
     let measured = inner().and_then(|(host, port, family)| {
         result.host = host;
         result.port = port;
-        let node_deadline = deadline.min(Instant::now() + MIRROR_CAP);
         let dialer = dialer.with_family(family);
         if node.protocol == Protocol::Iperf3 && !cfg.rtt_only {
-            return iperf::measure(node, cfg, iperf, &dialer, node_deadline, &mut result);
+            return iperf::measure(
+                node, cfg, iperf, &dialer, budget.capped_at(Instant::now() + MIRROR_CAP), &mut result,
+            );
         }
-        let (rtt, _) = probe_rtt(&result.host, port, &dialer, probe_deadline(cfg, node_deadline))?;
+        let node_deadline = budget.end.min(Instant::now() + HTTP_NODE_CAP);
+        let (rtt, _) = probe_rtt(&result.host, port, &dialer, probe_deadline(cfg, node_deadline))
+            .map_err(|error| tcp_failure(&error))?;
         result.rtt_ms = Some(rtt.p50_ms);
         result.rtt = Some(rtt);
         if engine == "tcp_rtt" {
@@ -379,13 +390,9 @@ fn probe_rtt(
     port: u16,
     dialer: &Dialer,
     deadline: Instant,
-) -> Result<(TcpRttStats, SocketAddr), NodeFailure> {
-    let (stream, first_rtt) = dialer.dial(host, port, deadline).map_err(|error| match error.kind() {
-        std::io::ErrorKind::TimedOut => NodeFailure::Timeout,
-        std::io::ErrorKind::ConnectionRefused => NodeFailure::ConnectionRefused,
-        _ => NodeFailure::NodeUnreachable,
-    })?;
-    let address = stream.peer_addr().map_err(|_| NodeFailure::NodeUnreachable)?;
+) -> std::io::Result<(TcpRttStats, SocketAddr)> {
+    let (stream, first_rtt) = dialer.dial(host, port, deadline)?;
+    let address = stream.peer_addr()?;
     drop(stream);
     // Report only time spent on the winning TCP handshake, excluding DNS and
     // the address-family fallback delay.
@@ -419,6 +426,14 @@ fn probe_rtt(
         },
         address,
     ))
+}
+
+fn tcp_failure(error: &std::io::Error) -> NodeFailure {
+    match error.kind() {
+        std::io::ErrorKind::TimedOut => NodeFailure::Timeout,
+        std::io::ErrorKind::ConnectionRefused => NodeFailure::ConnectionRefused,
+        _ => NodeFailure::NodeUnreachable,
+    }
 }
 
 pub fn combine_retransmits(send: Option<u64>, recv: Option<u64>) -> Option<u64> {
@@ -462,54 +477,91 @@ pub fn build_iperf3_args<'a>(
     args
 }
 
+#[derive(Debug, Clone, Copy)]
+struct IperfFailure {
+    detail: Iperf3FailureDetail,
+    kind: NodeFailure,
+}
+
+impl IperfFailure {
+    fn new(detail: Iperf3FailureDetail) -> Self {
+        use Iperf3FailureDetail::{Budget, Busy, Client, Connect, Control, Dns, NoRoute, Refused, Reset, Timeout};
+        let kind = match detail {
+            Busy => NodeFailure::Busy,
+            Budget | Timeout => NodeFailure::Timeout,
+            Refused => NodeFailure::ConnectionRefused,
+            Dns | NoRoute | Connect => NodeFailure::NodeUnreachable,
+            Reset | Control | Client => NodeFailure::Failed,
+        };
+        Self { detail, kind }
+    }
+}
+
 fn run_iperf3_single(
     iperf3_cmd: &str,
-    host: &str,
-    port: u16,
+    peer: SocketAddr,
     secs: u64,
     reverse: bool,
-    use_ipv6: bool,
     timeout: Duration,
-) -> Result<(f64, Option<u64>), NodeFailure> {
-    let port_s = port.to_string();
+) -> Result<(f64, Option<u64>), IperfFailure> {
+    // Use the exact peer of the successful RTT handshake, not the manifest
+    // hostname. -4/-6 also pins the data connections to that address family.
+    let host = match peer {
+        SocketAddr::V6(addr) if addr.scope_id() != 0 => format!("{}%{}", addr.ip(), addr.scope_id()),
+        _ => peer.ip().to_string(),
+    };
+    let port_s = peer.port().to_string();
     let secs_s = secs.to_string();
-    let args = build_iperf3_args(host, &port_s, &secs_s, reverse, use_ipv6);
+    let args = build_iperf3_args(&host, &port_s, &secs_s, reverse, peer.is_ipv6());
 
-    let out = run_with_timeout(iperf3_cmd, &args, timeout).map_err(|_| NodeFailure::Failed)?;
+    let out = run_with_timeout(iperf3_cmd, &args, timeout)
+        .map_err(|_| IperfFailure::new(Iperf3FailureDetail::Client))?;
     if out.timed_out {
-        return Err(NodeFailure::Timeout);
+        return Err(IperfFailure::new(Iperf3FailureDetail::Timeout));
     }
     match parse_iperf3_json(&out.stdout) {
         Ok(result) if out.success => Ok(result),
         result => {
-            // Prefer a JSON error, then stderr. stdout may also contain a
-            // plain diagnostic when the client exits before emitting JSON.
-            let failure = result.err().as_deref().and_then(classify_iperf_error)
+            // Prefer a JSON error. A specific stderr cause can refine a
+            // generic error such as "unable to receive control message".
+            let json_detail = result.err().as_deref().and_then(classify_iperf_error);
+            let detail = json_detail.filter(|&detail| detail != Iperf3FailureDetail::Control)
                 .or_else(|| classify_iperf_error(&out.stderr))
+                .or(json_detail)
                 .or_else(|| {
-                    (!out.stdout.contains('{')).then(|| classify_iperf_error(&out.stdout)).flatten()
-                });
-            Err(failure.unwrap_or(NodeFailure::Failed))
+                    if out.stdout.contains('{') { None } else { classify_iperf_error(&out.stdout) }
+                })
+                .unwrap_or(Iperf3FailureDetail::Client);
+            Err(IperfFailure::new(detail))
         }
     }
 }
 
-fn classify_iperf_error(message: &str) -> Option<NodeFailure> {
-    if should_retry_iperf3_port(message) {
-        return Some(NodeFailure::Busy);
-    }
+fn classify_iperf_error(message: &str) -> Option<Iperf3FailureDetail> {
+    use Iperf3FailureDetail::{Busy, Control, Dns, NoRoute, Refused, Reset, Timeout};
     let message = message.to_ascii_lowercase();
-    if message.contains("timed out") || message.contains("timeout") {
-        return Some(NodeFailure::Timeout);
-    }
-    if [
-        "connection refused", "unreachable", "no route to host", "host is down",
-        "name or service not known", "nodename nor servname", "name resolution",
+    if should_retry_iperf3_port(&message) {
+        Some(Busy)
+    } else if message.contains("connection reset") {
+        Some(Reset)
+    } else if message.contains("connection refused") {
+        Some(Refused)
+    } else if message.contains("timed out") || message.contains("timeout") {
+        Some(Timeout)
+    } else if ["no route to host", "unreachable", "host is down"]
+        .iter().any(|reason| message.contains(reason))
+    {
+        Some(NoRoute)
+    } else if [
+        "name or service not known", "nodename nor servname", "name resolution", "lookup address",
         "could not resolve", "cannot resolve", "can't resolve", "name does not resolve",
-    ].iter().any(|needle| message.contains(needle)) {
-        return Some(NodeFailure::NodeUnreachable);
+    ].iter().any(|reason| message.contains(reason)) {
+        Some(Dns)
+    } else if message.contains("control message") || message.contains("broken pipe") {
+        Some(Control)
+    } else {
+        None
     }
-    None
 }
 
 /// 纯函数解析 `iperf3 -J` JSON 输出，返回 (Mbps, retransmits)
@@ -574,11 +626,17 @@ mod tests {
         let catalog = builtin_net_manifest();
         let west: Vec<_> = catalog.nodes.iter().filter(|node| node.region == "US-West" && node.protocol == Protocol::Iperf3).collect();
         assert_eq!(west.len(), 2);
-        assert_eq!(west[1].host.as_deref(), Some("speedtest.lax12.us.leaseweb.net"));
-        assert!(default_regional_mirrors(false).iter().all(|pool| (2..=3).contains(&pool.len())));
-        assert_eq!(west[0].host.as_deref(), Some("la.speedtest.clouvider.net"));
-        assert_eq!(west[0].port, Some(5200));
-        assert_eq!(west[0].port_max, Some(5209));
+        assert_eq!(west[0].host.as_deref(), Some("speedtest.lax12.us.leaseweb.net"));
+        assert_eq!(west[1].host.as_deref(), Some("la.speedtest.clouvider.net"));
+        assert_eq!((west[0].port, west[0].port_max), (Some(5201), Some(5210)));
+        let pools: Vec<_> = default_regional_mirrors(false).iter()
+            .map(|pool| pool.iter().map(|mirror| mirror.host).collect::<Vec<_>>()).collect();
+        assert_eq!(pools, [
+            vec!["iperf-ams-nl.eranium.net", "speedtest.ams1.nl.leaseweb.net", "lon.speedtest.clouvider.net"],
+            vec!["speedtest.nyc1.us.leaseweb.net", "nyc.speedtest.clouvider.net"],
+            vec!["speedtest.tyo11.jp.leaseweb.net", "speedtest.sin1.sg.leaseweb.net", "speedtest.hkg12.hk.leaseweb.net"],
+            vec!["speedtest.lax12.us.leaseweb.net", "la.speedtest.clouvider.net"],
+        ]);
         assert!(!catalog.nodes.iter().any(|node| node.protocol == Protocol::Iperf3 && node.region == "SA-BR"));
     }
 

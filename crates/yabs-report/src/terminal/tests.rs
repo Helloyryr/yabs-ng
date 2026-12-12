@@ -14,7 +14,7 @@ fn narrow_share_status_keeps_url_and_delete_token_intact() {
     let token = "0123456789012345678901234567890123456789012";
     assert_eq!(
         render_share_status("Share URL", url, options),
-        format!("  Share URL :\n  {url}\n")
+        format!("  Share URL   :\n  {url}\n")
     );
     assert_eq!(
         render_share_status("Delete token (keep private)", token, options),
@@ -27,6 +27,26 @@ fn narrow_share_status_keeps_url_and_delete_token_intact() {
     );
     assert_eq!(unavailable.lines().count(), 3);
     assert!(unavailable.lines().all(|line| visible_width(line) <= 40));
+}
+
+#[test]
+fn share_status_matches_summary_and_audit_label_columns() {
+    for (view, expected) in [
+        (TerminalView::Simple, "  Share URL   : https://example.test/s/abc\n"),
+        (TerminalView::Audit, "  Share URL         : https://example.test/s/abc\n"),
+    ] {
+        let opts = RenderOptions { view, ..RenderOptions::plain_default() };
+        let status = render_share_status("Share URL", "https://example.test/s/abc", opts);
+        assert_eq!(status, expected);
+        let mut reference = String::new();
+        if view == TerminalView::Audit {
+            write_kv_plain(&mut reference, 88, false, Styler::new(false), "Note", "value", str::to_owned);
+        } else {
+            render_kv_block(&mut reference, &[("Network", "value")], SIMPLE_LABEL_WIDTH, 88);
+        }
+        assert_eq!(status.find(':'), reference.find(':'));
+        assert!(status.lines().all(|line| visible_width(line) <= 88));
+    }
 }
 
 #[test]

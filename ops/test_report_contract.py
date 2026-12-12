@@ -56,6 +56,22 @@ class WriterContractTest(unittest.TestCase):
         validator.validate(self.report)
         check_declared_fields(self.report, self.schema)
 
+    def test_iperf_diagnostics_remain_optional_and_accept_only_safe_codes(self):
+        probe = {
+            "region": "EU-West", "provider": "Mock", "host": "example.test",
+            "port": 5201, "status": "partial", "send_failure": "failed",
+            "iperf3_diagnostics": {"send": "reset"},
+        }
+        self.report["network"]["nodes"] = [probe]
+        validator = Draft7Validator(self.schema)
+        validator.validate(self.report)
+        check_declared_fields(self.report, self.schema)
+        probe["iperf3_diagnostics"]["send"] = "raw error containing an IP"
+        self.assertFalse(validator.is_valid(self.report))
+        del probe["iperf3_diagnostics"]
+        validator.validate(self.report)
+        check_declared_fields(self.report, self.schema)
+
 
 if __name__ == "__main__":
     unittest.main()

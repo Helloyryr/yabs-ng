@@ -6,7 +6,26 @@ import json
 from pathlib import Path
 import subprocess
 
-from net_health import available, endpoint_key, probe
+from net_health import available, endpoint_key, failure_detail, probe
+
+
+DETAILS = {
+    "busy": "server busy", "budget": "budget exhausted", "timeout": "timed out",
+    "refused": "connection refused", "reset": "connection reset",
+    "dns": "DNS lookup failed", "no_route": "no route to host",
+    "control": "control message failed", "connect": "TCP connect failed",
+    "client": "iperf3 failed",
+}
+
+
+def probe_detail(node):
+    diagnostics = node.get("iperf3_diagnostics") or {}
+    parts = [
+        f"{direction}: {DETAILS[diagnostics[direction]]}"
+        for direction in ("connect", "send", "recv")
+        if diagnostics.get(direction) in DETAILS
+    ]
+    return "; ".join(parts) if parts else failure_detail(node)
 
 
 def assess(catalog, observed):
@@ -30,6 +49,7 @@ def assess(catalog, observed):
             "port": node.get("port") or key[3],
             "status": status,
             "usable": usable,
+            "detail": None if status == "ok" else probe_detail(node),
             **{name: node.get(name) for name in (
                 "rtt_ms", "send_mbps", "recv_mbps", "busy_retries", "port_used",
             )},
@@ -57,8 +77,8 @@ def render_summary(assessment):
     lines = [
         "## Public iperf3 mirror health",
         "",
-        "| Region | Provider | Host | Port | Status | RTT | Send | Recv | Region Health |",
-        "| --- | --- | --- | ---: | --- | ---: | ---: | ---: | --- |",
+        "| Region | Provider | Host | Port | Status | RTT | Send | Recv | Region Health | Detail |",
+        "| --- | --- | --- | ---: | --- | ---: | ---: | ---: | --- | --- |",
     ]
 
     def metric(value, unit):
@@ -70,7 +90,7 @@ def render_summary(assessment):
             region, mirror["provider"], mirror["host"], str(mirror["port"]),
             mirror["status"], metric(mirror["rtt_ms"], "ms"),
             metric(mirror["send_mbps"], "Mbps"), metric(mirror["recv_mbps"], "Mbps"),
-            assessment["regions"][region],
+            assessment["regions"][region], mirror["detail"] or "—",
         ]
         lines.append("| " + " | ".join(escape(cell).replace("|", "&#124;") for cell in cells) + " |")
     lines.extend(["", "Busy mirrors are reachable but temporarily lack a free slot.", ""])

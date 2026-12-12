@@ -401,7 +401,7 @@ printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}'
     let run = |all_busy| {
         let output = benchmark()
             .args(["run", "--net", "--no-auto-install", "--no-upload", "--skip-mem", "--skip-disk", "--cpu-secs", "2",
-                "--max-duration", "12", "--json-out", "-", "--net-manifest"])
+                "--max-duration", "20", "--json-out", "-", "--net-manifest"])
             .arg(&manifest)
             .env("PATH", &search_path)
             .env("YABS_TEST_IPERF_ALL_BUSY", all_busy)

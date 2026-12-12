@@ -63,6 +63,29 @@ class MirrorHealthTest(unittest.TestCase):
         self.assertIn("| US-East | Ok | ok.example.test | 5202 | ok | 15.5 ms | 440.0 Mbps | 420.0 Mbps | DEGRADED |", summary)
         self.assertIn("| US-West | Missing | missing.example.test | 5201 | failed |", summary)
 
+    def test_summary_and_artifact_include_specific_failure_details(self):
+        nodes = [mirror("EU-West", name) for name in ("Busy", "Reset", "Slow", "Refused", "Partial", "Both")]
+        records = {}
+        for node, status, diagnostic in zip(
+            nodes, ["busy", "failed", "timeout", "unreachable", "partial", "ok"],
+            [{"send": "busy"}, {"send": "reset"}, {"recv": "timeout"}, {"connect": "refused"},
+             {"recv": "control"}, {}],
+        ):
+            records[endpoint_key(node)] = {
+                **result(status), "iperf3_diagnostics": diagnostic, "stderr": "private raw error",
+            }
+        assessment = assess(nodes, records)
+        expected = ["send: server busy", "send: connection reset", "recv: timed out",
+                    "connect: connection refused", "recv: control message failed", None]
+        self.assertEqual([node["detail"] for node in assessment["mirrors"]], expected)
+        artifact = json.dumps(assessment)
+        summary = render_summary(assessment)
+        self.assertIn("| Detail |", summary)
+        for detail in expected[:-1]:
+            self.assertIn(detail, artifact)
+            self.assertIn(detail, summary)
+        self.assertNotIn("private raw error", artifact + summary)
+
     def test_batch_runner_reaches_backups_even_after_a_healthy_primary(self):
         nodes = [mirror("EU-West", "Primary"), mirror("EU-West", "Backup"), mirror("US-West", "Third")]
         batches = []
