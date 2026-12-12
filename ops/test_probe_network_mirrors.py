@@ -35,8 +35,8 @@ class MirrorHealthTest(unittest.TestCase):
     def test_manifest_orders_by_health_and_keeps_down_regions(self):
         groups = [
             ("EU-West", ["busy", "partial", "ok"]),
-            ("US-West", ["timeout", "unreachable"]),
-            ("US-East", ["ok", "ok"]),
+            ("US-West", ["timeout", "unreachable", "failed"]),
+            ("US-East", ["ok", "ok", "unreachable"]),
             ("AP-East", ["unreachable", "ok"]),
         ]
         catalog = []
@@ -51,7 +51,8 @@ class MirrorHealthTest(unittest.TestCase):
         self.assertEqual(degraded, ["US-West"])
         self.assertEqual([(node["region"], node["provider"]) for node in manifest["nodes"]], [
             ("EU-West", "2"), ("EU-West", "1"), ("EU-West", "0"),
-            ("US-West", "0"), ("US-West", "1"), ("US-East", "0"), ("US-East", "1"), ("AP-East", "1"),
+            ("US-West", "0"), ("US-West", "1"), ("US-West", "2"),
+            ("US-East", "0"), ("US-East", "1"), ("AP-East", "1"),
         ])
         self.assertTrue(all(node["port"] == 5201 and "rtt_ms" not in node and "status" not in node
                             for node in manifest["nodes"]))
@@ -140,7 +141,8 @@ class MirrorHealthTest(unittest.TestCase):
         self.assertNotIn("private raw error", artifact + summary)
 
     def test_batch_runner_reaches_backups_even_after_a_healthy_primary(self):
-        nodes = [mirror("EU-West", "Primary"), mirror("EU-West", "Backup"), mirror("US-West", "Third")]
+        nodes = [mirror("US-West", name) for name in ("Primary", "Backup", "LastBackup")]
+        nodes.append(mirror("EU-West", "Europe"))
         batches = []
 
         def run(args, stdout, **_kwargs):
@@ -153,7 +155,7 @@ class MirrorHealthTest(unittest.TestCase):
 
         with TemporaryDirectory() as directory, patch("net_health.subprocess.run", side_effect=run):
             observed = probe_batches(Path("yabs-ng"), Path(directory), "mirrors", nodes)
-        self.assertEqual(batches, [["Primary", "Third"], ["Backup"]])
+        self.assertEqual(batches, [["Primary", "Europe"], ["Backup"], ["LastBackup"]])
         self.assertEqual(set(observed), {endpoint_key(node) for node in nodes})
 
     def test_main_uses_every_iperf_mirror_and_writes_the_artifact(self):

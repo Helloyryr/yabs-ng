@@ -637,18 +637,28 @@ mod tests {
             );
         }
         let catalog = builtin_net_manifest();
-        let west: Vec<_> = catalog.nodes.iter().filter(|node| node.region == "US-West" && node.protocol == Protocol::Iperf3).collect();
-        assert_eq!(west.len(), 2);
-        assert_eq!(west[0].host.as_deref(), Some("speedtest.lax12.us.leaseweb.net"));
-        assert_eq!(west[1].host.as_deref(), Some("la.speedtest.clouvider.net"));
-        assert_eq!((west[0].port, west[0].port_max), (Some(5201), Some(5210)));
+        for (region, backup, ports) in [
+            ("US-East", "spd-uswb.hostkey.com", (Some(5202), Some(5209))),
+            ("US-West", "lg.lax.netops.me", (Some(5201), Some(5201))),
+        ] {
+            let nodes: Vec<_> = catalog.nodes.iter()
+                .filter(|node| node.region == region && node.protocol == Protocol::Iperf3)
+                .collect();
+            assert_eq!(nodes.len(), region::MAX_MIRRORS);
+            assert_eq!(nodes[0].provider, "Leaseweb");
+            assert_eq!((nodes[0].port, nodes[0].port_max), (Some(5201), Some(5210)));
+            assert_eq!(nodes[1].host.as_deref(), Some(backup));
+            assert_eq!((nodes[1].port, nodes[1].port_max), ports);
+            assert_eq!((nodes[1].ipv4, nodes[1].ipv6), (Some(true), Some(false)));
+            assert_eq!(nodes[2].provider, "Clouvider");
+        }
         let pools: Vec<_> = default_regional_mirrors(false).iter()
             .map(|pool| pool.iter().map(|mirror| mirror.host).collect::<Vec<_>>()).collect();
         assert_eq!(pools, [
             vec!["iperf-ams-nl.eranium.net", "speedtest.ams1.nl.leaseweb.net", "lon.speedtest.clouvider.net"],
-            vec!["speedtest.nyc1.us.leaseweb.net", "nyc.speedtest.clouvider.net"],
+            vec!["speedtest.nyc1.us.leaseweb.net", "spd-uswb.hostkey.com", "nyc.speedtest.clouvider.net"],
             vec!["speedtest.tyo11.jp.leaseweb.net", "speedtest.sin1.sg.leaseweb.net", "speedtest.hkg12.hk.leaseweb.net"],
-            vec!["speedtest.lax12.us.leaseweb.net", "la.speedtest.clouvider.net"],
+            vec!["speedtest.lax12.us.leaseweb.net", "lg.lax.netops.me", "la.speedtest.clouvider.net"],
         ]);
         assert!(!catalog.nodes.iter().any(|node| node.protocol == Protocol::Iperf3 && node.region == "SA-BR"));
     }

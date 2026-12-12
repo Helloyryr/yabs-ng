@@ -535,6 +535,13 @@ fn regional_iperf_case(
     mirrors: &[&[&str]],
     budget: Duration,
 ) -> (NetworkBenchResult, Vec<u16>, Vec<u16>, Duration) {
+    regional_iperf_cases(&[("Mock region", mirrors)], budget)
+}
+
+fn regional_iperf_cases(
+    regions: &[(&str, &[&[&str]])],
+    budget: Duration,
+) -> (NetworkBenchResult, Vec<u16>, Vec<u16>, Duration) {
     use std::os::unix::fs::PermissionsExt;
     let work = crate::cmd::TempDirGuard::new("yabs-iperf-region").unwrap();
     let program = work.path().join("iperf3");
@@ -567,22 +574,24 @@ esac
     let mut nodes = Vec::new();
     let mut bound = Vec::new();
     let mut configured_ports = Vec::new();
-    for (index, modes) in mirrors.iter().copied().enumerate() {
-        let provider = ["Primary", "Backup", "Last backup"][index];
-        let listeners = test_port_pool(modes.len() as u16);
-        let port = listeners[0].local_addr().unwrap().port();
-        let last = listeners.last().unwrap().local_addr().unwrap().port();
-        for (listener, mode) in listeners.iter().zip(modes) {
-            let address = listener.local_addr().unwrap();
-            std::fs::write(program.with_extension(address.port().to_string()), mode).unwrap();
-            configured_ports.push(address.port());
+    for &(region, mirrors) in regions {
+        for (index, modes) in mirrors.iter().copied().enumerate() {
+            let provider = ["Primary", "Backup", "Last backup"][index];
+            let listeners = test_port_pool(modes.len() as u16);
+            let port = listeners[0].local_addr().unwrap().port();
+            let last = listeners.last().unwrap().local_addr().unwrap().port();
+            for (listener, mode) in listeners.iter().zip(modes) {
+                let address = listener.local_addr().unwrap();
+                std::fs::write(program.with_extension(address.port().to_string()), mode).unwrap();
+                configured_ports.push(address.port());
+            }
+            nodes.push(Node {
+                region: region.into(), provider: provider.into(), protocol: Protocol::Iperf3,
+                host: Some("127.0.0.1".into()), port: Some(port), port_max: Some(last),
+                url: None, upload_url: None, ipv4: Some(true), ipv6: Some(false),
+            });
+            bound.extend(listeners);
         }
-        nodes.push(Node {
-            region: "Mock region".into(), provider: provider.into(), protocol: Protocol::Iperf3,
-            host: Some("127.0.0.1".into()), port: Some(port), port_max: Some(last),
-            url: None, upload_url: None, ipv4: Some(true), ipv6: Some(false),
-        });
-        bound.extend(listeners);
     }
     let cfg = NetBenchConfig {
         offline: false, reduced: false, rtt_only: false, ip_family: IpFamily::Ipv4Only,
@@ -617,7 +626,7 @@ fn regional_iperf_retries_busy_ports_in_manifest_order_and_stops_on_success() {
 fn regional_iperf_tries_backup_after_busy_ports_or_hard_failure() {
     for (mode, attempts) in [("busy", 3), ("unreachable", 1), ("timeout", 1)] {
         let (report, ports, calls, _) =
-            regional_iperf_case(&[&[mode; 3], &["ok"]], Duration::from_secs(20));
+            regional_iperf_case(&[&[mode; 3], &["ok"], &["ok"]], Duration::from_secs(20));
         assert_eq!(&calls[..attempts], &ports[..attempts], "{mode}");
         assert_eq!(&calls[attempts..], [ports[3], ports[3]], "{mode}");
         let node = &report.nodes[0];
@@ -682,14 +691,19 @@ fn regional_iperf_deadline_cuts_a_stalled_process_and_skips_remaining_mirrors() 
 }
 
 #[test]
-fn third_iperf_mirror_gets_both_directions_after_two_forward_process_timeouts() {
-    let (report, ports, calls, elapsed) =
-        regional_iperf_case(&[&["stall"], &["stall"], &["ok"]], REGION_CAP);
-    assert_eq!(calls, [ports[0], ports[1], ports[2], ports[2]]);
-    let node = &report.nodes[0];
-    assert_eq!((node.status.as_str(), node.mirrors_tried, node.port_used), ("ok", Some(3), Some(ports[2])));
-    assert_eq!((node.send_mbps, node.recv_mbps), (Some(420.0), Some(420.0)));
-    assert!(elapsed < REGION_CAP, "{elapsed:?}");
+fn third_iperf_mirror_and_next_region_get_both_directions_after_two_timeouts() {
+    let budget = REGION_CAP + LATER_REGION_RESERVE;
+    let (report, ports, calls, elapsed) = regional_iperf_cases(
+        &[("US-East", &[&["stall"], &["stall"], &["ok"]]), ("US-West", &[&["ok"]])],
+        budget,
+    );
+    assert_eq!(calls, [ports[0], ports[1], ports[2], ports[2], ports[3], ports[3]]);
+    assert_eq!(report.nodes.len(), 2);
+    for (node, mirrors, port) in [(&report.nodes[0], 3, ports[2]), (&report.nodes[1], 1, ports[3])] {
+        assert_eq!((node.status.as_str(), node.mirrors_tried, node.port_used), ("ok", Some(mirrors), Some(port)));
+        assert_eq!((node.send_mbps, node.recv_mbps), (Some(420.0), Some(420.0)));
+    }
+    assert!(elapsed < budget, "{elapsed:?}");
 }
 
 #[test]

@@ -27,6 +27,19 @@ const fn dual_stack(
     }
 }
 
+const fn ipv4_only(
+    region: &'static str,
+    provider: &'static str,
+    host: &'static str,
+    port_min: u16,
+    port_max: u16,
+) -> RegionalMirror {
+    RegionalMirror {
+        ipv6: false,
+        ..dual_stack(region, provider, host, port_min, port_max)
+    }
+}
+
 // Port ranges come from the operators' public speed test catalogs. The
 // Eranium range is also documented by upstream YABS. Order is failover order.
 // The CLI's offline net-catalog export reads these same pools for CI.
@@ -56,6 +69,8 @@ const REGIONAL_POOLS: &[&[RegionalMirror]] = &[
             5201,
             5210,
         ),
+        // Start at the port confirmed in both directions with eight streams.
+        ipv4_only("US-East", "HOSTKEY", "spd-uswb.hostkey.com", 5202, 5209),
         dual_stack(
             "US-East",
             "Clouvider",
@@ -95,6 +110,8 @@ const REGIONAL_POOLS: &[&[RegionalMirror]] = &[
             5201,
             5210,
         ),
+        // The public looking glass documents a single IPv4 iperf3 port.
+        ipv4_only("US-West", "SolidNetwork", "lg.lax.netops.me", 5201, 5201),
         dual_stack(
             "US-West",
             "Clouvider",
