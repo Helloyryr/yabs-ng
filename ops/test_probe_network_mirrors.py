@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from net_health import endpoint_key, probe as probe_batches
-from probe_network_mirrors import assess, exit_code, main, render_summary
+from probe_network_mirrors import assess, exit_code, healthy_manifest, main, manifest_changed, render_summary
 
 
 def mirror(region, provider):
@@ -32,6 +32,59 @@ def result(status):
 
 
 class MirrorHealthTest(unittest.TestCase):
+    def test_manifest_orders_by_health_and_keeps_down_regions(self):
+        groups = [
+            ("EU-West", ["busy", "partial", "ok"]),
+            ("US-West", ["timeout", "unreachable"]),
+            ("US-East", ["ok", "ok"]),
+            ("AP-East", ["unreachable", "ok"]),
+        ]
+        catalog = []
+        records = {}
+        for region, statuses in groups:
+            for index, status in enumerate(statuses):
+                node = mirror(region, str(index))
+                catalog.append(node)
+                records[endpoint_key(node)] = result(status)
+        manifest, degraded = healthy_manifest(catalog, assess(catalog, records))
+        self.assertEqual(manifest["version"], 1)
+        self.assertEqual(degraded, ["US-West"])
+        self.assertEqual([(node["region"], node["provider"]) for node in manifest["nodes"]], [
+            ("EU-West", "2"), ("EU-West", "1"), ("EU-West", "0"),
+            ("US-West", "0"), ("US-West", "1"), ("US-East", "0"), ("US-East", "1"), ("AP-East", "1"),
+        ])
+        self.assertTrue(all(node["port"] == 5201 and "rtt_ms" not in node and "status" not in node
+                            for node in manifest["nodes"]))
+        missing = [node for node in catalog if node["region"] != "AP-East"]
+        with self.assertRaisesRegex(ValueError, "four core regions"):
+            healthy_manifest(missing, assess(missing, records))
+        catalog[0]["port_max"] = 5100
+        with self.assertRaisesRegex(ValueError, "invalid public"):
+            healthy_manifest(catalog, assess(catalog, records))
+
+    def test_publication_changes_only_for_node_data_or_order(self):
+        nodes = [mirror("EU-West", "first"), mirror("EU-West", "second")]
+        manifest = {"version": 1, "nodes": nodes}
+        self.assertFalse(manifest_changed({"generated_at": "yesterday", **manifest}, manifest))
+        self.assertTrue(manifest_changed(None, manifest))
+        self.assertTrue(manifest_changed({**manifest, "nodes": nodes[::-1]}, manifest))
+        self.assertTrue(manifest_changed({**manifest, "nodes": [{**nodes[0], "port": 5203}, nodes[1]]}, manifest))
+
+    def test_emit_manifest_when_strict_health_reports_a_down_region(self):
+        nodes = [mirror(region, region) for region in ("EU-West", "US-West", "US-East", "AP-East")]
+        records = {endpoint_key(node): result("ok" if i else "timeout") for i, node in enumerate(nodes)}
+        with TemporaryDirectory() as directory:
+            out = Path(directory)
+            published = out / "mirrors-v1.json"
+            summary = out / "summary.md"
+            argv = ["probe_network_mirrors.py", "yabs-ng", directory, str(summary), "--emit-manifest", str(published)]
+            with patch("sys.argv", argv), patch("probe_network_mirrors.subprocess.check_output",
+                    return_value=json.dumps({"version": 1, "nodes": nodes})), \
+                    patch("probe_network_mirrors.probe", return_value=records), patch("builtins.print"):
+                self.assertEqual(main(), 1)
+            self.assertEqual(json.loads(published.read_text(encoding="utf-8"))["nodes"], nodes)
+            self.assertIn("retaining the built-in pool", summary.read_text(encoding="utf-8"))
+
     def test_health_and_strict_gate(self):
         expected = [
             (["ok", "ok"], "HEALTHY", 0),

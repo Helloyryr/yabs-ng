@@ -102,6 +102,9 @@ pub struct RunArgs {
     /// Versioned network endpoint manifest from a local file or HTTPS URL
     #[arg(long)]
     pub net_manifest: Option<String>,
+    /// Use the built-in public mirrors instead of fetching the automatic manifest
+    #[arg(long)]
+    pub no_remote_manifest: bool,
     /// Reduce network locations to 3 primary regions (EU-West, US-East, AP-East)
     #[arg(short = 'r', long, default_value_t = false, conflicts_with = "all_regions")]
     pub reduce_net: bool,
@@ -289,6 +292,16 @@ pub(crate) fn disk_target_mib(full: bool, degraded: bool, size: Option<u64>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_manifest_opt_out_is_independent_of_custom_manifests() {
+        let parsed = Cli::try_parse_from([
+            "yabs-ng", "run", "--net", "--no-remote-manifest", "--net-manifest", "custom.json",
+        ]).unwrap();
+        let Commands::Run(args) = parsed.command else { panic!("expected run command") };
+        assert!(args.no_remote_manifest);
+        assert_eq!(args.net_manifest.as_deref(), Some("custom.json"));
+    }
 
     #[test]
     fn parses_decimal_and_hex_seeds_and_gb_version() {

@@ -17,8 +17,12 @@ jobs:
   network-health:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      manifest_ready: ${{ steps.manifest.outputs.ready }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - name: Install iperf3 and report validator dependencies
         run: |
           sudo apt-get update
@@ -32,7 +36,15 @@ jobs:
         run: |
           /usr/bin/python3 ops/probe_network_mirrors.py target/release/yabs-ng \
             "$RUNNER_TEMP/network-health" "$GITHUB_STEP_SUMMARY" \
-            --strict-fail-on-region-down "$STRICT_FAIL_ON_REGION_DOWN"
+            --strict-fail-on-region-down "$STRICT_FAIL_ON_REGION_DOWN" \
+            --emit-manifest "$RUNNER_TEMP/network-health/mirrors-v1.json"
+      - name: Check for a validated publication artifact
+        id: manifest
+        if: ${{ !cancelled() }}
+        run: |
+          if test -f "$RUNNER_TEMP/network-health/mirrors-v1.json"; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Smoke test the default network run and validate its report
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -56,3 +68,33 @@ jobs:
           name: network-health-reports
           path: ${{ runner.temp }}/network-health
           retention-days: 30
+
+  publish-mirrors:
+    needs: network-health
+    if: >-
+      ${{ !cancelled() && needs.network-health.outputs.manifest_ready == 'true'
+          && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+          && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: publish-network-mirrors
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: network-health-reports
+          path: ${{ runner.temp }}/published-mirrors
+      - name: Publish the updated catalog to mirrors-data
+        run: |
+          commit=$(sh ops/publish_network_mirrors.sh "$RUNNER_TEMP/published-mirrors/mirrors-v1.json")
+          if [ -n "$commit" ]; then
+            git push origin "$commit:refs/heads/mirrors-data"
+          else
+            echo "Mirror membership and order are unchanged"
+          fi

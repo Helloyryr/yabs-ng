@@ -332,6 +332,7 @@ fn quick_pass_fixture() -> ReportV1 {
             ],
         },
         network: NetworkBenchResult {
+            manifest_source: None,
             unverified: None,
             local_stack: None,
             offline_skipped: false,
@@ -578,6 +579,7 @@ fn full_warn_fixture() -> ReportV1 {
     r.disk.blocks[3].latency_p99_ms = 354.42;
 
     r.network = NetworkBenchResult {
+        manifest_source: None,
         unverified: None,
         local_stack: None,
         offline_skipped: false,

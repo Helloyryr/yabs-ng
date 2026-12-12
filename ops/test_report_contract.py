@@ -77,10 +77,15 @@ class WriterContractTest(unittest.TestCase):
         node.pop("send_failure")
         validator.validate(self.report)
         check_declared_fields(self.report, self.schema)
-        node.update(status="unreachable", reachable=False, send_mbps=None)
+        node.update(status="unreachable", reachable=False, send_mbps=None, all_mirrors_unreachable=True)
+        self.report["network"]["manifest_source"] = "remote"
         del node["port_used"]
         validator.validate(self.report)
         check_declared_fields(self.report, self.schema)
+        self.report["network"]["manifest_source"] = "unknown"
+        self.assertFalse(validator.is_valid(self.report))
+        del self.report["network"]["manifest_source"]
+        del node["all_mirrors_unreachable"]
         node["mirrors_tried"] = 0
         self.assertFalse(validator.is_valid(self.report))
         for key in ["mirrors_tried", "busy_retries", "recv_failure"]:

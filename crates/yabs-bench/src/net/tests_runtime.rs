@@ -61,6 +61,7 @@ fn http_measurement(address: SocketAddr) -> NetworkBenchResult {
         probe_timeout_ms: 300,
         iperf_secs: 1,
         iperf3_bin: None,
+        remote_manifest_url: None,
         manifest: Some(ManifestSource::Inline(manifest::Manifest {
             version: 1,
             nodes: vec![Node {
@@ -196,6 +197,7 @@ fn measure_http_sources(sources: &[Node]) -> NetworkBenchResult {
         probe_timeout_ms: 300,
         iperf_secs: 1,
         iperf3_bin: None,
+        remote_manifest_url: None,
         manifest: None,
     };
     let mut report = NetworkBenchResult::default();
@@ -277,6 +279,7 @@ printf '%s\n' '{"end":{"sum_sent":{"bits_per_second":430000000}}}'
         probe_timeout_ms: 300,
         iperf_secs: 1,
         iperf3_bin: Some(program.to_string_lossy().into()),
+        remote_manifest_url: None,
         manifest: Some(ManifestSource::Inline(manifest::Manifest {
             version: 1,
             nodes: vec![Node {
@@ -380,6 +383,7 @@ exit 1
         probe_timeout_ms: 300,
         iperf_secs: 1,
         iperf3_bin: None,
+        remote_manifest_url: None,
         manifest: None,
     };
     let node = Node {
@@ -490,7 +494,7 @@ fn iperf_pool_without_an_installed_binary_probes_only_the_configured_port() {
 fn missing_iperf_note_survives_http_success_and_failure_but_not_rtt_only() {
     let cfg = NetBenchConfig {
         offline: false, reduced: true, rtt_only: false, ip_family: IpFamily::Ipv4Only,
-        probe_timeout_ms: 300, iperf_secs: 1, iperf3_bin: None, manifest: None,
+        probe_timeout_ms: 300, iperf_secs: 1, iperf3_bin: None, remote_manifest_url: None, manifest: None,
     };
     // An exhausted budget prohibits public requests. The built-in planner still
     // needs to report why it could not schedule regional throughput tests.
@@ -511,7 +515,7 @@ fn missing_iperf_note_survives_http_success_and_failure_but_not_rtt_only() {
         let mut cfg = NetBenchConfig {
             offline: false, reduced: true, rtt_only: false,
             ip_family: IpFamily::Ipv4Only, probe_timeout_ms: 500, iperf_secs: 1,
-            iperf3_bin: None, manifest: Some(ManifestSource::Inline(manifest::Manifest {
+            iperf3_bin: None, remote_manifest_url: None, manifest: Some(ManifestSource::Inline(manifest::Manifest {
                 version: 1, nodes: vec![http, region],
             })),
         };
@@ -548,6 +552,7 @@ printf '%s\n' "$port" >> "$0.calls"
 case "$(cat "$0.$port"):$reverse" in
     ok:*|partial:no) printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}' ;;
     busy:*) printf '%s\n' '{"error":"the server is busy running a test"}'; exit 1 ;;
+    refused:*) printf '%s\n' '{"error":"Connection refused"}'; exit 1 ;;
     unreachable:*) printf '%s\n' 'iperf3: error - unable to connect: No route to host' >&2; exit 1 ;;
     timeout:*) printf '%s\n' '{"error":"Connection timed out"}'; exit 1 ;;
     partial:yes) printf '%s\n' '{"error":"unexpected control message"}'; exit 1 ;;
@@ -582,6 +587,7 @@ esac
     let cfg = NetBenchConfig {
         offline: false, reduced: false, rtt_only: false, ip_family: IpFamily::Ipv4Only,
         probe_timeout_ms: 300, iperf_secs: 1, iperf3_bin: None,
+        remote_manifest_url: None,
         manifest: Some(ManifestSource::Inline(manifest::Manifest { version: 1, nodes })),
     };
     let started = Instant::now();
@@ -654,6 +660,17 @@ fn regional_iperf_marks_busy_only_when_all_mirrors_were_busy() {
 }
 
 #[test]
+fn regional_pool_reports_only_confirmed_all_mirror_failures() {
+    for (last, expected) in [("refused", Some(true)), ("timeout", None), ("busy", None)] {
+        let (report, ports, calls, _) =
+            regional_iperf_case(&[&["unreachable"], &["refused"], &[last]], Duration::from_secs(25));
+        assert_eq!(calls, ports, "{last}");
+        assert_eq!(report.nodes[0].mirrors_tried, Some(3));
+        assert_eq!(report.nodes[0].all_mirrors_unreachable, expected, "{last}");
+    }
+}
+
+#[test]
 fn regional_iperf_deadline_cuts_a_stalled_process_and_skips_remaining_mirrors() {
     let budget = Duration::from_secs(7);
     let (report, ports, calls, elapsed) = regional_iperf_case(&[&["stall"], &["ok"]], budget);
@@ -704,7 +721,7 @@ printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}'
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut cfg = NetBenchConfig {
         offline: false, reduced: false, rtt_only: false, ip_family: IpFamily::Auto,
-        probe_timeout_ms: 300, iperf_secs: 3, iperf3_bin: None, manifest: None,
+        probe_timeout_ms: 300, iperf_secs: 3, iperf3_bin: None, remote_manifest_url: None, manifest: None,
     };
     for (address, family, flag) in [
         ("127.0.0.1", IpFamily::Ipv4Only, "-4"),

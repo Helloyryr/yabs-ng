@@ -509,6 +509,9 @@ pub struct NetworkNodeProbe {
     /// Candidate iperf3 mirrors actually probed for this result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirrors_tried: Option<u16>,
+    /// Every candidate in this regional iperf3 pool finished as unreachable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_mirrors_unreachable: Option<bool>,
     /// Additional ports probed after a public server reported that it was busy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub busy_retries: Option<u16>,
@@ -627,6 +630,26 @@ pub struct NetworkBenchResult {
     pub unverified: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_stack: Option<LocalNetworkStack>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_source: Option<NetworkManifestSource>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkManifestSource {
+    Remote,
+    Builtin,
+    Custom,
+}
+
+impl NetworkManifestSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Remote => "remote",
+            Self::Builtin => "builtin",
+            Self::Custom => "custom",
+        }
+    }
 }
 
 impl NetworkBenchResult {

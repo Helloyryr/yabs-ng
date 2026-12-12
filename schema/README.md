@@ -37,6 +37,11 @@ They supplement `reachable`, `rtt_ms`, and the existing aggregate `status`;
 historical reports can omit both fields. CPU scaling is omitted from newly
 written single-thread runs.
 
+Optional `network.manifest_source` records `remote`, `builtin`, or `custom`
+after a network run selects its manifest. A regional iperf3 result can record
+`all_mirrors_unreachable: true` after every candidate returns unreachable.
+An absent value leaves that pool-wide conclusion unverified.
+
 When low available RAM reduces the Full disk plan, the optional
 `disk.adaptive_profile.low_ram_scaled_from_mib` records the original Full
 target. The profile's `requested_mib` records the reduced target passed to

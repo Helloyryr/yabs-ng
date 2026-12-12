@@ -15,6 +15,12 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
             ctx.net_busy_pools
         ));
     }
+    if ctx.net_unavailable_public_pools > 0 {
+        notes.push(format!(
+            "{} regional public iperf3 pool(s) unavailable; Cloudflare HTTPS confirmed healthy egress",
+            ctx.net_unavailable_public_pools
+        ));
+    }
     if !ctx.net_offline && (ctx.net_unverified || (ctx.net_total_nodes > 0 && ctx.net_failed_nodes == ctx.net_total_nodes)) {
         let detail = if ctx.net_handshake_observed { UNVERIFIED_NETWORK_TRANSFER } else { UNVERIFIED_NETWORK };
         watches.push(detail.into());

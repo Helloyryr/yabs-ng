@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 use yabs_core::bench_model::Iperf3FailureDetail;
-use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe, NetworkTransferFailure, TcpRttStats, DOWNLOAD_ONLY_FALLBACK_NOTE, IPERF3_MISSING_NOTE};
+use yabs_core::bench_model::{NetworkBenchResult, NetworkManifestSource, NetworkNodeProbe, NetworkTransferFailure, TcpRttStats, DOWNLOAD_ONLY_FALLBACK_NOTE, IPERF3_MISSING_NOTE};
 use yabs_core::rating::{UNVERIFIED_NETWORK, UNVERIFIED_NETWORK_TRANSFER};
 
 mod catalog;
@@ -12,6 +12,8 @@ mod connect;
 mod http;
 mod iperf;
 mod region;
+mod remote;
+pub use remote::DEFAULT_REMOTE_MANIFEST_URL;
 use connect::Dialer;
 mod manifest;
 pub use crate::net_mirrors::{default_regional_mirrors, RegionalMirror};
@@ -42,6 +44,8 @@ pub struct NetBenchConfig {
     pub iperf_secs: u64,
     pub iperf3_bin: Option<String>,
     pub manifest: Option<ManifestSource>,
+    #[serde(default)]
+    pub remote_manifest_url: Option<String>,
 }
 
 const NETWORK_CAP: Duration = Duration::from_secs(60);
@@ -124,20 +128,22 @@ fn run_online(
 ) -> NetworkBenchResult {
     let missing_iperf = !cfg.rtt_only && iperf.is_none();
     let mut result = NetworkBenchResult::default();
-    let dialer = Dialer::default();
-    let regional_nodes = match &cfg.manifest {
+    let dialer = Dialer::default().with_family(cfg.ip_family);
+    let (regional_nodes, regional_dialer) = match &cfg.manifest {
         Some(source) => match manifest::load(source, &dialer.with_family(cfg.ip_family), time_left(deadline)) {
             Ok(m) => {
                 if missing_iperf && m.nodes.iter().any(|node| node.protocol == Protocol::Iperf3) {
                     result.note = Some(IPERF3_MISSING_NOTE.into());
                 }
-                m.nodes.into_iter().filter(|node| {
+                result.manifest_source = Some(NetworkManifestSource::Custom);
+                (m.nodes.into_iter().filter(|node| {
                     !missing_iperf || node.protocol != Protocol::Iperf3 || node.url.is_some()
-                }).collect()
+                }).collect(), dialer.clone())
             },
             Err(error) => {
                 return NetworkBenchResult {
                     unverified: Some(true),
+                    manifest_source: Some(NetworkManifestSource::Custom),
                     note: Some(format!("Network manifest unavailable: {error}")),
                     ..Default::default()
                 }
@@ -147,18 +153,25 @@ fn run_online(
             if missing_iperf {
                 result.note = Some(IPERF3_MISSING_NOTE.into());
             }
-            let regional = if cfg.rtt_only || iperf.is_some() {
-                catalog::regional_sources(cfg.reduced)
-            } else {
-                Vec::new()
-            };
+            let (mut regional, source) = remote::select(
+                cfg.remote_manifest_url.as_deref(), cfg.reduced, &dialer, deadline,
+            );
+            result.manifest_source = Some(source);
+            if missing_iperf {
+                regional.clear();
+            }
             let http_deadline = if regional.is_empty() {
                 deadline
             } else {
                 Instant::now() + (time_left(deadline) / 3).min(HTTP_CAP)
             };
             probe_http_sources(&catalog::http_sources(), cfg, &dialer, http_deadline, &mut result, update);
-            regional
+            let regional_dialer = if source == NetworkManifestSource::Remote {
+                dialer.public_only()
+            } else {
+                dialer.clone()
+            };
+            (regional, regional_dialer)
         }
     };
 
@@ -186,7 +199,7 @@ fn run_online(
         let share = remaining.saturating_sub(LATER_REGION_RESERVE * later)
             .max(remaining / (later + 1));
         let region_deadline = deadline.min(Instant::now() + share.min(REGION_CAP));
-        let (probe, region_capped) = region::measure(group, cfg, iperf, &dialer, region_deadline);
+        let (probe, region_capped) = region::measure(group, cfg, iperf, &regional_dialer, region_deadline);
         capped |= region_capped;
         if let Some(probe) = probe {
             publish_probe(&mut result, probe, update);
@@ -652,6 +665,7 @@ mod tests {
             probe_timeout_ms: 500,
             iperf_secs: 3,
             iperf3_bin: None,
+            remote_manifest_url: Some(format!("http://{}/auto", server.local_addr().unwrap())),
             manifest: Some(ManifestSource::Https(format!("https://{}/manifest", server.local_addr().unwrap()))),
         });
         assert!(res.offline_skipped);
@@ -669,6 +683,7 @@ mod tests {
             probe_timeout_ms: 300,
             iperf_secs: 1,
             iperf3_bin: None,
+            remote_manifest_url: None,
             manifest: None,
         };
         let mut https = catalog::http_sources().remove(0);

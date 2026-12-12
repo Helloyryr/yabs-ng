@@ -474,6 +474,7 @@
       "type": "object",
       "properties": {
         "offline_skipped": { "type": "boolean" },
+        "manifest_source": { "enum": ["remote", "builtin", "custom"] },
         "iperf3_used": { "type": "boolean" },
         "unverified": { "type": "boolean" },
         "local_stack": {
@@ -521,6 +522,7 @@
               "retransmits": { "$ref": "#/definitions/optional_count" },
               "send_retransmits": { "$ref": "#/definitions/optional_count" },
               "recv_retransmits": { "$ref": "#/definitions/optional_count" },
+              "all_mirrors_unreachable": { "type": "boolean" },
               "mirrors_tried": { "type": "integer", "minimum": 1, "maximum": 3 },
               "busy_retries": { "type": "integer", "minimum": 0, "maximum": 6 },
               "port_used": { "type": "integer", "minimum": 1, "maximum": 65535 },
