@@ -278,7 +278,8 @@ pub(crate) fn native_cpu_windows(full: bool, degraded: bool, seconds: Option<u64
     let multi = seconds
         .unwrap_or(if full && !degraded { 24 } else { 6 })
         .clamp(2, if full { 56 } else { 6 });
-    ((multi / 3).clamp(2, 6), multi)
+    let single = if !full && !degraded && seconds.is_none() { 3 } else { (multi / 3).clamp(2, 6) };
+    (single, multi)
 }
 
 pub(crate) fn disk_target_mib(full: bool, degraded: bool, size: Option<u64>) -> u64 {
@@ -356,7 +357,7 @@ mod tests {
             )
         };
         assert_eq!(plan("--audit"), plan("--quick"));
-        assert_eq!(plan("--audit"), ((2, 6), 256));
+        assert_eq!(plan("--audit"), ((3, 6), 256));
         assert_eq!(plan("--full"), ((6, 24), 1024));
         assert!(Cli::try_parse_from(["yabs-ng", "run", "--simple", "--audit"]).is_err());
     }

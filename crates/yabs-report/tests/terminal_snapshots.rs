@@ -69,7 +69,7 @@ fn quick_pass_fixture() -> ReportV1 {
     ReportV1 {
         schema_version: yabs_core::bench_model::REPORT_SCHEMA_VERSION.into(),
         tool_version: FIXTURE_TOOL_VERSION.into(),
-        suite_revision: yabs_core::bench_model::SUITE_REVISION,
+        suite_revision: 9,
         envelope: MeasurementEnvelope {
             tool_version: FIXTURE_TOOL_VERSION.into(),
             run_profile: "Quick".to_string(),
@@ -184,6 +184,8 @@ fn quick_pass_fixture() -> ReportV1 {
             telemetry_samples: 8,
             result_url: None,
             method: None,
+            subscores: None,
+            kernels: Vec::new(),
         },
         memory: Some(MemoryBenchResult {
             unavailable_reason: None,
@@ -1658,5 +1660,53 @@ fn share_snapshot_uses_the_same_sections_and_ansi_as_the_local_terminal() {
             assert_eq!(stitched, complete);
         }
         assert_max_width(&complete, 88);
+    }
+}
+
+#[test]
+fn native_v2_cpu_sections_fit_88_columns() {
+    use yabs_core::bench_model::{CpuKernelCategory, CpuKernelResult, CpuMethod, CpuSubscores, NativeCpuKernel};
+    let mut report = quick_pass_fixture();
+    report.suite_revision = 10;
+    report.cpu.score_label = "Native v2 · 65/35 · NEON".into();
+    report.cpu.threads_used = 4;
+    report.cpu.single_core_score = 1480.0;
+    report.cpu.multi_core_score = 4920.0;
+    report.cpu.sc_cv_pct = Some(0.5);
+    report.cpu.subscores = Some(CpuSubscores {
+        int_single: 1510.0, fp_single: 1425.0,
+        int_multi: Some(5010.0), fp_multi: Some(4755.0),
+    });
+    report.cpu.method = Some(CpuMethod {
+        native_kernel: Some(NativeCpuKernel::Neon),
+        single_window_ms: 3000, multi_window_ms: 6000,
+        ..Default::default()
+    });
+    report.cpu.kernels = ["int_compress", "int_parse", "int_graph", "int_query", "fp_gemm_filter", "fp_raytrace"]
+        .into_iter().enumerate().map(|(i, id)| CpuKernelResult {
+            id: id.into(),
+            category: if i < 4 { CpuKernelCategory::Integer } else { CpuKernelCategory::FloatingPoint },
+            single_ops_per_sec: 420.0, single_score: 1500.0,
+            multi_ops_per_sec: Some(1400.0), multi_score: Some(5000.0),
+            checksum: "0123456789abcdef".into(), single_round_ops_per_sec: vec![420.0],
+            multi_round_ops_per_sec: vec![1400.0; 2],
+        }).collect();
+
+    for view in [TerminalView::Simple, TerminalView::Audit] {
+        let output = render_terminal_with_options(&report, &[], RenderOptions { width: 88, view, ..RenderOptions::plain_default() });
+        assert_max_width(&output, 88);
+        let cpu_text: String = output.lines().skip_while(|line| {
+            if view == TerminalView::Audit { !line.contains("CPU BENCHMARK") } else { !line.contains("CPU ") }
+        }).take_while(|line| {
+            if view == TerminalView::Audit { !line.contains("MEMORY BANDWIDTH") } else { !line.contains("Contention") }
+        }).collect::<Vec<_>>().join("\n");
+        assert!(cpu_text.contains("Subscores") && cpu_text.contains("Native v2 · 65/35 · NEON"));
+        if view == TerminalView::Audit {
+            assert!(cpu_text.contains("CPU Rounds") && cpu_text.contains("fp_gemm_filter"));
+            assert_snapshot("native_v2_audit_cpu_88.txt", &cpu_text);
+        } else {
+            assert!(cpu_text.contains("Single 1480 (±0.5%)"));
+            assert_snapshot("native_v2_simple_cpu_88.txt", &cpu_text);
+        }
     }
 }

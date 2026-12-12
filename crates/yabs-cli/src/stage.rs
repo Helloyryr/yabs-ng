@@ -431,15 +431,13 @@ fn run_worker() -> io::Result<()> {
             system,
             preflight,
             isolation,
-        } => reply(run_cpu_with_updates(
-            &config,
-            &system,
-            &preflight,
-            &isolation,
-            |cpu, telemetry| {
-                let _ = reply((cpu, telemetry));
-            },
-        )),
+        } => {
+            let (cpu, telemetry, capped) = run_cpu_with_updates(
+                &config, &system, &preflight, &isolation,
+                |cpu, telemetry| { let _ = reply((cpu, telemetry)); },
+            );
+            write_message(Reply { capped, result: (cpu, telemetry), operation_limit_ms: None })
+        }
         Work::Memory {
             seed,
             threads,

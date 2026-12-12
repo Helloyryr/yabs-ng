@@ -1,0 +1,3 @@
+  CPU         : Intel Xeon Processor (Skylake, IBRS) (1 vCPU)
+                Single 1480 (±0.5%) │ Multi 4920 (4T · 3.32x) [Native v2 · 65/35 · NEON]
+  Subscores   : Int 1510 · FP 1425 (Multi Int 5010 · FP 4755)

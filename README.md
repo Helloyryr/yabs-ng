@@ -63,7 +63,7 @@ yabs-ng run --full --simple
 # 手机 SSH / 50 列窄屏 / 无 Unicode 老终端
 YABS_WIDTH=50 yabs-ng run --ascii
 
-# 极速 5 秒纯 CPU 体检（跳过内存与磁盘）
+# 约 9 秒纯 CPU 体检（跳过内存与磁盘）
 yabs-ng run --skip-mem --skip-disk
 
 # 自定义时间上限（秒）与磁盘测试体积（MiB）
@@ -79,8 +79,9 @@ yabs-ng run --max-duration 45 --disk-size 128
    - 自动拆分识别 **容器层**（Docker / Podman / Kubernetes / LXC / OpenVZ）、**Hypervisor 层**（KVM / Hyper-V / Nitro / Xen / Bare-Metal）与 **离线云厂商指纹**（AWS / Azure / GCP / OCI 等，零隐式外联）。
    - 精确按当前 `cpuset` / cgroup 限额统计真实物理与逻辑拓扑（如 `4 vCPU, 2P/4L` 或 Apple Silicon `8P+4E`），不把宿主机 96 核误报给 4 核容器。
 2. **CPU 算力与超售体检（`CPU` / `Contention`）**
-   - 给出单核、多核分数、多核扩展比（如 `2.85x`）、实际执行的指令集内核（`AVX2` / `NEON` / `SHA-NI` / `ARM-SHA2`）以及切片波动率（`±CV%`）。
-   - **三阶段 CPU PSI + `%Steal` + cgroup 限流 + 主频监控**：拆分空载、单核与满载三个窗口的 CPU PSI，精准区分“满载自致排队”与“真实宿主机邻居争抢”；`--full` 模式下通过 30s 持续窗口捕获 Burst 积分耗尽与降频衰减。
+   - **Native Index v2（套件修订 10）** 是开源、确定性的六项套件，涵盖压缩、解析、图搜索、查询、FP32 矩阵乘法与滤波、光线追踪。整数与浮点组按 **65% / 35%** 加权几何平均计分，单核和多核使用相同的固定参考吞吐。FP32 热路径运行时选择 `AVX2+FMA`、`NEON` 或标量。
+   - 参考吞吐用六台跨代真机的实测锚定，覆盖 Apple M4 Pro、AMD EPYC Genoa / Milan、Intel Xeon Sapphire Rapids / Skylake。可将原始报告与独立参考分交给 `python3 ops/calibrate_cpu_v2.py --sample report.json 2500` 复核拟合。`--gb 6` 仍封装官方闭源 Geekbench 6，并附带独立的稳定性探针。
+   - **三阶段 CPU PSI + `%Steal` + cgroup 限流 + 主频监控**：拆分空载、单核与满载三个窗口的 CPU PSI，精准区分“满载自致排队”与“真实宿主机邻居争抢”；`--full` 模式测量 6s 单核与 24s 多核，以多核窗口捕获 Burst 积分耗尽与降频衰减。
 3. **内存吞吐与缓存层次延迟（`Memory`）**
    - 按探测到的真实 LLC（L3/L2）容量动态规划 `4 × LLC` 主存工作集，输出 `Read / Write / Copy` 带宽与阶梯指针追踪延迟（`L1 → L2 → L3 → DRAM`）。
    - 在 Linux 上自动探测 `MADV_HUGEPAGE` 与实际 PMD 大页映射，防止 4KB 页表抖动误杀 KVM 虚拟机内存评分；若受可用内存限制打不穿缓存，会诚实标记 `Cache coverage unverified` 而非给虚高分。
@@ -222,7 +223,7 @@ yabs-ng verify --file <path> --sha256 <hex>
 
 ### 发布产物校验（Sigstore Cosign）
 
-当前开发版本为 `0.9.0-dev`，报告格式为 Schema `1.4.0`，测量套件为 Suite revision `9`。各阶段改动见 [CHANGELOG](CHANGELOG.md)。
+报告格式为 Schema `1.4.0`，当前测量套件为 Suite revision `10`。各阶段改动见 [CHANGELOG](CHANGELOG.md)。
 
 ```bash
 cosign verify-blob \
@@ -237,7 +238,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 <summary>展开查看：核心计量口径与受限环境保护细则</summary>
 
 - **隔离与并发**：可用逻辑 CPU `<= 7` 时默认共享轻量采样，保留全部算力；`>= 8` 或显式传入 `--isolate` 时为遥测线程隔离独立核心（已知 SMT 时同步避开同核兄弟线程）。CPU 与内存复用同一负载线程计划。
-- **CPU 波动与持续性**：以 250ms 切片记录单/多核中位数、CV 与 IQR；`P95 floor` 为吞吐样本的 P05（至少 8 片起报），长窗口衰减需至少 18 个样本。全核满载时结合 `Idle PSI` / `SC PSI` / `%Steal` / 吞吐稳定性交叉判定，避免将健康的自致队列饱和误判为邻居超售。
+- **CPU 波动与持续性**：每轮 3s，按固定顺序运行六项内核，每项两个 250ms 切片。多核采用 Separate-Task 独立并发，各线程共享只读数据、持有自己的 scratch。按同一内核的第一轮吞吐归一化切片后再算 CV、IQR 和 P95 floor（P05）。长窗衰减比较前两轮和后两轮。`--quick` 默认 1/2 轮单核/多核，`--full` 默认 2/8 轮，短预算缩短整轮。
 - **内存预算与大页**：主存延迟目标 `max(64 MiB, 4 × LLC)`，所有 `>= 2 MiB` 探测点按 2 MiB 对齐以匹配 PMD 大页；带宽与延迟缓冲严格受限于可用内存的 `25%`（上限 `2 GiB`），有效可用内存低于 `128 MiB` 时自动跳过带宽测试防 OOM。
 - **磁盘响应与自适应**：磁盘健康仅由独立的 `4 KiB QD1 / QD4` 随机读写 P99（每项 `>= 100` 次 I/O）判定（`> 5 ms` 关注，`> 20 ms` 降级）；大块高队列仅评估吞吐。正式压测前执行 500ms 预探测并按盘速与可用空间自动缩放测试文件，空间不足 `96 MiB` 时优雅跳过。
 - **硬时间预算与目录探测**：`--quick` / `--full` 总预算上限分别为 `60s` / `240s`（`--max-duration` 可覆盖），磁盘阶段上限 `25s`，网络阶段上限 `60s`。`--audit` 使用所选档位的预算。工作目录按 `--work-dir` → `TMPDIR` → `/tmp` → `/var/tmp` → 当前目录依次探测。
@@ -252,7 +253,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 - `yabs-pal`：Linux / macOS 跨平台抽象层（硬件与三层虚拟化探测、cpuset 拓扑、cgroup v1/v2、内存页、本地网络栈、资源预检与测量信封）。
 - `yabs-scoring`：零系统依赖纯函数评分引擎 `evaluate(&ReportV1)`（拆分 `cpu/mem/disk/net/verdict` 规则与真实硬件锚点库）。
 - `yabs-telemetry`：4Hz 低开销后台遥测与稳态/分位数统计。
-- `yabs-bench`：确定性 CPU（跨架构 SIMD/SHA 分发）、内存带宽/延迟、`io_uring`/多线程/`fio` 自适应磁盘、内置 HTTP(S)/`iperf3` 网络引擎与 Geekbench 调度。
+- `yabs-bench`：确定性 CPU（跨架构 FP32 SIMD 分发）、内存带宽/延迟、`io_uring`/多线程/`fio` 自适应磁盘、内置 HTTP(S)/`iperf3` 网络引擎与 Geekbench 调度。
 - `yabs-privacy`：默认隐私脱敏与安全边界保护。
 - `yabs-supplychain`：SHA256 校验即销毁与 Ed25519 清单验签。
 - `yabs-report`：Simple / Audit 双视图自适应终端渲染（50/88 列快照锁死）、`diff` 表格、Markdown 与自包含离线 HTML/SVG。

@@ -133,7 +133,7 @@ import sys
 from pathlib import Path
 
 report = json.loads(Path(sys.argv[1]).read_text())
-assert report["schema_version"] == "1.4.0" and report["suite_revision"] == 9
+assert report["schema_version"] == "1.4.0" and report["suite_revision"] == 10
 assert any(tool["name"] == "iperf3" and tool["source"] == "package-manager"
            for tool in report["envelope"]["external_tools"])
 assert {node["engine"] for node in report["network"]["nodes"]} >= {"http", "iperf3"}

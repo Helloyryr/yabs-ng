@@ -28,6 +28,39 @@ class WriterContractTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, key):
                     check_declared_fields(report, self.schema)
 
+    def test_native_v2_fields_and_complete_rounds(self):
+        from calibrate_cpu_v2 import KERNEL_IDS
+        from verify_report_contract import native_v2_contract
+        self.report["suite_revision"] = 10
+        cpu = self.report["cpu"]
+        cpu["method"].pop("sha256_kernel", None)
+        cpu["method"]["single_slice_scores"] = [2500] * 12
+        cpu["method"]["multi_slice_scores"] = [5000] * 12
+        self.report["telemetry_series"] = [
+            {"elapsed_ms": i * 250, "interval_us": 250_000,
+             "ops_score": {"state": "measured", "value": 5000},
+             **{name: {"state": "unavailable", "value": "unsupported_platform"}
+                for name in ("steal_pct", "avg_freq_mhz", "cgroup_throttled_ms")}}
+            for i in range(1, 13)
+        ]
+        cpu["subscores"] = {"int_single": 2500, "fp_single": 2500, "int_multi": 5000, "fp_multi": 5000}
+        cpu["kernels"] = [
+            {"id": key, "category": "integer" if i < 4 else "floating_point",
+             "single_ops_per_sec": 1024, "multi_ops_per_sec": 2048,
+             "single_score": 2500, "multi_score": 5000, "checksum": "0123456789abcdef",
+             "single_round_ops_per_sec": [1024], "multi_round_ops_per_sec": [2048]}
+            for i, key in enumerate(KERNEL_IDS)
+        ]
+        validator = Draft7Validator(self.schema)
+        validator.validate(self.report)
+        check_declared_fields(self.report, self.schema)
+        native_v2_contract(self.report)
+        cpu["kernels"][0]["checksum"] = "bad"
+        self.assertFalse(validator.is_valid(self.report))
+        cpu["method"]["single_slice_scores"].pop()
+        with self.assertRaisesRegex(ValueError, "complete rounds"):
+            native_v2_contract(self.report)
+
     def test_iperf_mirror_metadata_is_optional_and_declared(self):
         node = {
             "region": "EU-West", "provider": "Mock", "host": "example.test", "port": 5202,
