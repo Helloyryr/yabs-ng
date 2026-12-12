@@ -648,6 +648,29 @@ mod tests {
         path
     }
 
+    fn mock_tool(root: &Path, name: &str, body: &str) -> PathBuf {
+        let path = script(
+            root,
+            name,
+            &format!(
+                r#"[ "${{1:-}}" != --version ] || exit 0
+{body}"#,
+            ),
+        );
+        // First execution of a fresh script can be slow under concurrent load.
+        // Probe it during setup, before starting the operation's deadline.
+        assert!(
+            Privilege::Root.run(
+                &path,
+                &["--version"],
+                None,
+                Instant::now() + Duration::from_secs(10),
+            ),
+            "could not start mock {name}",
+        );
+        path
+    }
+
     #[test]
     fn short_install_window_is_rejected_before_probing_a_package_manager() {
         assert_eq!(
@@ -735,8 +758,8 @@ mod tests {
     fn busybox_sudo_watchdog_uses_integer_kill_after_and_runs_apk() {
         let directory = TempDirGuard::new("yabs-test-watchdog").unwrap();
         let root = directory.path();
-        let sudo = script(root, "sudo", r#"test "$1" = -n; shift; exec "$@""#);
-        let timeout = script(
+        let sudo = mock_tool(root, "sudo", r#"test "$1" = -n; shift; exec "$@""#);
+        let timeout = mock_tool(
             root,
             "timeout",
             r#"
@@ -748,7 +771,7 @@ esac
 exec "$@"
 "#,
         );
-        let apk = script(
+        let apk = mock_tool(
             root,
             "apk",
             r#"
@@ -767,7 +790,7 @@ printf '%s\n' "$*" > "${0%/*}/apk.called"
             "add --no-cache iperf3\n"
         );
 
-        let unsupported = script(root, "no-watchdog", "exit 1");
+        let unsupported = mock_tool(root, "no-watchdog", "exit 1");
         let detection = Privilege::sudo(
             sudo,
             unsupported,
@@ -796,7 +819,7 @@ printf '%s\n' "$*" > "${0%/*}/apk.called"
             let runtime = root.join("run");
             fs::create_dir(&admin).unwrap();
             fs::create_dir(&runtime).unwrap();
-            let program = script(
+            let program = mock_tool(
                 root,
                 "systemctl",
                 r#"
@@ -838,7 +861,8 @@ esac
     fn exercise_systemd_cleanup(package_command: &str, expected: bool) {
         let mock = MockSystemd::new();
         symlink("/dev/null", mock.runtime.join("iperf3-server@.service")).unwrap();
-        let package = script(mock.directory.path(), "package", package_command);
+        let package_started = mock.directory.path().join("package-started");
+        let package = format!("set -eu\n: > \"$1\"\n{package_command}");
         let now = Instant::now();
         let mut masks = mock.masks().unwrap();
         let installed = masks
@@ -850,11 +874,25 @@ esac
                     let root = mock.directory.path();
                     fs::write(root.join("active"), "").unwrap();
                     fs::write(root.join("enabled"), "").unwrap();
-                    Privilege::Root.run(&package, &[], None, now + Duration::from_secs(2))
+                    Privilege::Root.run(
+                        Path::new("/bin/sh"),
+                        &[
+                            "-c",
+                            &package,
+                            "mock-package",
+                            package_started.to_str().unwrap(),
+                        ],
+                        None,
+                        now + Duration::from_secs(2),
+                    )
                 },
                 |_| {},
             )
             .unwrap();
+        assert!(
+            package_started.is_file(),
+            "mock package command did not start"
+        );
         assert_eq!(installed, expected);
         assert!(is_mask(&mock.runtime.join("iperf3-server@.service")));
         assert_eq!(fs::read_dir(&mock.runtime).unwrap().count(), 1);
