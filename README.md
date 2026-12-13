@@ -89,8 +89,8 @@ yabs-ng run --max-duration 45 --disk-size 128
    - 精确按当前 `cpuset` / cgroup 限额统计真实物理与逻辑拓扑（如 `4 vCPU, 2P/4L` 或 Apple Silicon `8P+4E`），不把宿主机 96 核误报给 4 核容器。
    - Audit 环境摘要记录总内存、可用内存、Swap、磁盘工作目录所在文件系统的总容量与可用空间，以及 Uptime 和 1/5/15 分钟负载。
 2. **CPU 算力与超售体检（`CPU` / `Contention`）**
-   - **Native Index v3（套件修订 11）** 保留 v2 六项确定性工作负载，并加入 INT8 矩阵乘法和 FP32 高斯加 Sobel 图像滤波。Int、FP、AI 三组按 **40% / 25% / 35%** 加权几何平均计分，单核和多核使用同一组参考吞吐。
-   - 初版参考吞吐锚定 Apple M4 Pro。可用 `python3 ops/calibrate_cpu_v3.py --sample report.json 3800` 复核，或重复传入 `--sample` 进行多机标定。`--gb 6` 仍可运行官方 Geekbench 6，并附带独立稳定性探针。
+   - **Native Index v3（套件修订 11）** 保留 v2 六项确定性工作负载，并加入 INT8 矩阵乘法和 FP32 高斯加 Sobel 图像滤波。Int、FP、AI 三组按 **50% / 30% / 20%** 加权几何平均计分，单核和多核使用同一组参考吞吐。
+   - 参考吞吐由 Apple M4 Pro 与三代 AMD EPYC 联合标定。可用 `python3 ops/calibrate_cpu_v3.py --samples-json ops/cpu_v3_phase2_samples.json` 重现，也可重复传入 `--sample report.json REFERENCE_SCORE` 添加独立实测。`--gb 6` 仍可运行官方 Geekbench 6，并附带独立稳定性探针。
    - **三阶段 CPU PSI + `%Steal` + cgroup 限流 + 主频监控**：预检结束后，用独立 300 ms 窗口采集 Idle CPU PSI，再分别观测单核与满载。`--full` 模式测量 6s 单核与 24s 多核，以多核窗口捕获 Burst 积分耗尽与降频衰减。
 3. **内存吞吐与缓存层次延迟（`Memory`）**
    - 按探测到的真实 LLC（L3/L2）容量动态规划 `4 × LLC` 主存工作集，输出 `Read / Write / Copy` 带宽与阶梯指针追踪延迟（`L1 → L2 → L3 → DRAM`）。

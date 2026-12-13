@@ -1,7 +1,7 @@
 ▸ CPU BENCHMARK & STABILITY TELEMETRY (6s sustained window)
   Processor         : Apple M4 Pro (12 cores, 8P+4E) │ AES ✔ · NEON ✔ · SVE ✖ · CRC32 ✔
   Score             : Single-Core 1480.0
-                      Multi-Core 4920.0 (4T) [Native v3 · 40/25/35 · NEON+DotProd]
+                      Multi-Core 4920.0 (4T) [Native v3 · 50/30/20 · NEON+DotProd]
                       3.32x scaling
   Subscores         : Int 1510 · FP 1425 · AI 1530 (Multi Int 5010 · FP 4755 · AI 5120)
   CPU Rounds        : SC 1 │ MC 2 │ 16 slices per round

@@ -172,30 +172,107 @@ unsafe fn avx2_fma(input: &[f32], scratch: &mut Scratch) {
 #[target_feature(enable = "neon")]
 unsafe fn neon(input: &[f32], scratch: &mut Scratch) {
     use std::arch::aarch64::*;
-    filter::<4, _>(
-        // SAFETY: the padded halo supplies at least four lanes for each read.
-        input,
-        scratch,
-        |src| unsafe { vld1q_f32(src.as_ptr()) },
-        |dst, v| unsafe { vst1q_f32(dst.as_mut_ptr(), v) },
-        |[a, b, c, d, e]| {
-            let wings = vfmaq_f32(vaddq_f32(a, e), vaddq_f32(b, d), vdupq_n_f32(4.));
-            vmulq_n_f32(vfmaq_f32(wings, c, vdupq_n_f32(6.)), 1. / 16.)
-        },
-        |[tl, tc, tr, ml, mr, bl, bc, br]| {
-            let difference = |a, b, c, d, e, f| {
-                vfmaq_f32(
-                    vaddq_f32(vsubq_f32(a, b), vsubq_f32(c, d)),
-                    vsubq_f32(e, f),
-                    vdupq_n_f32(2.),
-                )
-            };
-            vaddq_f32(
-                vabsq_f32(difference(tr, tl, br, bl, mr, ml)),
-                vabsq_f32(difference(bl, tl, br, tr, bc, tc)),
-            )
-        },
-    );
+
+    const {
+        assert!(WIDTH.is_multiple_of(16));
+        assert!(STRIDE % 16 == 8);
+    }
+
+    // One block owns four independent vector accumulators, so the Gaussian
+    // FMAs for adjacent pixels can overlap. Keeping the work in 16-pixel
+    // blocks also amortizes loop control. The halo rows have a final 8 pixels.
+    #[inline]
+    #[target_feature(enable = "neon")]
+    unsafe fn gaussian<const VECTORS: usize>(src: *const f32, dst: *mut f32, tap_stride: usize) {
+        let tap = |offset: usize| -> [float32x4_t; VECTORS] {
+            // SAFETY: callers provide the complete 5-tap halo for the block.
+            std::array::from_fn(|i| unsafe { vld1q_f32(src.add(offset * tap_stride + i * 4)) })
+        };
+        let [a, b, c, d, e] = [tap(0), tap(1), tap(2), tap(3), tap(4)];
+        let wings: [float32x4_t; VECTORS] =
+            std::array::from_fn(|i| vfmaq_n_f32(vaddq_f32(a[i], e[i]), vaddq_f32(b[i], d[i]), 4.));
+        for (i, wings) in wings.into_iter().enumerate() {
+            let value = vfmaq_n_f32(wings, c[i], 6.);
+            // SAFETY: the destination holds VECTORS consecutive vectors.
+            unsafe { vst1q_f32(dst.add(i * 4), value) };
+        }
+    }
+
+    let width_blocks = STRIDE / 16 * 16;
+    for (src, dst) in input
+        .as_chunks::<SOURCE_STRIDE>()
+        .0
+        .iter()
+        .zip(scratch.horizontal.as_chunks_mut::<STRIDE>().0)
+    {
+        // SAFETY: each row has a 4-pixel horizontal halo. The final block
+        // writes eight pixels and uses the same halo as the larger blocks.
+        unsafe {
+            for x in (0..width_blocks).step_by(16) {
+                gaussian::<4>(src.as_ptr().add(x), dst.as_mut_ptr().add(x), 1);
+            }
+            gaussian::<2>(
+                src.as_ptr().add(width_blocks),
+                dst.as_mut_ptr().add(width_blocks),
+                1,
+            );
+        }
+    }
+    for (y, dst) in scratch
+        .blur
+        .as_chunks_mut::<STRIDE>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        // SAFETY: SOURCE_HEIGHT == BLUR_HEIGHT + 4, with whole padded rows.
+        unsafe {
+            let src = scratch.horizontal.as_ptr().add(y * STRIDE);
+            for x in (0..width_blocks).step_by(16) {
+                gaussian::<4>(src.add(x), dst.as_mut_ptr().add(x), STRIDE);
+            }
+            gaussian::<2>(
+                src.add(width_blocks),
+                dst.as_mut_ptr().add(width_blocks),
+                STRIDE,
+            );
+        }
+    }
+    for (y, dst) in scratch
+        .edges
+        .as_chunks_mut::<WIDTH>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        // SAFETY: BLUR_HEIGHT == HEIGHT + 2. WIDTH is a multiple of 16
+        // and STRIDE includes the right halo required for Sobel.
+        unsafe {
+            let src = scratch.blur.as_ptr().add(y * STRIDE);
+            for x in (0..WIDTH).step_by(16) {
+                let load = |offset| -> [float32x4_t; 4] {
+                    std::array::from_fn(|i| vld1q_f32(src.add(x + offset + i * 4)))
+                };
+                let [tl, tc, tr] = [load(0), load(1), load(2)];
+                let [ml, mr] = [load(STRIDE), load(STRIDE + 2)];
+                let [bl, bc, br] = [load(2 * STRIDE), load(2 * STRIDE + 1), load(2 * STRIDE + 2)];
+                let edges: [float32x4_t; 4] = std::array::from_fn(|i| {
+                    // Reuse the two diagonal differences in both gradients.
+                    // All intermediates remain exact dyadic FP32 values.
+                    let a = vsubq_f32(tr[i], bl[i]);
+                    let b = vsubq_f32(br[i], tl[i]);
+                    let gx = vfmaq_n_f32(vaddq_f32(b, a), vsubq_f32(mr[i], ml[i]), 2.);
+                    let gy = vfmaq_n_f32(vsubq_f32(b, a), vsubq_f32(bc[i], tc[i]), 2.);
+                    // Delay both Gaussian divisions until the edge magnitude.
+                    // The integer intermediates are exact below 2^24.
+                    vmulq_n_f32(vaddq_f32(vabsq_f32(gx), vabsq_f32(gy)), 1. / 256.)
+                });
+                for (i, edge) in edges.into_iter().enumerate() {
+                    vst1q_f32(dst.as_mut_ptr().add(x + i * 4), edge);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

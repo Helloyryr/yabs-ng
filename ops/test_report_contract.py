@@ -125,6 +125,10 @@ class WriterContractTest(unittest.TestCase):
         validator.validate(report)
         check_declared_fields(report, self.schema)
         native_cpu_contract(report)
+        for backend in ("avx2_fma_vnni", "avx512_vnni"):
+            cpu["method"]["native_kernel"] = backend
+            validator.validate(report)
+            check_declared_fields(report, self.schema)
         cpu["subscores"].pop("ai_single")
         self.assertFalse(validator.is_valid(report))
         cpu["subscores"]["ai_single"] = 2500

@@ -5,7 +5,7 @@ sustained window)
                       SVE ✖ · CRC32 ✔
   Score             : Single-Core 1480.0 ·
                       Multi-Core 4920.0 (4T)
-                      [Native v3 · 40/25/35 ·
+                      [Native v3 · 50/30/20 ·
                       NEON+DotProd] · 3.32x
                       scaling
   Subscores         : Int 1510 · FP 1425 · AI 1530

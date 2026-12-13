@@ -1,0 +1,74 @@
+{
+  "kernel_ids": [
+    "int_compress",
+    "int_parse",
+    "int_graph",
+    "int_query",
+    "fp_gemm_filter",
+    "fp_raytrace",
+    "ai_int8_gemm",
+    "vec_img_conv"
+  ],
+  "samples": [
+    {
+      "name": "AMD EPYC 7763",
+      "target_sc": 1600,
+      "source": "x86_64 CI results_5.json (provided AVX2+FMA sample)",
+      "single_ops_per_sec": [
+        5480,
+        33760,
+        10200,
+        11380,
+        13170,
+        4910,
+        176800,
+        157500
+      ]
+    },
+    {
+      "name": "AMD EPYC 9V74",
+      "target_sc": 2050,
+      "source": "x86_64 CI results_5.json (provided AVX2+FMA+VNNI sample)",
+      "single_ops_per_sec": [
+        6702,
+        42930,
+        10712,
+        12827,
+        16577,
+        4970,
+        594790,
+        198180
+      ]
+    },
+    {
+      "name": "AMD EPYC 9V45",
+      "target_sc": 2600,
+      "source": "x86_64 CI results_5.json (provided AVX2+FMA+VNNI sample)",
+      "single_ops_per_sec": [
+        7380,
+        56500,
+        15300,
+        15000,
+        20550,
+        5700,
+        920000,
+        255000
+      ]
+    },
+    {
+      "name": "Apple M4 Pro",
+      "target_sc": 3750,
+      "source": "arm64 post-optimization offline Full Release, seed 0x59414253, NEON+DotProd",
+      "single_ops_per_sec": [
+        9680.3,
+        94201.4,
+        20812.1,
+        27170.0,
+        18991.6,
+        12661.5,
+        731591.4,
+        226178.3
+      ]
+    }
+  ]
+}

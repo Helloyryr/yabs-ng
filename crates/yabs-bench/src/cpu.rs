@@ -56,18 +56,30 @@ impl Dispatch {
     }
 
     fn tag(self) -> &'static str {
-        match (self.fp.kind(), self.int8.isa) {
+        match (
+            reported_kernel(self.fp.kind(), self.int8.isa),
+            self.int8.isa,
+        ) {
             (NativeCpuKernel::Neon, Some("DotProd")) => "NEON+DotProd",
-            (NativeCpuKernel::Avx2Fma, Some("VNNI")) => "AVX2+FMA+VNNI",
             (NativeCpuKernel::Scalar, Some("AVX2")) => "AVX2 INT8",
-            (NativeCpuKernel::Scalar, Some("VNNI")) => "VNNI INT8",
             (kind, _) => isa_tag(kind),
         }
     }
 
     #[cfg(test)]
     fn scalar() -> Self {
-        Self { fp: gemm::Dispatch::scalar(), int8: int8::Dispatch::scalar() }
+        Self {
+            fp: gemm::Dispatch::scalar(),
+            int8: int8::Dispatch::scalar(),
+        }
+    }
+}
+
+fn reported_kernel(fp: NativeCpuKernel, int8_isa: Option<&str>) -> NativeCpuKernel {
+    match (fp, int8_isa) {
+        (NativeCpuKernel::Avx2Fma, Some("VNNI")) => NativeCpuKernel::Avx2FmaVnni,
+        (_, Some("VNNI")) => NativeCpuKernel::Avx512Vnni,
+        (fp, _) => fp,
     }
 }
 
@@ -518,12 +530,12 @@ pub fn run_cpu_with_updates(
     telemetry.summary.single_core_cpu_psi_pct = single_psi;
     let mut result = CpuBenchResult {
         engine: "native-v3-separate-task".into(),
-        score_label: format!("Native v3 · 40/25/35 · {}", dispatch.tag()),
+        score_label: format!("Native v3 · 50/30/20 · {}", dispatch.tag()),
         score_scale: Some(ScoreScale::NativeIndex),
         threads_used: placement.threads,
         duration_secs: (sc_phase.window_ms + 500) / 1_000,
         method: Some(CpuMethod {
-            native_kernel: Some(dispatch.fp.kind()),
+            native_kernel: Some(reported_kernel(dispatch.fp.kind(), dispatch.int8.isa)),
             optimization_level: Some(env!("YABS_ENGINE_OPT_LEVEL").into()),
             single_warmup_ms: sc_phase.warmup_ms,
             single_window_ms: sc_phase.window_ms,
@@ -696,6 +708,23 @@ pub fn active_native_isa_tag() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vnni_provenance_preserves_the_fp32_backend() {
+        use NativeCpuKernel::*;
+
+        for (fp, int8, expected, wire) in [
+            (Avx2Fma, Some("VNNI"), Avx2FmaVnni, "avx2_fma_vnni"),
+            (Scalar, Some("VNNI"), Avx512Vnni, "avx512_vnni"),
+            (Avx2Fma, Some("AVX2"), Avx2Fma, "avx2_fma"),
+            (Neon, Some("DotProd"), Neon, "neon"),
+            (Scalar, None, Scalar, "scalar"),
+        ] {
+            let kind = reported_kernel(fp, int8);
+            assert_eq!(kind, expected);
+            assert_eq!(serde_json::to_value(kind).unwrap(), wire);
+        }
+    }
 
     #[test]
     fn each_kernel_digest_depends_only_on_input_and_unit() {

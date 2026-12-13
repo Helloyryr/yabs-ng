@@ -296,6 +296,8 @@ impl CpuBenchResult {
 pub enum NativeCpuKernel {
     Scalar,
     Avx2Fma,
+    Avx2FmaVnni,
+    Avx512Vnni,
     Neon,
 }
 
@@ -304,6 +306,8 @@ impl NativeCpuKernel {
         match self {
             Self::Scalar => "Scalar",
             Self::Avx2Fma => "AVX2",
+            Self::Avx2FmaVnni => "AVX2+FMA+VNNI",
+            Self::Avx512Vnni => "AVX-512 VNNI",
             Self::Neon => "NEON",
         }
     }

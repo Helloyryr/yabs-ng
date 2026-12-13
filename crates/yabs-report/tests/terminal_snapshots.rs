@@ -1725,7 +1725,7 @@ fn native_v3_renders_ai_and_all_eight_kernels() {
     report.system = macos.system;
     report.suite_revision = 11;
     report.cpu.engine = "native-v3-separate-task".into();
-    report.cpu.score_label = "Native v3 · 40/25/35 · NEON+DotProd".into();
+    report.cpu.score_label = "Native v3 · 50/30/20 · NEON+DotProd".into();
     let scores = report.cpu.subscores.as_mut().unwrap();
     scores.ai_single = Some(1530.0);
     scores.ai_multi = Some(5120.0);

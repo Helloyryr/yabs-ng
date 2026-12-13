@@ -31,21 +31,29 @@ Each completed work unit contributes to its kernel's physical throughput.
 
 The Int, FP and AI subscores are geometric means of
 `2500 × kernel_ops_per_sec / REF_OPS_V3[kernel]` within each group. Both phases
-use `Int^0.40 × FP^0.25 × AI^0.35`. All processors use the same constants.
+use `Int^0.50 × FP^0.30 × AI^0.20`. All processors use the same constants.
+Each of the two AI kernels contributes 10% to the composite's geometric weight.
 The INT8 kernel dispatches to VNNI or AVX2 on x86-64 and DotProd or NEON
 on AArch64, with portable scalar fallback. AVX2 separates the sign bit so
 pairwise additions cannot saturate. The image kernel dispatches to AVX2+FMA
 or NEON. Its integer pixels and dyadic coefficients give matching FP32
-results across paths. Fixed work units verify complete output outside the
-timed AI slices.
+results across paths. The NEON image implementation schedules four adjacent
+vectors together, reuses diagonal differences in the Sobel gradients, and
+applies the two Gaussian scale factors after computing the edge magnitude.
+All unscaled intermediates fit exactly in FP32. Fixed work units verify
+complete output outside the timed AI slices.
 
-The initial v3 reference is an Apple M4 Pro Release Full run with seed
-`0x59414253`. Its single-core work units per second in suite order were
-`8858.8, 89081.7, 18179.2, 25646.4, 18626.3, 11927.3, 707144.4, 151453.2`.
-[The offline calibration script](../ops/calibrate_cpu_v3.py) independently
-normalizes each measured rate to a 3,800 target and accepts repeated host
-samples for a later cross-hardware calibration. This release uses one host
-to establish the scale.
+The v3 reference combines Release single-core throughput from EPYC 7763,
+9V74, 9V45 and Apple M4 Pro. The [archived observations and targets](../ops/cpu_v3_phase2_samples.json)
+are the inputs to the [offline calibration script](../ops/calibrate_cpu_v3.py).
+It chooses the common score scale by minimizing the largest absolute log
+error against the host targets. It then minimizes the largest within-host
+kernel score ratio without changing that common scale. Relative composite
+scores follow measured throughput and the pillar weights on every ISA.
+The report's `method.native_kernel` records `avx2_fma_vnni` when VNNI handles
+INT8 and AVX2/FMA handles FP32, and `avx512_vnni` when VNNI is paired with
+scalar FP32. Diff treats the preliminary 40/25/35 and calibrated 50/30/20
+v3 score labels as different CPU calibrations.
 
 ### Historical revision 10 calibration
 

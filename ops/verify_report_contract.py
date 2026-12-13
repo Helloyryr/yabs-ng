@@ -201,7 +201,7 @@ def main():
     parser.add_argument("--full", action="store_true", help="require CPU, memory and disk workloads")
     parser.add_argument("--disk-dir", type=Path, help="require a clean temporary workload directory")
     parser.add_argument("--platform", choices=["linux", "macos"])
-    parser.add_argument("--native-kernel", choices=["neon", "avx2_fma", "scalar"])
+    parser.add_argument("--native-kernel", choices=["neon", "avx2_fma", "scalar", "avx2_fma_vnni", "avx512_vnni"])
     args = parser.parse_args()
 
     try:

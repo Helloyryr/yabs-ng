@@ -565,3 +565,23 @@ fn native_v2_and_v3_never_compare_scores_across_suite_boundaries() {
         assert!(String::from_utf8_lossy(&output.stdout).contains("CPU benchmark suite changed"));
     }
 }
+
+#[test]
+fn native_v3_score_deltas_require_the_same_calibration() {
+    let (mut base, mut target) = cpu_pair(2200.0, 2500.0, None);
+    for report in [&mut base, &mut target] {
+        report["suite_revision"] = 11.into();
+        report["cpu"]["engine"] = "native-v3-separate-task".into();
+        report["cpu"]["score_label"] = "Native v3 · 50/30/20 · AVX2+FMA".into();
+    }
+    let output = Pair::new(&base, &target).run("88", &["--json"]);
+    assert!(row(&json(&output), "cpu.single_core")["delta_pct"].is_number());
+
+    base["cpu"]["score_label"] = "Native v3 · 40/25/35 · AVX2+FMA".into();
+    let output = Pair::new(&base, &target).run("88", &["--json"]);
+    let data = json(&output);
+    let metric = row(&data, "cpu.single_core");
+    assert_eq!(metric["status"], "incomparable");
+    assert!(metric["delta_pct"].is_null());
+    assert_eq!(metric["reason"], "different Native v3 CPU calibrations");
+}

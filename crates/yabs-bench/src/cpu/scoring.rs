@@ -4,17 +4,17 @@ use yabs_core::metric::{Metric, UnavailReason};
 use yabs_telemetry::stats::{interpolated_quantile, CpuScoreSample};
 
 pub const BASE_SCORE: f64 = 2500.0;
-// Completed work units per second in suite order. Release Full run on Apple
-// M4 Pro, anchored at 3,800 by ops/calibrate_cpu_v3.py.
+// Completed work units per second in suite order. Reproduce the joint
+// calibration with ops/calibrate_cpu_v3.py and ops/cpu_v3_phase2_samples.json.
 pub const REF_OPS_V3: [f64; KERNELS] = [
-    5_828.157_89,
-    58_606.381_6,
-    11_960.0,
-    16_872.631_6,
-    12_254.144_7,
-    7_846.907_89,
-    465_226.579,
-    99_640.263_2,
+    7_450.347_29,
+    54_860.689_3,
+    14_217.181_1,
+    16_257.585_3,
+    17_785.261_3,
+    6_630.647_91,
+    505_490.313,
+    214_425.707,
 ];
 
 #[derive(Clone, Copy)]
@@ -53,9 +53,15 @@ fn composite(rates: [f64; KERNELS]) -> ([f64; KERNELS], f64, f64, f64, f64) {
     let int = root(&scores[..4]);
     let fp = root(&scores[4..6]);
     let ai = root(&scores[6..]);
-    // Equivalent to Int^0.40 × FP^0.25 × AI^0.35. Expressing the
+    // Equivalent to Int^0.50 × FP^0.30 × AI^0.20. Expressing the
     // other scales relative to Int also keeps an exact common anchor.
-    (scores, int, fp, ai, int * (fp / int).powf(0.25) * (ai / int).powf(0.35))
+    (
+        scores,
+        int,
+        fp,
+        ai,
+        int * (fp / int).powf(0.30) * (ai / int).powf(0.20),
+    )
 }
 
 fn rate(ops: u64, interval_us: u64) -> f64 {
@@ -209,8 +215,39 @@ mod tests {
             let mut rates = REF_OPS_V3;
             rates[kernel] *= 4.0;
             let (_, _, _, _, score) = composite(rates);
-            let weight = match kernel { 0..4 => 0.40 / 4.0, 4..6 => 0.25 / 2.0, _ => 0.35 / 2.0 };
+            let weight = match kernel {
+                0..4 => 0.50 / 4.0,
+                4..6 => 0.30 / 2.0,
+                _ => 0.20 / 2.0,
+            };
             assert!((score / BASE_SCORE - 4.0_f64.powf(weight)).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn phase_two_reference_matches_measured_calibration_hosts() {
+        #[derive(serde::Deserialize)]
+        struct Sample {
+            name: String,
+            target_sc: f64,
+            single_ops_per_sec: [f64; KERNELS],
+        }
+
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../ops/cpu_v3_phase2_samples.json"))
+                .unwrap();
+        let samples: [Sample; 4] = serde_json::from_value(fixture["samples"].clone()).unwrap();
+        for sample in samples {
+            let (kernels, _, _, _, total) = composite(sample.single_ops_per_sec);
+            let error = (total / sample.target_sc - 1.0).abs();
+            assert!(error < 0.05, "{}: score {total:.1}", sample.name);
+            let min = kernels.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = kernels.iter().copied().fold(0.0, f64::max);
+            assert!(
+                max / min < 2.13,
+                "{}: kernel scores {kernels:?}",
+                sample.name
+            );
         }
     }
 
