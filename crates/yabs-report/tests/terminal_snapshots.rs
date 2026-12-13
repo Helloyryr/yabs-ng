@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use yabs_core::bench_model::{
     CpuBenchResult, DiskBenchResult, DiskBlockResult, DiskEngineTier, ReportV1,
-    MemoryBenchResult, NetworkBenchResult, NetworkNodeProbe, StageTimings, TelemetryPoint,
+    MemoryBenchResult, NetworkBenchResult, NetworkIpFamily, NetworkNodeProbe, StageTimings, TelemetryPoint,
 };
 use yabs_core::envelope::{IsolationMode, MeasurementEnvelope, ToolProvenance};
 use yabs_core::metric::Metric;
@@ -107,16 +107,18 @@ fn quick_pass_fixture() -> ReportV1 {
             arch: "x86_64".to_string(),
             clocksource: Metric::Measured("tsc".into()),
             uptime_secs: 86_400,
+            load_avg: Some([0.12, 0.18, 0.24]),
             cpu: CpuInfo {
                 model_name: "Intel Xeon Processor (Skylake, IBRS)".to_string(),
                 logical_cores: 1,
                 available_cpus: vec![0],
                 physical_cores: None,
                 topology: None,
-                max_freq_mhz: Some(2600),
+                max_freq_mhz: None,
+                initial_freq_mhz: Some(2600),
                 scaling_governor: "performance".to_string(),
                 aes_supported: true,
-                virt_extensions: false,
+                virt_extensions: true,
                 avx2_supported: true,
                 avx512_supported: true,
                 neon_supported: false,
@@ -137,7 +139,9 @@ fn quick_pass_fixture() -> ReportV1 {
             },
             storage: StorageInfo {
                 total_local_disk_bytes: 10_522_669_875,
+                workdir_total_bytes: Some(10_522_669_875),
                 workdir_avail_bytes: 6_442_450_944,
+                workdir_fs_type: Some("ext4".into()),
                 zfs_detected: false,
                 zfs_recommended_min_gb: None,
             },
@@ -280,6 +284,7 @@ fn quick_pass_fixture() -> ReportV1 {
             test_file_size_mb: 256,
             direct_io_requested: true,
             direct_io_effective: true,
+            idle_io_psi_pct: Some(Metric::Measured(0.2)),
             psi_io_some_pct: Metric::Measured(50.4),
             skipped_reason: None,
             blocks: vec![
@@ -350,6 +355,7 @@ fn quick_pass_fixture() -> ReportV1 {
                     region: "EU-West".to_string(),
                     provider: "Clouvider".to_string(),
                     host: "lon.speedtest.clouvider.net".to_string(),
+                    ip_family: Some(NetworkIpFamily::Ipv6),
                     port: 5200,
                     reachable: true,
                     rtt_ms: Some(134.7),
@@ -462,6 +468,7 @@ fn full_warn_fixture() -> ReportV1 {
         physical_cores: None,
         topology: None,
         max_freq_mhz: Some(3000),
+        initial_freq_mhz: None,
         scaling_governor: "schedutil".to_string(),
         aes_supported: true,
         virt_extensions: false,
@@ -986,7 +993,7 @@ fn darwin_full_audit_collapses_unsupported_fields_and_aligns_keys() {
     assert!(!text.contains("PMD THP") && !text.contains("KSM scanning"));
     assert!(text.contains("Bare-Metal"));
     assert!(text.contains("4K Rand / QD") || text.contains("4K Rand"));
-    for key in ["Available RAM", "Linux telemetry", "Memory plan", "Cache scope", "THP", "Pointer chase"] {
+    for key in ["Memory", "Disk workdir", "Uptime", "Linux telemetry", "Memory plan", "Cache scope", "THP", "Pointer chase"] {
         let prefix = format!("  {key:18}:");
         assert!(text.lines().any(|line| line.starts_with(&prefix)), "missing aligned {key}");
     }
@@ -1326,7 +1333,7 @@ fn network_reports_one_way_results_and_distinguishes_handshake_from_transfer() {
     assert!(simple.contains("Up 430 Mbps") && simple.contains("Down N/A (timeout)"), "{simple}");
     assert!(simple.contains("Up N/A (busy)") && simple.contains("Down 440 Mbps"), "{simple}");
     assert!(simple.contains("Global (Anycast)") && !simple.contains("NodeUnreachable"));
-    assert!(simple.contains("US-West │ unreachable"));
+    assert!(simple.contains("US-West [--] │ unreachable"));
     assert_snapshot("network_one_way_anycast_88.txt", &simple);
     for (text, compact) in [
         (yabs_report::markdown::render_markdown(&report), false),
@@ -1342,7 +1349,7 @@ fn network_reports_one_way_results_and_distinguishes_handshake_from_transfer() {
             assert!(text.contains("[failed]"), "{text}");
             assert!(text.contains("N/A (busy)") && text.contains("N/A (timeout)"), "{text}");
         } else {
-            assert!(text.lines().any(|line| line.contains("AP-East") && line.ends_with("│ failed")), "{text}");
+            assert!(text.lines().any(|line| line.contains("AP-East") && line.rsplit('│').next().unwrap().trim() == "failed"), "{text}");
             assert_eq!(text.lines().filter(|line| line.ends_with("partial") && line.contains("failed")).count(), 2, "{text}");
         }
     }
@@ -1519,7 +1526,7 @@ fn audit_network_keeps_one_line_per_node_at_88_columns() {
     report.network.nodes = vec![NetworkNodeProbe {
         region: "Global".into(), provider: "Cloudflare (anycast)".into(), engine: Some("https".into()),
         status: "ok/v4".into(), reachable: true, rtt_ms: Some(9.0), send_mbps: Some(221.0),
-        recv_mbps: Some(554.0), ..Default::default()
+        recv_mbps: Some(554.0), ip_family: Some(NetworkIpFamily::Ipv4), ..Default::default()
     }];
     let audit = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
     assert!(audit.contains("Mode: Net-HTTP(S)"), "{audit}");
@@ -1533,6 +1540,7 @@ fn audit_network_keeps_one_line_per_node_at_88_columns() {
     ].into_iter().map(|(region, provider, status, rtt_ms, send_mbps, recv_mbps, send_failure, recv_failure)| NetworkNodeProbe {
         region: region.into(), provider: provider.into(), engine: Some("iperf3".into()), status: status.into(),
         reachable: rtt_ms.is_some(), rtt_ms, send_mbps, recv_mbps, send_failure, recv_failure,
+        ip_family: (region == "EU-West").then_some(NetworkIpFamily::Ipv6),
         ..Default::default()
     }));
     let audit = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
@@ -1541,11 +1549,12 @@ fn audit_network_keeps_one_line_per_node_at_88_columns() {
     for status in ["busy", "timeout", "unreachable"] {
         let row = table.lines().find(|line| line.ends_with(status)).unwrap();
         let cells: Vec<_> = row.split('│').map(str::trim).collect();
-        assert_eq!(&cells[2..4], &["--", "--"], "{row}");
+        assert_eq!(&cells[3..5], &["--", "--"], "{row}");
     }
     assert!(table.lines().any(|line| line.ends_with("partial") && line.contains("failed")));
-    assert!(table.lines().any(|line| line.contains("US-West") && line.ends_with("│ failed")));
-    assert!(table.contains("│ Provider") && table.contains("│ Status"));
+    assert!(table.lines().any(|line| line.contains("US-West") && line.rsplit('│').next().unwrap().trim() == "failed"));
+    let header = table.lines().find(|line| line.trim_start().starts_with("Region")).unwrap();
+    assert!(header.split('│').map(str::trim).eq(["Region", "Provider", "IP", "Send", "Recv", "Retr", "RTT", "Status"]));
     assert_snapshot("full_hybrid_network_88.txt", table);
     report.network.note = Some(
         "iperf3 failover: 2 regional pool(s) probed backups; 4 busy port retries".into(),
@@ -1565,9 +1574,9 @@ fn audit_network_table(audit: &str, nodes: usize) -> &str {
     let network_start = audit.find("▸ NETWORK").unwrap();
     let network = audit[network_start..].split_once("▸ FINAL VERDICT").unwrap().0;
     assert!(network.contains("Region") && network.contains("Status"), "{network}");
-    assert!(network.contains("─┼─") && !network.contains("Send 221 Mbps · Recv"), "{network}");
+    assert!(network.contains('┼') && !network.contains("Send 221 Mbps · Recv"), "{network}");
     assert!(network.lines().all(|line| visible_width(line) <= 88), "{network}");
-    assert_eq!(network.lines().filter(|line| line.matches('│').count() == 6).count(), nodes + 1);
+    assert_eq!(network.lines().filter(|line| line.matches('│').count() == 7).count(), nodes + 1);
     assert!(!network.contains("Global (Anycast)") && !network.contains("NodeUnreachable"));
     network
 }
@@ -1594,9 +1603,9 @@ fn low_ram_notes_and_cache_regions_reflect_observed_geometry() {
     method.cache.llc_bytes = Some(16 * 1024 * 1024);
     let template = method.latency[0].clone();
     method.latency = [
-        (128 * 1024, MemoryRegion::L2, 4.12, None),
-        (2 << 20, MemoryRegion::L2, 21.96, Some(21.96 / 4.12)),
-        (10 << 20, MemoryRegion::Llc, 28.21, None),
+        (128 * 1024, MemoryRegion::L2, 5.82, None),
+        (2 << 20, MemoryRegion::L2, 183.11, None),
+        (10 << 20, MemoryRegion::Llc, 190.0, None),
     ].into_iter().map(|(working_set_bytes, region, latency_ns, transition)| {
             let mut point = template.clone();
             point.working_set_bytes = working_set_bytes;
@@ -1616,12 +1625,17 @@ fn low_ram_notes_and_cache_regions_reflect_observed_geometry() {
     report.verdict.final_title = "Mid-Range · [WATCH] Partial verification (memory ungraded)".into();
     report.verdict.warnings.clear();
     report.verdict.watches.clear();
-    report.verdict.notes = vec!["Memory bandwidth is ungraded because cache bypass could not be verified".into()];
+    report.verdict.notes = vec![
+        "Memory bandwidth is ungraded (memory budget 63.9 MiB < DRAM target 64.0 MiB)".into(),
+        "Disk tested with reduced 256 MiB low-RAM footprint (host cache may contribute)".into(),
+    ];
     report.verdict.recommended_uses = "Web apps (review Notes above for unverified subsystems)".into();
     let audit = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
     assert!(audit.contains("Preflight note") && audit.contains("Low available RAM (248.1 MiB)"), "{audit}");
     assert!(audit.contains("low-ram · 1024 → 256 MiB") && audit.contains("[Full · Low RAM]"), "{audit}");
     assert!(audit.contains("MEM [- · WATCH]") && audit.contains("review Notes above for unverified subsystems"));
+    assert!(audit.contains("Latency step 31.46x") && audit.contains("page backing may differ"));
+    assert!(audit.contains("50/50 randrw"));
     assert!(!audit.contains("Watch 1") && !audit.contains("review Watch items above"));
     for label in ["L2 128 KiB", "LLC 2.0 MiB", "LLC 10.0 MiB"] {
         assert!(audit.contains(label), "{audit}");
@@ -1719,6 +1733,25 @@ fn native_v2_cpu_sections_fit_88_columns() {
             assert_snapshot("native_v2_simple_cpu_88.txt", &cpu_text);
         }
     }
+}
+
+#[test]
+fn single_thread_kernel_table_reports_sustained_results_without_self_scaling() {
+    let mut report = native_v2_report_fixture();
+    report.cpu.threads_used = 1;
+    for kernel in &mut report.cpu.kernels {
+        kernel.multi_score = Some(kernel.single_score * 1.10);
+    }
+    let rendered = render_terminal_with_options(&report, &[], RenderOptions {
+        width: 88, view: TerminalView::Audit, ..RenderOptions::plain_default()
+    });
+    let table = rendered.lines().skip_while(|line| !line.contains("CPU Rounds"))
+        .take_while(|line| !line.is_empty()).collect::<Vec<_>>().join("\n");
+    assert_max_width(&rendered, 88);
+    assert!(table.contains("1T 2") && table.contains("Scaling"));
+    assert!(table.lines().filter(|line| line.ends_with("--")).count() == 6);
+    assert!(!table.contains("1.10x"));
+    assert_snapshot("native_v2_one_thread_kernels_88.txt", &table);
 }
 
 #[test]

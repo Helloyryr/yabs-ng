@@ -166,6 +166,7 @@ fn measure_port(
     let rtt_ms = rtt.p50_ms;
     result.rtt_ms = Some(rtt_ms);
     result.rtt = Some(rtt);
+    result.ip_family = Some(peer.ip().into());
     let Some(program) = program else {
         result.send_failure = Some(NetworkTransferFailure::Unavailable);
         result.recv_failure = Some(NetworkTransferFailure::Unavailable);

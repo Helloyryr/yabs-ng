@@ -60,6 +60,7 @@ pub(super) fn fingerprint(workdir: &Path) -> SystemFingerprint {
         clocksource: unsupported(),
         arch: arch.into(),
         uptime_secs: uptime_secs().unwrap_or_default(),
+        load_avg: crate::load_average(),
         cpu: CpuInfo {
             model_name: sysctl_string(c"machdep.cpu.brand_string")
                 .unwrap_or_else(|| format!("Unknown {arch} CPU")),
@@ -76,6 +77,7 @@ pub(super) fn fingerprint(workdir: &Path) -> SystemFingerprint {
                 .value()
                 .filter(|&hz| hz >= 1_000_000)
                 .and_then(|hz| u32::try_from(hz / 1_000_000).ok()),
+            initial_freq_mhz: None,
             scaling_governor: "unavailable".into(),
             aes_supported: has_cpu_feature("aes"),
             virt_extensions: sysctl_u64(c"kern.hv_support").value() == Some(1),

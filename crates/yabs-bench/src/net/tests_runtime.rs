@@ -1,9 +1,13 @@
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use yabs_core::bench_model::NetworkIpFamily;
 
 fn mock_server(status: u16, stall: bool) -> (SocketAddr, std::thread::JoinHandle<()>) {
-    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    mock_server_on(TcpListener::bind(("127.0.0.1", 0)).unwrap(), status, stall)
+}
+
+fn mock_server_on(server: TcpListener, status: u16, stall: bool) -> (SocketAddr, std::thread::JoinHandle<()>) {
     let address = server.local_addr().unwrap();
     server.set_nonblocking(true).unwrap();
     let handle = std::thread::spawn(move || {
@@ -57,7 +61,7 @@ fn http_measurement(address: SocketAddr) -> NetworkBenchResult {
         offline: false,
         reduced: true,
         rtt_only: false,
-        ip_family: IpFamily::Ipv4Only,
+        ip_family: IpFamily::Auto,
         probe_timeout_ms: 300,
         iperf_secs: 1,
         iperf3_bin: None,
@@ -73,8 +77,8 @@ fn http_measurement(address: SocketAddr) -> NetworkBenchResult {
                 port_max: None,
                 url: Some(format!("http://{address}/download")),
                 upload_url: None,
-                ipv4: Some(true),
-                ipv6: Some(false),
+                ipv4: None,
+                ipv6: None,
             }],
         })),
     })
@@ -99,10 +103,26 @@ fn built_in_http_records_five_connects_and_measured_download() {
     let node = &report.nodes[0];
     assert!(node.reachable && !report.iperf3_used, "{node:?}");
     assert!(node.recv_mbps.is_some_and(|mbps| mbps > 0.0));
+    assert_eq!(node.ip_family, Some(NetworkIpFamily::Ipv4));
     let rtt = node.rtt.as_ref().unwrap();
     assert_eq!((rtt.attempts, rtt.failures), (5, 0));
     assert!(rtt.min_ms <= rtt.p50_ms && rtt.p50_ms <= rtt.p95_ms);
     assert!(rtt.jitter_ms >= 0.0);
+}
+
+#[test]
+fn http_transfer_records_the_connected_ipv6_family() {
+    let listener = match TcpListener::bind(("::1", 0)) {
+        Err(error) if error.kind() == std::io::ErrorKind::AddrNotAvailable
+            || matches!(error.raw_os_error(), Some(libc::EAFNOSUPPORT | libc::EPROTONOSUPPORT)) => return,
+        result => result.unwrap(),
+    };
+    let (address, server) = mock_server_on(listener, 200, false);
+    let report = http_measurement(address);
+    server.join().unwrap();
+    let node = &report.nodes[0];
+    assert!(node.recv_mbps.is_some_and(|mbps| mbps > 0.0));
+    assert_eq!(node.ip_family, Some(NetworkIpFamily::Ipv6));
 }
 
 #[test]
@@ -498,7 +518,7 @@ fn missing_iperf_note_survives_http_success_and_failure_but_not_rtt_only() {
     };
     // An exhausted budget prohibits public requests. The built-in planner still
     // needs to report why it could not schedule regional throughput tests.
-    let builtin = run_online(&cfg, None, Instant::now(), &mut |_| {});
+    let builtin = run_online(&cfg, None, Instant::now(), &[], &mut |_| {});
     assert!(builtin.nodes.is_empty());
     assert!(builtin.note.unwrap().contains(IPERF3_MISSING_NOTE));
 
@@ -519,20 +539,46 @@ fn missing_iperf_note_survives_http_success_and_failure_but_not_rtt_only() {
                 version: 1, nodes: vec![http, region],
             })),
         };
-        let report = run_online(&cfg, None, Instant::now() + Duration::from_secs(5), &mut |_| {});
+        let report = run_online(&cfg, None, Instant::now() + Duration::from_secs(5), &[], &mut |_| {});
         server.join().unwrap();
         let note = report.note.as_deref().unwrap();
         assert!(note.contains(IPERF3_MISSING_NOTE), "{note}");
         assert_eq!(note.contains(UNVERIFIED_NETWORK_TRANSFER), status == 503, "{note}");
         assert_eq!(report.has_throughput(), status == 200);
         cfg.rtt_only = true;
-        let report = run_online(&cfg, None, Instant::now(), &mut |_| {});
+        let report = run_online(&cfg, None, Instant::now(), &[], &mut |_| {});
         assert!(!report.note.unwrap().contains(IPERF3_MISSING_NOTE));
     }
 }
 
+#[test]
+fn http_only_does_not_connect_to_the_automatic_manifest() {
+    let manifest = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    manifest.set_nonblocking(true).unwrap();
+    let (http, server) = mock_source("HTTP-only", 200, Some(200));
+    let cfg = NetBenchConfig {
+        offline: false, reduced: true, rtt_only: false, ip_family: IpFamily::Ipv4Only,
+        probe_timeout_ms: 500, iperf_secs: 2, iperf3_bin: None, manifest: None,
+        remote_manifest_url: Some(format!("http://{}/mirrors-v1.json", manifest.local_addr().unwrap())),
+    };
+    let report = run_online(&cfg, None, Instant::now() + Duration::from_secs(5), &[http], &mut |_| {});
+    server.join().unwrap();
+    assert_eq!(report.nodes.len(), 1);
+    assert_eq!(report.nodes[0].status, "ok");
+    assert!(report.note.as_deref().unwrap().contains(IPERF3_MISSING_NOTE));
+    assert_eq!(manifest.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    assert!(serde_json::to_value(&report).unwrap().get("manifest_source").is_none());
+}
+
 fn regional_iperf_case(
     mirrors: &[&[&str]],
+    budget: Duration,
+) -> (NetworkBenchResult, Vec<u16>, Vec<u16>, Duration) {
+    regional_iperf_cases(&[("Mock region", mirrors)], budget)
+}
+
+fn regional_iperf_cases(
+    regions: &[(&str, &[&[&str]])],
     budget: Duration,
 ) -> (NetworkBenchResult, Vec<u16>, Vec<u16>, Duration) {
     use std::os::unix::fs::PermissionsExt;
@@ -551,6 +597,7 @@ done
 printf '%s\n' "$port" >> "$0.calls"
 case "$(cat "$0.$port"):$reverse" in
     ok:*|partial:no) printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}' ;;
+    slow-send:no) sleep 3; printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}' ;;
     busy:*) printf '%s\n' '{"error":"the server is busy running a test"}'; exit 1 ;;
     refused:*) printf '%s\n' '{"error":"Connection refused"}'; exit 1 ;;
     unreachable:*) printf '%s\n' 'iperf3: error - unable to connect: No route to host' >&2; exit 1 ;;
@@ -567,22 +614,24 @@ esac
     let mut nodes = Vec::new();
     let mut bound = Vec::new();
     let mut configured_ports = Vec::new();
-    for (index, modes) in mirrors.iter().copied().enumerate() {
-        let provider = ["Primary", "Backup", "Last backup"][index];
-        let listeners = test_port_pool(modes.len() as u16);
-        let port = listeners[0].local_addr().unwrap().port();
-        let last = listeners.last().unwrap().local_addr().unwrap().port();
-        for (listener, mode) in listeners.iter().zip(modes) {
-            let address = listener.local_addr().unwrap();
-            std::fs::write(program.with_extension(address.port().to_string()), mode).unwrap();
-            configured_ports.push(address.port());
+    for &(region, mirrors) in regions {
+        for (index, modes) in mirrors.iter().copied().enumerate() {
+            let provider = ["Primary", "Backup", "Last backup"][index];
+            let listeners = test_port_pool(modes.len() as u16);
+            let port = listeners[0].local_addr().unwrap().port();
+            let last = listeners.last().unwrap().local_addr().unwrap().port();
+            for (listener, mode) in listeners.iter().zip(modes) {
+                let address = listener.local_addr().unwrap();
+                std::fs::write(program.with_extension(address.port().to_string()), mode).unwrap();
+                configured_ports.push(address.port());
+            }
+            nodes.push(Node {
+                region: region.into(), provider: provider.into(), protocol: Protocol::Iperf3,
+                host: Some("127.0.0.1".into()), port: Some(port), port_max: Some(last),
+                url: None, upload_url: None, ipv4: Some(true), ipv6: Some(false),
+            });
+            bound.extend(listeners);
         }
-        nodes.push(Node {
-            region: "Mock region".into(), provider: provider.into(), protocol: Protocol::Iperf3,
-            host: Some("127.0.0.1".into()), port: Some(port), port_max: Some(last),
-            url: None, upload_url: None, ipv4: Some(true), ipv6: Some(false),
-        });
-        bound.extend(listeners);
     }
     let cfg = NetBenchConfig {
         offline: false, reduced: false, rtt_only: false, ip_family: IpFamily::Ipv4Only,
@@ -591,7 +640,7 @@ esac
         manifest: Some(ManifestSource::Inline(manifest::Manifest { version: 1, nodes })),
     };
     let started = Instant::now();
-    let report = run_online(&cfg, program.to_str(), started + budget, &mut |_| {});
+    let report = run_online(&cfg, program.to_str(), started + budget, &[], &mut |_| {});
     let elapsed = started.elapsed();
     let calls = std::fs::read_to_string(program.with_extension("calls")).unwrap_or_default()
         .lines().map(|line| line.parse().unwrap()).collect();
@@ -617,7 +666,7 @@ fn regional_iperf_retries_busy_ports_in_manifest_order_and_stops_on_success() {
 fn regional_iperf_tries_backup_after_busy_ports_or_hard_failure() {
     for (mode, attempts) in [("busy", 3), ("unreachable", 1), ("timeout", 1)] {
         let (report, ports, calls, _) =
-            regional_iperf_case(&[&[mode; 3], &["ok"]], Duration::from_secs(20));
+            regional_iperf_case(&[&[mode; 3], &["ok"], &["ok"]], Duration::from_secs(20));
         assert_eq!(&calls[..attempts], &ports[..attempts], "{mode}");
         assert_eq!(&calls[attempts..], [ports[3], ports[3]], "{mode}");
         let node = &report.nodes[0];
@@ -682,6 +731,35 @@ fn regional_iperf_deadline_cuts_a_stalled_process_and_skips_remaining_mirrors() 
 }
 
 #[test]
+fn third_iperf_mirror_and_next_region_get_both_directions_after_two_timeouts() {
+    let budget = REGION_CAP + LATER_REGION_RESERVE;
+    let (report, ports, calls, elapsed) = regional_iperf_cases(
+        &[("US-East", &[&["stall"], &["stall"], &["ok"]]), ("US-West", &[&["ok"]])],
+        budget,
+    );
+    assert_eq!(calls, [ports[0], ports[1], ports[2], ports[2], ports[3], ports[3]]);
+    assert_eq!(report.nodes.len(), 2);
+    for (node, mirrors, port) in [(&report.nodes[0], 3, ports[2]), (&report.nodes[1], 1, ports[3])] {
+        assert_eq!((node.status.as_str(), node.mirrors_tried, node.port_used), ("ok", Some(mirrors), Some(port)));
+        assert_eq!((node.send_mbps, node.recv_mbps), (Some(420.0), Some(420.0)));
+    }
+    assert!(elapsed < budget, "{elapsed:?}");
+}
+
+#[test]
+fn a_complete_regional_backup_clears_the_budget_note_from_a_capped_primary() {
+    let (report, ports, calls, _) =
+        regional_iperf_case(&[&["slow-send"], &["ok"]], Duration::from_secs(15));
+    // The primary uses too much of its 8.5 s window to start a reverse run.
+    assert_eq!(calls, [ports[0], ports[1], ports[1]]);
+    assert_eq!(report.nodes.len(), 1);
+    let node = &report.nodes[0];
+    assert_eq!((node.status.as_str(), node.mirrors_tried, node.port_used), ("ok", Some(2), Some(ports[1])));
+    assert_eq!((node.send_mbps, node.recv_mbps), (Some(420.0), Some(420.0)));
+    assert!(!report.note.as_deref().unwrap().contains(BUDGET_NOTE));
+}
+
+#[test]
 fn third_iperf_mirror_gets_both_directions_after_two_forward_process_timeouts() {
     let (report, ports, calls, elapsed) =
         regional_iperf_case(&[&["stall"], &["stall"], &["ok"]], REGION_CAP);
@@ -743,6 +821,7 @@ printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}'
         assert_eq!(measured.status, "ok");
         assert_eq!(measured.host, "localhost");
         assert!(measured.rtt_ms.is_some());
+        assert_eq!(measured.ip_family, Some(NetworkIpFamily::from(address.parse::<std::net::IpAddr>().unwrap())));
         let args = std::fs::read_to_string(program.with_extension("args")).unwrap();
         let expected = format!("{flag} {address} {port} 3");
         assert_eq!(args.lines().collect::<Vec<_>>(), [&expected, &expected]);

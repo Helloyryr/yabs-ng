@@ -8,7 +8,9 @@
   Isolation         : SharedLightweight (Thread affinity is unavailable on this
                       platform) │ Overhead: 0.0412%
   Kernel / OS       : 24.1.0 (aarch64) │ macOS 15.1
-  Available RAM     : 512.0 MiB
+  Memory            : Total RAM 24.00 GiB │ Avail RAM 512.0 MiB │ Swap 0 B
+  Disk workdir      : Total N/A │ Avail 6.00 GiB │ FS N/A
+  Uptime            : 1d 0h 0m │ Load (1/5/15m) N/A
   Linux telemetry   : N/A on macOS (cgroup, PSI, host steal, cpufreq, KSM, balloon)
   Mitigations       : unavailable
   Host              : [REDACTED_HOST] │ offline/none

@@ -14,6 +14,32 @@ class WriterContractTest(unittest.TestCase):
         self.schema = read_json(ROOT / "schema/yabs-report-1.schema.json")
         self.report = read_json(ROOT / "schema/fixtures/macos-arm64.json")
 
+    def test_parity_observations_are_optional_and_declared(self):
+        report = read_json(ROOT / "crates/yabs-core/tests/compat_fixtures/v092-http-no-iperf.json")
+        validator = Draft7Validator(self.schema)
+        validator.validate(report)
+        system = report["system"]
+        system["load_avg"] = [0.1, 0.2, 0.3]
+        system["cpu"]["initial_freq_mhz"] = 2400
+        system["storage"].update(workdir_total_bytes=20_000_000, workdir_fs_type="overlay")
+        report["disk"]["idle_io_psi_pct"] = {"state": "measured", "value": 0.5}
+        node = report["network"]["nodes"][0]
+        for family in ("ipv4", "ipv6"):
+            node["ip_family"] = family
+            validator.validate(report)
+            check_declared_fields(report, self.schema)
+        for parent, key, invalid in [
+            (node, "ip_family", "::1"),
+            (system, "load_avg", [0.1, 0.2]),
+            (system["storage"], "workdir_total_bytes", -1),
+            (report["disk"]["idle_io_psi_pct"], "value", 101),
+        ]:
+            with self.subTest(key=key):
+                original = parent[key]
+                parent[key] = invalid
+                self.assertFalse(validator.is_valid(report))
+                parent[key] = original
+
     def test_readers_accept_extensions_but_writers_require_declarations(self):
         for key, parent in [
             ("experimental", lambda report: report),

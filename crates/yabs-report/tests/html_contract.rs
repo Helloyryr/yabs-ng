@@ -1,5 +1,5 @@
 use yabs_core::bench_model::{
-    CpuMethod, DiskLatencyProbe, NetworkBenchResult, NetworkNodeProbe, NetworkTransferFailure,
+    CpuMethod, DiskLatencyProbe, NetworkBenchResult, NetworkIpFamily, NetworkNodeProbe, NetworkTransferFailure,
     ReportV1, StageExecution, StageState,
 };
 use yabs_core::metric::{Metric, UnavailReason};
@@ -21,6 +21,26 @@ fn audit_formats(report: &ReportV1) -> [String; 3] {
 
 fn linux_report() -> ReportV1 {
     serde_json::from_str(include_str!("../../../schema/fixtures/linux-kvm.json")).unwrap()
+}
+
+#[test]
+fn html_reports_disk_totals_and_observed_network_family() {
+    let mut report = linux_report();
+    let first = &mut report.disk.blocks[0];
+    first.read_bw_mbps = 100.0;
+    first.write_bw_mbps = 150.0;
+    first.read_iops = 20_000.0;
+    first.write_iops = 30_000.0;
+    report.disk.idle_io_psi_pct = Some(Metric::Measured(0.2));
+    report.disk.psi_io_some_pct = Metric::Measured(50.4);
+    report.system.storage.workdir_fs_type = Some("ext4".into());
+    report.system.load_avg = Some([0.1, 0.2, 0.3]);
+    report.network.nodes[0].ip_family = Some(NetworkIpFamily::Ipv6);
+    let html = render_html(&report);
+    assert!(html.contains("Total (IOPS)") && html.contains("250.00 MB/s (50.0k)"));
+    assert!(html.contains("<th>IP</th>") && html.contains("<td>v6</td>"));
+    assert!(html.contains("Idle I/O PSI 0.2% · During disk test 50.4%"));
+    assert!(html.contains("FS ext4") && html.contains("0.10 / 0.20 / 0.30"));
 }
 
 #[test]
@@ -193,7 +213,7 @@ fn network_failover_keeps_protocol_and_direction_labels_consistent_in_all_format
 }
 
 #[test]
-fn hybrid_reports_keep_protocols_and_spaced_columns_when_all_iperf_nodes_fail() {
+fn hybrid_reports_keep_protocols_and_aligned_columns_when_all_iperf_nodes_fail() {
     let mut report = linux_report();
     report.network = NetworkBenchResult {
         nodes: vec![NetworkNodeProbe {
@@ -231,10 +251,11 @@ fn hybrid_reports_keep_protocols_and_spaced_columns_when_all_iperf_nodes_fail() 
             let table = network.split_once("▸ FINAL VERDICT").unwrap().0;
             let rows: Vec<_> = table.lines().filter(|line| line.contains('│')).collect();
             assert_eq!(rows.len(), 7);
-            assert!(rows[0].contains("│ Provider"), "{table}");
-            assert!(table.contains("─┼─"));
+            let headers: Vec<_> = rows[0].split('│').map(str::trim).collect();
+            assert_eq!(headers, ["Region", "Provider", "IP", "Send", "Recv", "Retr", "RTT", "Status"]);
+            assert!(table.contains('┼'));
             assert!(rows.iter().all(|line| yabs_report::style::visible_width(line) <= 88));
-            assert!(rows.iter().any(|line| line.contains("EU-West") && line.ends_with("│ failed")));
+            assert!(rows.iter().any(|line| line.contains("EU-West") && line.rsplit('│').next().unwrap().trim() == "failed"));
             assert!(!table.contains("transfer failed"));
         }
         assert!(html.contains("Net-Hybrid") && html.contains("<td>failed</td>"));

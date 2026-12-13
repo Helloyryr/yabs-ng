@@ -20,7 +20,6 @@ use yabs_pal::storage::{is_tmpfs, DiskSpace};
 
 #[cfg(target_os = "linux")]
 use crate::cmd::{command_exists, run_with_timeout};
-#[cfg(target_os = "linux")]
 use crate::uring;
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::OpenOptionsExt;
@@ -180,16 +179,39 @@ pub fn run_disk_with_updates(
     let mut snapshot = disk_unavailable(profile.actual_mib, "Disk preparation did not complete".into());
     snapshot.adaptive_profile = Some(profile.clone());
     update(snapshot, None);
-    let mut result = run_selected_engine(&run_cfg, workdir, slow, buffered, &mut |mut partial, limit| {
-        partial.adaptive_profile = Some(profile.clone());
-        update(partial, limit);
-    });
+    let mut result = run_selected_engine(
+        &run_cfg, workdir, slow, buffered, EngineProbes::system(),
+        &mut |mut partial, limit| {
+            partial.adaptive_profile = Some(profile.clone());
+            update(partial, limit);
+        },
+    );
     result.adaptive_profile = Some(profile);
     result
 }
 
+struct EngineProbes {
+    #[cfg(target_os = "linux")]
+    fio_on_path: fn() -> bool,
+    native_uring: Option<fn() -> Result<(), uring::UringFailure>>,
+}
+
+impl EngineProbes {
+    fn system() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            fio_on_path: || command_exists("fio"),
+            #[cfg(target_os = "linux")]
+            native_uring: Some(uring::probe),
+            #[cfg(not(target_os = "linux"))]
+            native_uring: None,
+        }
+    }
+}
+
 fn run_selected_engine(
     cfg: &DiskBenchConfig, workdir: &Path, slow: bool, buffered: bool,
+    probes: EngineProbes,
     update: &mut impl FnMut(DiskBenchResult, Option<u64>),
 ) -> DiskBenchResult {
     #[cfg(target_os = "linux")]
@@ -198,7 +220,7 @@ fn run_selected_engine(
             .fio_bin
             .as_deref()
             .filter(|s| !s.is_empty())
-            .or_else(|| if command_exists("fio") { Some("fio") } else { None });
+            .or_else(|| (probes.fio_on_path)().then_some("fio"));
         if let Some(cmd) = fio_cmd {
             let path = workdir.join("fio.bin");
             if let Some(fio_res) = run_fio_benchmark(cfg, cmd, &path, update) {
@@ -210,7 +232,7 @@ fn run_selected_engine(
     #[cfg(not(target_os = "linux"))]
     let _ = &cfg.fio_bin;
 
-    run_native_disk_benchmark(cfg, &workdir.join("native.bin"), slow, buffered, update)
+    run_native_disk_benchmark(cfg, &workdir.join("native.bin"), slow, buffered, probes.native_uring, update)
 }
 
 #[cfg(target_os = "linux")]
@@ -276,6 +298,7 @@ fn run_fio_benchmark(
         test_file_size_mb: file_size_mb,
         direct_io_requested: true,
         direct_io_effective: true,
+        idle_io_psi_pct: None,
         psi_io_some_pct: Metric::default(),
         skipped_reason: None,
         blocks: Vec::new(),
@@ -436,6 +459,7 @@ pub fn disk_unavailable(file_size_mb: u64, reason: String) -> DiskBenchResult {
         test_file_size_mb: file_size_mb,
         direct_io_requested: true,
         direct_io_effective: false,
+        idle_io_psi_pct: None,
         psi_io_some_pct: Metric::Unavailable(UnavailReason::NotApplicable),
         skipped_reason: Some(reason),
         blocks: Vec::new(),
@@ -445,6 +469,7 @@ pub fn disk_unavailable(file_size_mb: u64, reason: String) -> DiskBenchResult {
 
 fn run_native_disk_benchmark(
     cfg: &DiskBenchConfig, test_path: &Path, slow: bool, buffered: bool,
+    probe_uring: Option<fn() -> Result<(), uring::UringFailure>>,
     update: &mut impl FnMut(DiskBenchResult, Option<u64>),
 ) -> DiskBenchResult {
     let file_size_mb = cfg.file_size_mb.max(4);
@@ -478,14 +503,12 @@ fn run_native_disk_benchmark(
     let dur = Duration::from_secs(cfg.secs_per_block_size.max(1));
 
     // 优先尝试 Linux 原生 io_uring 高队列引擎；不可用时无缝回退至多线程并发 pread/pwrite
-    #[cfg(target_os = "linux")]
-    let uring_probe = direct_effective.then(uring::probe);
+    let uring_probe = probe_uring.filter(|_| direct_effective).map(|probe| probe());
     #[cfg(target_os = "linux")]
     let mut use_uring = matches!(uring_probe, Some(Ok(())));
+    let engine_fallback_reason = uring_probe.and_then(Result::err).map(|reason| reason.to_string());
     #[cfg(target_os = "linux")]
-    let mut engine_fallback_reason = uring_probe.and_then(Result::err).map(|reason| reason.to_string());
-    #[cfg(not(target_os = "linux"))]
-    let engine_fallback_reason = None;
+    let mut engine_fallback_reason = engine_fallback_reason;
 
     let mut blocks = Vec::new();
     let mut latency_4k = Vec::new();
@@ -592,6 +615,7 @@ fn native_report(file_size_mb: u64, direct_effective: bool, blocks: Vec<DiskBloc
         test_file_size_mb: file_size_mb,
         direct_io_requested: true,
         direct_io_effective: direct_effective,
+        idle_io_psi_pct: None,
         psi_io_some_pct: psi_io_pct,
         skipped_reason,
         blocks,
@@ -1155,6 +1179,45 @@ mod tests {
         assert!(res.skipped_reason.is_none());
         assert_eq!(res.blocks.len(), 4);
         assert!(res.blocks[0].read_iops + res.blocks[0].write_iops > 0.0);
+    }
+
+    #[test]
+    fn absent_fio_and_unsupported_uring_use_native_direct_threads() {
+        type Probe = fn() -> Result<(), uring::UringFailure>;
+        fn unsupported(errno: i32) -> Result<(), uring::UringFailure> {
+            Err(uring::UringFailure::Initialization(std::io::Error::from_raw_os_error(errno)))
+        }
+        let failures: [(&str, Probe); 2] = [
+            ("ENOSYS", || unsupported(libc::ENOSYS)),
+            ("EPERM", || unsupported(libc::EPERM)),
+        ];
+        for (errno, probe) in failures {
+            let cfg = DiskBenchConfig {
+                workdir: std::env::temp_dir(), seed: 0x5941_4253, file_size_mb: 8,
+                explicit_size: true, audit: true, max_size_mib: None, estimate: None,
+                iodepth: 32, secs_per_block_size: 1, force_native: false, fio_bin: None,
+            };
+            let workspace = DiskWorkdir::new(&cfg.workdir).unwrap();
+            let path = workspace.path().to_owned();
+            let probes = EngineProbes {
+                #[cfg(target_os = "linux")]
+                fio_on_path: || false,
+                native_uring: Some(probe),
+            };
+            let result = run_selected_engine(&cfg, &path, false, false, probes, &mut |_, _| {});
+            assert_eq!(result.engine_fallback_reason.as_deref(), Some(format!("io_uring initialization failed: {errno}").as_str()));
+            assert_eq!(result.result_engine(), "native-direct-mt (incompressible-chacha8)");
+            assert!(result.direct_io_effective);
+            assert_eq!(result.blocks.len(), 4);
+            assert!(result.blocks.iter().all(|block| {
+                block.engine_tier == Some(DiskEngineTier::NativeMt)
+                    && block.read_iops > 0.0 && block.write_iops > 0.0
+                    && block.latency_p50_ms.is_finite() && block.latency_p99_ms >= block.latency_p50_ms
+            }));
+            assert!(!path.join("fio.bin").exists());
+            drop(workspace);
+            assert!(!path.exists());
+        }
     }
 
     #[test]

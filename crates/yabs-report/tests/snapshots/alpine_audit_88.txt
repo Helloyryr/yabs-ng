@@ -7,7 +7,11 @@
   Binary SHA256     : 088570f3111122223333444455556666777788889999aaaabbbbccccdddd572b
   Isolation         : StrictPinned (Harness CPU 3, Workload 3 cores) │ Overhead: 0.0412%
   Kernel / OS       : 6.8.0-151-generic (aarch64) │ alpine
-  Cgroup Quota      : no CPU quota (cpuset 0-3) │ Mem 8.00 GiB (Avail 4.35 GiB)
+  Memory            : Total RAM 7.76 GiB │ Avail RAM 264.8 MiB │ Swap 0 B
+  Disk workdir      : Total 9.80 GiB │ Avail 6.00 GiB │ FS ext4
+  Uptime            : 1d 0h 0m │ Load (1/5/15m) 0.12 / 0.18 / 0.24
+  Cgroup Quota      : no CPU quota (cpuset 0-3)
+                      Mem 8.00 GiB (effective avail 4.35 GiB)
   Governor/NUMA     : schedutil │ NUMA [0]
   Mitigations       : 6 mitigated, 1 vuln [mmio_stale_data]
   Host              : [REDACTED_HOST] │ 80.96.45.0/24
@@ -27,7 +31,7 @@
 
 ▸ CPU BENCHMARK & STABILITY TELEMETRY (30.0s Seeded Deterministic Suite)
   Processor         : ARM Neoverse N2 (Hetzner CAX / Cobalt) (4 logical available)
-                      AES ✔ · NEON ✔ · SVE ✔ · CRC32 ✔
+                      3000 MHz max │ AES ✔ · NEON ✔ · SVE ✔ · CRC32 ✔
   Score             : Single-Core 1850.4 │ Multi-Core 4920.8 (3T) [Native Index · AVX2]
                       2.66x scaling
   Sustained         : P50 4810.2 │ P95 floor 4120.5 (14.3% below P50)
@@ -47,16 +51,18 @@
                       THP advice accepted │ PMD THP 32.0 MiB → 96.0 MiB
 
 ▸ DISK I/O (native-direct-mt (incompressible-chacha8))
-  Profile           : QD=32x2 (64, io_uring) │ 2048 MiB │ Direct-IO ON │ System I/O PSI
-                      15.6% (during disk test) │ Fallback: native-direct-mt from
-                      native-io_uring (io_uring probe skipped under container seccomp)
+  Profile           : QD=32x2 (64, io_uring) │ 50/50 randrw │ 2048 MiB │ Direct-IO ON │
+                      System I/O PSI 15.6% (during disk test) │ Fallback:
+                      native-direct-mt from native-io_uring (io_uring probe skipped
+                      under container seccomp)
+  Idle I/O PSI      : 0.2%
   4K Rand response  : QD1 P99 0.71 ms
-  Block / QD      │ Read BW (IOPS)        │ Write BW (IOPS)       │  P50 Lat │   P99 Lat
-  ────────────────┼───────────────────────┼───────────────────────┼──────────┼──────────
-  4K Rand / QD8   │ 212.07 MB/s (51.8k)   │ 212.26 MB/s (51.8k)   │  0.14 ms │   0.37 ms
-  64K Rand / QD8  │ 1.54 GB/s (22.9k)     │ 1.54 GB/s (22.9k)     │  0.32 ms │   0.97 ms
-  512K Rand / QD8 │ 2.10 GB/s (3.9k)      │ 2.08 GB/s (3.9k)      │  1.74 ms │   6.65 ms
-  1M Rand / QD4   │ 2.07 GB/s (1.9k)      │ 2.07 GB/s (1.9k)      │  3.57 ms │ 354.42 ms
+  Block / QD   │       Read (IOPS)│     Write (IOPS)│      Total (IOPS)│       P50 / P99
+  ─────────────┼──────────────────┼─────────────────┼──────────────────┼────────────────
+  4K Rand/QD8  │ 212.07MB/s(51.8k)│212.26MB/s(51.8k)│424.33MB/s(103.6k)│  0.14 / 0.37 ms
+  64K Rand/QD8 │   1.54GB/s(22.9k)│  1.54GB/s(22.9k)│   3.07GB/s(45.8k)│  0.32 / 0.97 ms
+  512K Rand/QD8│    2.10GB/s(3.9k)│   2.08GB/s(3.9k)│    4.18GB/s(7.8k)│  1.74 / 6.65 ms
+  1M Rand/QD4  │    2.07GB/s(1.9k)│   2.07GB/s(1.9k)│    4.14GB/s(3.8k)│3.57 / 354.42 ms
 
 ▸ NETWORK (Skipped in offline mode; pass --net or --full to enable)
 

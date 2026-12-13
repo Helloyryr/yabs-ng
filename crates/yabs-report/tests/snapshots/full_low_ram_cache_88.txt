@@ -9,7 +9,11 @@
                       and 256 MiB disk
   Isolation         : StrictPinned (Harness CPU 3, Workload 3 cores) │ Overhead: 0.0412%
   Kernel / OS       : 6.8.0-151-generic (aarch64) │ Ubuntu 24.04.5 LTS
-  Cgroup Quota      : CPU 4.00 vCPU (cpuset 0-3) │ Mem 8.00 GiB (Avail 248.1 MiB)
+  Memory            : Total RAM 7.76 GiB │ Avail RAM 264.8 MiB │ Swap 0 B
+  Disk workdir      : Total 9.80 GiB │ Avail 6.00 GiB │ FS ext4
+  Uptime            : 1d 0h 0m │ Load (1/5/15m) 0.12 / 0.18 / 0.24
+  Cgroup Quota      : CPU 4.00 vCPU (cpuset 0-3)
+                      Mem 8.00 GiB (effective avail 248.1 MiB)
   Governor/NUMA     : schedutil │ NUMA [0]
   Mitigations       : 6 mitigated, 1 vuln [mmio_stale_data]
   Host              : [REDACTED_HOST] │ 80.96.45.0/24
@@ -25,7 +29,7 @@
 
 ▸ CPU BENCHMARK & STABILITY TELEMETRY (8.0s Seeded Deterministic Suite)
   Processor         : ARM Neoverse N2 (Hetzner CAX / Cobalt) (4 logical available)
-                      AES ✔ · NEON ✔ · SVE ✔ · CRC32 ✔
+                      3000 MHz max │ AES ✔ · NEON ✔ · SVE ✔ · CRC32 ✔
   Score             : Single-Core 1850.4 │ Multi-Core 4920.8 (3T) [Native Index · AVX2]
                       2.66x scaling
   Sustained         : P50 4810.2 │ P95 floor 4120.5 (14.3% below P50)
@@ -40,40 +44,43 @@
   Memory plan       : Budget 1.00 GiB │ Array 64.0 MiB (2 total 128.0 MiB)
                       Array target 64.0 MiB │ DRAM target 128.0 MiB
   Cache scope       : CPU 0 │ Local LLC 16.0 MiB │ Bandwidth LLC 32.0 MiB
-  Pointer chase     : L2 128 KiB (4.12 ns) │ Range 4.07–4.17 ns │ THP advice accepted
+  Pointer chase     : L2 128 KiB (5.82 ns) │ Range 5.77–5.87 ns │ THP advice accepted
                       PMD THP 32.0 MiB → 96.0 MiB
-  Pointer chase     : LLC 2.0 MiB (21.96 ns) │ Range 21.91–22.01 ns
+  Pointer chase     : LLC 2.0 MiB (183.11 ns) │ Range 183.06–183.16 ns
                       THP advice accepted │ PMD THP 32.0 MiB → 96.0 MiB
-                      Latency step 5.33x
-  Pointer chase     : LLC 10.0 MiB (28.21 ns) │ Range 28.16–28.26 ns
+                      Latency step 31.46x (page backing may differ)
+  Pointer chase     : LLC 10.0 MiB (190.00 ns) │ Range 189.95–190.05 ns
                       THP advice accepted │ PMD THP 32.0 MiB → 96.0 MiB
 
 ▸ DISK I/O (fio (YABS-compat, incompressible))
-  Profile           : QD=32x2 (64, io_uring) │ 256 MiB │ Direct-IO ON
+  Profile           : QD=32x2 (64, io_uring) │ 50/50 randrw │ 256 MiB │ Direct-IO ON
                       System I/O PSI 15.6% (during disk test)
+  Idle I/O PSI      : 0.2%
   Disk sizing       : low-ram · 1024 → 256 MiB │ Probe write 882.1 MB/s
                       Probe read 1000 IOPS
   4K Rand response  : QD1 P99 0.71 ms
-  Block / QD      │ Read BW (IOPS)        │ Write BW (IOPS)       │  P50 Lat │   P99 Lat
-  ────────────────┼───────────────────────┼───────────────────────┼──────────┼──────────
-  4K Rand / QD8   │ 212.07 MB/s (51.8k)   │ 212.26 MB/s (51.8k)   │  0.14 ms │   0.37 ms
-  64K Rand / QD8  │ 1.54 GB/s (22.9k)     │ 1.54 GB/s (22.9k)     │  0.32 ms │   0.97 ms
-  512K Rand / QD8 │ 2.10 GB/s (3.9k)      │ 2.08 GB/s (3.9k)      │  1.74 ms │   6.65 ms
-  1M Rand / QD4   │ 2.07 GB/s (1.9k)      │ 2.07 GB/s (1.9k)      │  3.57 ms │ 354.42 ms
+  Block / QD   │       Read (IOPS)│     Write (IOPS)│      Total (IOPS)│       P50 / P99
+  ─────────────┼──────────────────┼─────────────────┼──────────────────┼────────────────
+  4K Rand/QD8  │ 212.07MB/s(51.8k)│212.26MB/s(51.8k)│424.33MB/s(103.6k)│  0.14 / 0.37 ms
+  64K Rand/QD8 │   1.54GB/s(22.9k)│  1.54GB/s(22.9k)│   3.07GB/s(45.8k)│  0.32 / 0.97 ms
+  512K Rand/QD8│    2.10GB/s(3.9k)│   2.08GB/s(3.9k)│    4.18GB/s(7.8k)│  1.74 / 6.65 ms
+  1M Rand/QD4  │    2.07GB/s(1.9k)│   2.07GB/s(1.9k)│    4.14GB/s(3.8k)│3.57 / 354.42 ms
 
 ▸ NETWORK THROUGHPUT (Failover Probe + iperf3 -P 8 Dual-Stack)
-  Region  │ Provider      │       Send │       Recv │    Retr │        RTT │ Status
-  ────────┼───────────────┼────────────┼────────────┼─────────┼────────────┼────────────
-  EU-West │ Clouvider     │     failed │   672 Mbps │    2138 │     8.5 ms │ partial
-  US-East │ Leaseweb      │   717 Mbps │   335 Mbps │   57.8k │    78.5 ms │ ok
-  AP-East │ Leaseweb      │   323 Mbps │    20 Mbps │    8978 │   191.2 ms │ ok
+  Region  │ Provider     │ IP   │      Send │      Recv │   Retr │       RTT │ Status
+  ────────┼──────────────┼──────┼───────────┼───────────┼────────┼───────────┼──────────
+  EU-West │ Clouvider    │ --   │    failed │  672 Mbps │   2138 │    8.5 ms │ partial
+  US-East │ Leaseweb     │ --   │  717 Mbps │  335 Mbps │  57.8k │   78.5 ms │ ok
+  AP-East │ Leaseweb     │ --   │  323 Mbps │   20 Mbps │   8978 │  191.2 ms │ ok
 
 ▸ FINAL VERDICT
   ╭────────────────────────────────────────────────────────────────────────────────────╮
   │ SCORECARD : CPU [A · PASS] │ MEM [- · WATCH] │ DISK [A · PASS] │ NET [B · PASS]    │
   │ PROFILE   : Mid-Range · [WATCH] Partial verification (memory ungraded)             │
-  │ Note 1    : Memory bandwidth is ungraded because cache bypass could not be         │
-  │             verified                                                               │
+  │ Note 1    : Memory bandwidth is ungraded (memory budget 63.9 MiB < DRAM target     │
+  │             64.0 MiB)                                                              │
+  │ Note 2    : Disk tested with reduced 256 MiB low-RAM footprint (host cache may     │
+  │             contribute)                                                            │
   │ Advice    : Web apps (review Notes above for unverified subsystems)                │
   ╰────────────────────────────────────────────────────────────────────────────────────╯
 

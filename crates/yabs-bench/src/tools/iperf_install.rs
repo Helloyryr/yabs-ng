@@ -26,8 +26,21 @@ fn system_program(name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-pub(super) fn usable_iperf3() -> Option<PathBuf> {
-    usable_iperf3_until(Instant::now() + VERSION_TIME)
+pub(super) fn usable_iperf3(path_only: bool) -> Option<PathBuf> {
+    if path_only {
+        which_program("iperf3").filter(|path| valid_iperf3(path, VERSION_TIME))
+    } else {
+        usable_iperf3_until(Instant::now() + VERSION_TIME)
+    }
+}
+
+pub(super) fn valid_iperf3(path: &Path, timeout: Duration) -> bool {
+    !timeout.is_zero()
+        && run_with_timeout(&path.to_string_lossy(), &["--version"], timeout).is_ok_and(|output| {
+            output.success && [output.stdout, output.stderr].iter().any(|text| {
+                text.lines().any(|line| line.starts_with("iperf 3.") || line.starts_with("iperf3 "))
+            })
+        })
 }
 
 fn usable_iperf3_until(deadline: Instant) -> Option<PathBuf> {
@@ -39,20 +52,7 @@ fn usable_iperf3_until(deadline: Instant) -> Option<PathBuf> {
         .chain(system_program("iperf3").filter(|path| Some(path) != path_candidate.as_ref()))
         .chain(["/opt/homebrew/bin/iperf3", "/usr/local/bin/iperf3"].map(PathBuf::from))
         .filter(|path| path.is_file())
-        .find(|path| {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            !remaining.is_zero()
-                && run_with_timeout(&path.to_string_lossy(), &["--version"], remaining).is_ok_and(
-                    |output| {
-                        output.success
-                            && [output.stdout, output.stderr].iter().any(|text| {
-                                text.lines().any(|line| {
-                                    line.starts_with("iperf 3.") || line.starts_with("iperf3 ")
-                                })
-                            })
-                    },
-                )
-        })
+        .find(|path| valid_iperf3(path, deadline.saturating_duration_since(Instant::now())))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

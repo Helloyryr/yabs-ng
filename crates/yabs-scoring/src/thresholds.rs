@@ -10,6 +10,8 @@ pub const DISK_LOW_QUEUE_P99_WARN_MS: f64 = 20.0;
 pub const NET_RTT_WATCH_MS: f64 = 220.0;
 pub const NET_RETR_WATCH: u64 = 2_000;
 pub const NET_RETR_WARN: u64 = 15_000;
+pub const NET_RETR_GRADE_LIMIT: u64 = 20_000;
+pub const NET_SLOW_REGIONAL_MBPS: f64 = 50.0;
 
 // Native v2 grade floors in ascending order, C through S+.
 const NATIVE_V2_GRADE_FLOORS: [f64; 5] = [850.0, 1100.0, 1450.0, 2150.0, 3500.0];
@@ -132,7 +134,7 @@ pub fn disk_grade(effective_iodepth: usize, iops: f64, bw1m: f64) -> Grade {
     }
 }
 
-/// iperf3 使用区域中位数定级，并按节点完整性封顶
+/// Grade the best valid path throughput, with a cap for incomplete observations.
 pub fn net_iperf3_grade(
     basis_mbps: f64,
     total_nodes: usize,

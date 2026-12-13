@@ -45,7 +45,7 @@ pub(super) fn assemble(
         "[WATCH] Partial verification (unoptimized CPU build)".into()
     } else if !watches.is_empty() {
         "[WATCH] Usable with Caveats".into()
-    } else if ctx.mem_measurement_incomplete {
+    } else if ctx.mem_ungraded.is_some() {
         "[WATCH] Partial verification (memory ungraded)".into()
     } else if has_watches {
         "[WATCH] Partial verification".into()

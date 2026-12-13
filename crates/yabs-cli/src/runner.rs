@@ -303,14 +303,12 @@ fn run(args: RunArgs) -> RunOutcome {
     let cpu_window = gb.map_or(effective_single_secs + effective_cpu_secs, |_| {
         gb_timeout.clamp(120, 86_400) + 10
     });
-    let install_window = (need_iperf3 && auto_install).then(|| {
-        budget.remaining().saturating_sub(benchmark_reserve(
-            cpu_window,
-            memory_enabled,
-            !preflight.skip_disk,
-            effective_net,
-        ))
-    });
+    let iperf3_window = budget.remaining().saturating_sub(benchmark_reserve(
+        cpu_window,
+        memory_enabled,
+        !preflight.skip_disk,
+        effective_net,
+    ));
     let resolved_tools = resolve_external_tools(&ToolResolveConfig {
         fetch_missing: fetch_tools,
         offline: offline_net,
@@ -324,7 +322,8 @@ fn run(args: RunArgs) -> RunOutcome {
             && !disk_tmpfs
             && !force_native_disk,
         need_iperf3,
-        iperf3_install_window: install_window,
+        iperf3_window,
+        auto_install_iperf3: auto_install,
     });
     preflight.notes.extend(resolved_tools.notes.clone());
     let low_ram_full = full && preflight.cpu_engine == "native_lite";
@@ -560,7 +559,7 @@ fn run(args: RunArgs) -> RunOutcome {
         result.unavailable_reason = Some(UnavailReason::BudgetExceeded);
         result
     } else if let Ok(workspace) = DiskWorkdir::new(&disk_workdir) {
-        with_disk_pressure(|| {
+        with_disk_pressure(budget.remaining().min(crate::stage::disk_stage_window(disk_t0.elapsed(), extended_disk)), || {
             progress("[4/5] Probing storage and running adaptive disk I/O...");
             let estimate = budget
                 .execute_window(

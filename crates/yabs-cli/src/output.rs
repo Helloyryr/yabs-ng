@@ -3,6 +3,7 @@ use crate::share::{ShareMode, ShareRequest, ShareResult};
 use std::borrow::Cow;
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -74,6 +75,8 @@ pub fn emit_run_outputs(
         None
     };
 
+    let token_directory = effective_json_path.as_deref().and_then(Path::parent)
+        .map_or_else(|| cwd.to_owned(), |path| cwd.join(path));
     if let Some(jpath) = effective_json_path {
         if let Err(e) = fs::write(&jpath, &json_payload) {
             eprintln!("\nfailed to write JSON report to {:?}: {e}", jpath);
@@ -195,18 +198,62 @@ pub fn emit_run_outputs(
     if shared_copy {
         status.push_str("  Shared copy redacted\n");
     }
+    if let Some(token) = delete_token {
+        // The report path may spell the working directory through a symlink.
+        // Normalize both before deriving the short terminal path.
+        let token_directory = token_directory.canonicalize().unwrap_or(token_directory);
+        let path = token_directory.join(format!("yabs-ng-{stamp}-{}.delete-token", std::process::id()));
+        match write_delete_token(&path, &token) {
+            Ok(()) => {
+                let canonical_cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
+                let display = path.strip_prefix(&canonical_cwd).unwrap_or(&path);
+                status.push_str(&render_share_status(
+                    "Delete token file",
+                    &format!("{} (chmod 600, keep private)", display.to_string_lossy().escape_default()),
+                    share_render_opts,
+                ));
+            }
+            Err(error) => eprintln!("[yabs-ng] Could not save the delete token to {path:?}: {error}"),
+        }
+    }
     if opts.pure_json_stdout {
         eprint!("{status}");
     } else {
         print!("{status}");
         let _ = io::stdout().flush();
     }
-    if let Some(token) = delete_token {
-        eprint!(
-            "{}",
-            render_share_status("Delete token (keep private)", &token, share_render_opts)
-        );
-    }
-
     RunOutcome::Committed(exit_code)
+}
+
+fn write_delete_token(path: &Path, token: &str) -> io::Result<()> {
+    // Exclusive creation protects existing keys and refuses symlinks. The file
+    // starts private, even before writing or normalizing a restrictive umask.
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    let written = (|| {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        writeln!(file, "{token}")?;
+        file.sync_all()
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_token_file_refuses_to_overwrite_an_existing_path() {
+        use std::os::unix::fs::symlink;
+
+        let dir = yabs_bench::cmd::TempDirGuard::new("yabs-delete-token-test").unwrap();
+        let target = dir.path().join("report.json");
+        let link = dir.path().join("test.delete-token");
+        fs::write(&target, "report").unwrap();
+        symlink(&target, &link).unwrap();
+        assert_eq!(write_delete_token(&link, "private").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(target).unwrap(), "report");
+    }
 }

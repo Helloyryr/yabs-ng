@@ -2,7 +2,9 @@ use super::manifest::{decode_limited, Manifest, MAX_MANIFEST};
 use super::{Dialer, NodeFailure};
 use crate::prng::ChaCha8Rng;
 use std::io::{self, Read};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use yabs_core::bench_model::NetworkIpFamily;
 
 const TRANSFER_LIMIT: u64 = 32 * 1024 * 1024;
 
@@ -67,12 +69,13 @@ pub(super) fn read_manifest_limited(
     decode_limited(response.body_mut().as_reader(), limit)
 }
 
-pub(super) fn download(url: &str, timeout: Duration, dialer: &Dialer) -> Result<f64, NodeFailure> {
+pub(super) fn download(url: &str, timeout: Duration, dialer: &Dialer) -> Result<(f64, Option<NetworkIpFamily>), NodeFailure> {
     if timeout.is_zero() || crate::cmd::is_aborted() {
         return Err(NodeFailure::Timeout);
     }
     let start = Instant::now();
-    let mut response = agent(timeout, dialer)
+    let peer = Arc::new(Mutex::new(None));
+    let mut response = agent(timeout, &dialer.recording_peer(peer.clone()))
         .get(url)
         .header("Accept-Encoding", "identity")
         .header("Range", format!("bytes=0-{}", TRANSFER_LIMIT - 1))
@@ -102,10 +105,11 @@ pub(super) fn download(url: &str, timeout: Duration, dialer: &Dialer) -> Result<
             }
         }
     }
-    throughput(bytes, start)
+    let family = *peer.lock().unwrap();
+    Ok((throughput(bytes, start)?, family))
 }
 
-pub(super) fn upload(url: &str, timeout: Duration, dialer: &Dialer) -> Result<f64, NodeFailure> {
+pub(super) fn upload(url: &str, timeout: Duration, dialer: &Dialer) -> Result<(f64, Option<NetworkIpFamily>), NodeFailure> {
     if timeout.is_zero() || crate::cmd::is_aborted() {
         return Err(NodeFailure::Timeout);
     }
@@ -126,7 +130,8 @@ pub(super) fn upload(url: &str, timeout: Duration, dialer: &Dialer) -> Result<f6
         }
     }
     let start = Instant::now();
-    let response = agent(timeout, dialer)
+    let peer = Arc::new(Mutex::new(None));
+    let response = agent(timeout, &dialer.recording_peer(peer.clone()))
         .post(url)
         .header("Content-Type", "application/octet-stream")
         .header("Content-Length", UPLOAD_BYTES.to_string())
@@ -136,7 +141,8 @@ pub(super) fn upload(url: &str, timeout: Duration, dialer: &Dialer) -> Result<f6
     if bytes != UPLOAD_BYTES as u64 {
         return Err(NodeFailure::NodeUnreachable);
     }
-    throughput(bytes, start)
+    let family = *peer.lock().unwrap();
+    Ok((throughput(bytes, start)?, family))
 }
 
 fn throughput(bytes: u64, start: Instant) -> Result<f64, NodeFailure> {
