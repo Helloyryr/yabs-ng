@@ -63,6 +63,7 @@ fn run(args: RunArgs) -> RunOutcome {
         simple,
         audit,
         ascii,
+        width,
         net,
         offline,
         no_auto_install,
@@ -726,6 +727,7 @@ fn run(args: RunArgs) -> RunOutcome {
                 TerminalView::Auto
             },
             ascii,
+            width,
             color,
             fail_on_downgrade,
             show_progress,

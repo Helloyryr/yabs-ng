@@ -5,6 +5,8 @@ use yabs_core::bench_model::DiskBlockResult;
 pub enum UringOutcome {
     Completed(DiskBlockResult),
     Failed(UringFailure),
+    /// The ring has been closed, but the kernel may still hold the old file
+    /// and request buffers. Any fallback must use a fresh inode.
     TeardownPending,
 }
 

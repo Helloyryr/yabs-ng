@@ -51,10 +51,10 @@
                       THP advice accepted │ PMD THP 32.0 MiB → 96.0 MiB
 
 ▸ DISK I/O (native-direct-mt (incompressible-chacha8))
-  Profile           : QD=32x2 (64, io_uring) │ 50/50 randrw │ 2048 MiB │ Direct-IO ON │
-                      System I/O PSI 15.6% (during disk test) │ Fallback:
-                      native-direct-mt from native-io_uring (io_uring initialization
-                      failed: EPERM)
+  Profile           : QD=32x2 (64, io_uring) │ 50/50 randrw │ 2048 MiB │ Direct-IO ON
+                      System I/O PSI 15.6% (during disk test)
+  Engine note       : Fallback: native-direct-mt from native-io_uring (io_uring
+                      initialization failed: EPERM)
   Idle I/O PSI      : 0.2%
   4K Rand response  : QD1 P99 0.71 ms
   Block / QD   │       Read (IOPS)│     Write (IOPS)│      Total (IOPS)│       P50 / P99

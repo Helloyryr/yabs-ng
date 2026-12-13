@@ -17,7 +17,10 @@ fn narrow_share_status_keeps_url_intact_and_wraps_the_token_file_hint() {
     );
     let filename = "yabs-ng-20261213-123.delete-token";
     let hint = render_share_status("Delete token file", &format!("{filename} (chmod 600, keep private)"), options);
-    assert!(hint.lines().any(|line| line.contains(filename)));
+    let mut lines = hint.lines();
+    let first = lines.next().unwrap();
+    let indent = first.find(':').unwrap() + 2;
+    assert!(lines.all(|line| line.starts_with(&" ".repeat(indent))));
     assert!(hint.lines().all(|line| visible_width(line) <= 40));
     let unavailable = render_share_status(
         "Share URL",

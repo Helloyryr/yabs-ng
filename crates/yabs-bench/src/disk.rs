@@ -190,10 +190,13 @@ pub fn run_disk_with_updates(
     result
 }
 
+type UringRun = fn(&File, u64, (&str, usize), u64, &[u8], usize, Duration) -> uring::UringOutcome;
+
 struct EngineProbes {
     #[cfg(target_os = "linux")]
     fio_on_path: fn() -> bool,
     native_uring: Option<fn() -> Result<(), uring::UringFailure>>,
+    run_uring: Option<UringRun>,
 }
 
 impl EngineProbes {
@@ -205,6 +208,10 @@ impl EngineProbes {
             native_uring: Some(uring::probe),
             #[cfg(not(target_os = "linux"))]
             native_uring: None,
+            #[cfg(target_os = "linux")]
+            run_uring: Some(uring::run_uring_mixed_random_rw),
+            #[cfg(not(target_os = "linux"))]
+            run_uring: None,
         }
     }
 }
@@ -232,7 +239,7 @@ fn run_selected_engine(
     #[cfg(not(target_os = "linux"))]
     let _ = &cfg.fio_bin;
 
-    run_native_disk_benchmark(cfg, &workdir.join("native.bin"), slow, buffered, probes.native_uring, update)
+    run_native_disk_benchmark(cfg, &workdir.join("native.bin"), slow, buffered, probes, update)
 }
 
 #[cfg(target_os = "linux")]
@@ -469,7 +476,7 @@ pub fn disk_unavailable(file_size_mb: u64, reason: String) -> DiskBenchResult {
 
 fn run_native_disk_benchmark(
     cfg: &DiskBenchConfig, test_path: &Path, slow: bool, buffered: bool,
-    probe_uring: Option<fn() -> Result<(), uring::UringFailure>>,
+    probes: EngineProbes,
     update: &mut impl FnMut(DiskBenchResult, Option<u64>),
 ) -> DiskBenchResult {
     let file_size_mb = cfg.file_size_mb.max(4);
@@ -480,7 +487,7 @@ fn run_native_disk_benchmark(
     let mut rng = ChaCha8Rng::new(cfg.seed, 0xD15C_0001);
     rng.fill_bytes(&mut pool);
 
-    let (file, direct_effective) = match create_incompressible_file(test_path, file_bytes, &pool, buffered) {
+    let (mut file, mut direct_effective) = match create_incompressible_file(test_path, file_bytes, &pool, buffered) {
         Ok(pair) => pair,
         Err(err) => {
             return disk_unavailable(
@@ -503,12 +510,9 @@ fn run_native_disk_benchmark(
     let dur = Duration::from_secs(cfg.secs_per_block_size.max(1));
 
     // 优先尝试 Linux 原生 io_uring 高队列引擎；不可用时无缝回退至多线程并发 pread/pwrite
-    let uring_probe = probe_uring.filter(|_| direct_effective).map(|probe| probe());
-    #[cfg(target_os = "linux")]
-    let mut use_uring = matches!(uring_probe, Some(Ok(())));
-    let engine_fallback_reason = uring_probe.and_then(Result::err).map(|reason| reason.to_string());
-    #[cfg(target_os = "linux")]
-    let mut engine_fallback_reason = engine_fallback_reason;
+    let uring_probe = probes.native_uring.filter(|_| direct_effective).map(|probe| probe());
+    let mut run_uring = probes.run_uring.filter(|_| matches!(uring_probe, Some(Ok(()))));
+    let mut engine_fallback_reason = uring_probe.and_then(Result::err).map(|reason| reason.to_string());
 
     let mut blocks = Vec::new();
     let mut latency_4k = Vec::new();
@@ -538,9 +542,8 @@ fn run_native_disk_benchmark(
             update(native_report(file_size_mb, direct_effective, blocks.clone(), latency_4k.clone(),
                 engine_fallback_reason.clone(), Metric::default()), Some(2500));
         }
-        #[cfg(target_os = "linux")]
-        if use_uring {
-            match uring::run_uring_mixed_random_rw(
+        if let Some(run) = run_uring {
+            match run(
                 &file, file_bytes, (label, bs), cfg.seed, &pool, qd, dur,
             ) {
                 uring::UringOutcome::Completed(res) => {
@@ -550,14 +553,31 @@ fn run_native_disk_benchmark(
                     continue;
                 }
                 uring::UringOutcome::Failed(reason) => {
-                    use_uring = false;
+                    run_uring = None;
                     engine_fallback_reason = Some(reason.to_string());
                 }
                 uring::UringOutcome::TeardownPending => {
-                    let mut partial = native_report(file_size_mb, direct_effective, blocks, latency_4k,
-                        engine_fallback_reason, Metric::default());
-                    partial.engine_fallback_reason = Some("io_uring did not finish draining requests".into());
-                    return partial;
+                    run_uring = None;
+                    let reason = "io_uring did not finish draining requests";
+                    engine_fallback_reason = Some(reason.into());
+                    if crate::cmd::is_aborted() {
+                        break;
+                    }
+                    // Ring close can complete cancellation asynchronously. Do
+                    // not time synchronous I/O against the abandoned inode.
+                    let _ = fs::remove_file(test_path);
+                    drop(file);
+                    let replacement = test_path.with_extension("sync.bin");
+                    match create_incompressible_file(&replacement, file_bytes, &pool, buffered) {
+                        Ok((new_file, direct)) => {
+                            file = new_file;
+                            direct_effective = direct;
+                        }
+                        Err(error) => {
+                            engine_fallback_reason = Some(format!("{reason}; fallback file preparation failed: {error}"));
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -1203,6 +1223,7 @@ mod tests {
                 #[cfg(target_os = "linux")]
                 fio_on_path: || false,
                 native_uring: Some(probe),
+                run_uring: None,
             };
             let result = run_selected_engine(&cfg, &path, false, false, probes, &mut |_, _| {});
             assert_eq!(result.engine_fallback_reason.as_deref(), Some(format!("io_uring initialization failed: {errno}").as_str()));
@@ -1218,6 +1239,40 @@ mod tests {
             drop(workspace);
             assert!(!path.exists());
         }
+    }
+
+    #[test]
+    fn runtime_uring_drain_failure_restarts_on_a_fresh_file() {
+        let cfg = DiskBenchConfig {
+            workdir: std::env::temp_dir(), seed: 7, file_size_mb: 8,
+            explicit_size: true, audit: false, max_size_mib: None, estimate: None,
+            iodepth: 16, secs_per_block_size: 1, force_native: true, fio_bin: None,
+        };
+        let workspace = DiskWorkdir::new(&cfg.workdir).unwrap();
+        let path = workspace.path().to_owned();
+        let probes = EngineProbes {
+            #[cfg(target_os = "linux")]
+            fio_on_path: || false,
+            native_uring: Some(|| Ok(())),
+            run_uring: Some(|_, _, (label, _), _, _, _, _| {
+                assert_eq!(label, "4K", "the ring must be disabled after teardown");
+                uring::UringOutcome::TeardownPending
+            }),
+        };
+        let result = run_selected_engine(&cfg, &path, false, false, probes, &mut |_, _| {});
+        assert!(result.skipped_reason.is_none());
+        assert_eq!(result.engine_fallback_reason.as_deref(), Some("io_uring did not finish draining requests"));
+        assert_eq!(result.result_engine(), "native-direct-mt (incompressible-chacha8)");
+        assert_eq!(result.blocks.iter().map(|block| block.block_size.as_str()).collect::<Vec<_>>(),
+            ["4K", "64K", "512K", "1M"]);
+        assert!(result.blocks.iter().all(|block| {
+            block.engine_tier == Some(DiskEngineTier::NativeMt)
+                && block.read_iops > 0.0 && block.write_iops > 0.0
+        }));
+        assert!(!path.join("native.bin").exists());
+        assert!(path.join("native.sync.bin").is_file());
+        drop(workspace);
+        assert!(!path.exists());
     }
 
     #[test]

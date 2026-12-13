@@ -296,7 +296,7 @@ pub(crate) fn disk_fallback_note(disk: &DiskBenchResult) -> Option<String> {
         let target = if disk.direct_io_effective { "native-direct-mt" } else { "native-buffered-mt" };
         format!("Fallback: {target} from native-io_uring ({reason})")
     } else {
-        format!("Engine note: {reason}")
+        reason.into()
     })
 }
 

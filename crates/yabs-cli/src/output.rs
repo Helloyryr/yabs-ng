@@ -29,6 +29,7 @@ pub struct OutputOptions {
     pub no_md: bool,
     pub view: TerminalView,
     pub ascii: bool,
+    pub width: Option<u16>,
     pub color: ColorArg,
     pub fail_on_downgrade: bool,
     pub show_progress: bool,
@@ -132,10 +133,12 @@ pub fn emit_run_outputs(
         let _ = io::stderr().flush();
     }
 
+    let detected = RenderOptions::detect(opts.color.into());
     let render_opts = RenderOptions {
         view: opts.view,
         ascii: opts.ascii,
-        ..RenderOptions::detect(opts.color.into())
+        width: opts.width.map_or(detected.width, usize::from),
+        ..detected
     };
     let terminal;
     let local_output = if opts.pure_json_stdout {
@@ -186,8 +189,8 @@ pub fn emit_run_outputs(
             );
             let status = result.message();
             match result {
-                ShareResult::Created { delete_token, .. } => {
-                    (status, !opts.redact_enabled, delete_token)
+                ShareResult::Created { id, delete_token, .. } => {
+                    (status, !opts.redact_enabled, delete_token.map(|token| (id, token)))
                 }
                 _ => (status, false, None),
             }
@@ -198,13 +201,12 @@ pub fn emit_run_outputs(
     if shared_copy {
         status.push_str("  Shared copy redacted\n");
     }
-    if let Some(token) = delete_token {
+    if let Some((id, token)) = delete_token {
         // The report path may spell the working directory through a symlink.
         // Normalize both before deriving the short terminal path.
         let token_directory = token_directory.canonicalize().unwrap_or(token_directory);
-        let path = token_directory.join(format!("yabs-ng-{stamp}-{}.delete-token", std::process::id()));
-        match write_delete_token(&path, &token) {
-            Ok(()) => {
+        match save_delete_token(&token_directory, &id, &token) {
+            Ok(path) => {
                 let canonical_cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
                 let display = path.strip_prefix(&canonical_cwd).unwrap_or(&path);
                 status.push_str(&render_share_status(
@@ -213,7 +215,7 @@ pub fn emit_run_outputs(
                     share_render_opts,
                 ));
             }
-            Err(error) => eprintln!("[yabs-ng] Could not save the delete token to {path:?}: {error}"),
+            Err(error) => eprintln!("[yabs-ng] Could not save the delete token in {token_directory:?}: {error}"),
         }
     }
     if opts.pure_json_stdout {
@@ -223,6 +225,23 @@ pub fn emit_run_outputs(
         let _ = io::stdout().flush();
     }
     RunOutcome::Committed(exit_code)
+}
+
+fn save_delete_token(directory: &Path, id: &str, token: &str) -> io::Result<PathBuf> {
+    for suffix in 0..1000 {
+        let name = if suffix == 0 {
+            format!("{id}.delete-token")
+        } else {
+            format!("{id}-{suffix}.delete-token")
+        };
+        let path = directory.join(name);
+        match write_delete_token(&path, token) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "all token filenames are in use"))
 }
 
 fn write_delete_token(path: &Path, token: &str) -> io::Result<()> {

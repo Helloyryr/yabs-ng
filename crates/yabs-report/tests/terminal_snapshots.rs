@@ -13,7 +13,7 @@ use yabs_core::rating::{
     Grade, HealthStatus, Scorecard, StabilityTelemetry, SubScore, Tier, Verdict,
 };
 use yabs_report::style::visible_width;
-use yabs_report::terminal::{render_terminal_with_options, RenderOptions, TerminalView};
+use yabs_report::terminal::{render_share_status, render_terminal_with_options, RenderOptions, TerminalView};
 
 // A snapshot renders a fixed report, including the version used to produce it.
 // Banner text and padding depend on the width of this value.
@@ -62,6 +62,22 @@ fn assert_snapshot(name: &str, actual: &str) {
             }
         }
         panic!("snapshot mismatch for {name}\n{first_diff}");
+    }
+}
+
+#[test]
+fn delete_token_path_hanging_indent() {
+    let path = "private-report-artifacts/MockShare01.delete-token (chmod 600, keep private)";
+    for width in [50, 88] {
+        let output = render_share_status("Delete token file", path, RenderOptions {
+            width, view: TerminalView::Audit, ..RenderOptions::plain_default()
+        });
+        let lines: Vec<_> = output.lines().collect();
+        let indent = lines[0].find(':').unwrap() + 2;
+        assert!(lines.len() > 1);
+        assert!(lines[1..].iter().all(|line| line.starts_with(&" ".repeat(indent))));
+        assert!(lines.iter().all(|line| visible_width(line) <= width));
+        assert_snapshot(&format!("delete_token_{width}.txt"), &output);
     }
 }
 
@@ -1043,7 +1059,7 @@ fn audit_explains_phased_psi_quota_and_engine_selection() {
         let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(unwrapped.contains("Fallback: native-direct-mt") && unwrapped.contains(fallback));
         assert!(text.contains("(during disk test)"));
-        for key in ["Kernel mitigation", "Not affected", "Report JSON", "Throttling", "Cgroup periods", "KSM sharing pages"] {
+        for key in ["Kernel mitigation", "Not affected", "Report JSON", "Throttling", "Cgroup periods", "KSM sharing pages", "Engine note"] {
             let prefix = format!("  {key:18}:");
             assert!(text.lines().any(|line| line.starts_with(&prefix)), "missing aligned {key}");
         }

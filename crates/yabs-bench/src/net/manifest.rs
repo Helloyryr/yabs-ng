@@ -1,6 +1,7 @@
 use super::{http::read_manifest, Dialer};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
+use std::net::IpAddr;
 use std::time::Duration;
 use ureq::http::Uri;
 
@@ -11,13 +12,14 @@ const MAX_NODES: usize = 64;
 pub enum ManifestSource {
     Inline(Manifest),
     Https(String),
+    LoopbackHttp(String),
 }
 
 impl ManifestSource {
     pub fn may_use_iperf3(&self) -> bool {
         match self {
             Self::Inline(manifest) => manifest.nodes.iter().any(|node| node.protocol == Protocol::Iperf3),
-            Self::Https(_) => true,
+            Self::Https(_) | Self::LoopbackHttp(_) => true,
         }
     }
 }
@@ -190,8 +192,16 @@ pub fn validate_manifest_source(
         if !online {
             return Err("remote manifests require --net or --full".into());
         }
-        checked_uri(value, false)?;
-        Ok(Some(ManifestSource::Https(value.into())))
+        let uri = checked_uri(value, true)?;
+        if uri.scheme_str() == Some("https") {
+            return Ok(Some(ManifestSource::Https(value.into())));
+        }
+        if !uri.host().is_some_and(|host| {
+            host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        }) {
+            return Err("HTTP manifest URLs require a literal loopback address".into());
+        }
+        Ok(Some(ManifestSource::LoopbackHttp(value.into())))
     } else {
         let file =
             std::fs::File::open(value).map_err(|e| format!("could not open local file: {e}"))?;
@@ -206,7 +216,7 @@ pub(super) fn load(
 ) -> Result<Manifest, String> {
     match source {
         ManifestSource::Inline(m) => Ok(m.clone()),
-        ManifestSource::Https(url) => {
+        ManifestSource::Https(url) | ManifestSource::LoopbackHttp(url) => {
             read_manifest(url, budget.min(Duration::from_secs(5)), dialer)
         }
     }
@@ -247,5 +257,11 @@ mod tests {
         assert!(decode(&b"{\"version\":1,\"nodes\":[]}"[..]).is_err());
         assert!(validate_manifest_source(Some("https://example.test/net.json"), false).is_err());
         assert!(validate_manifest_source(Some("http://example.test/net.json"), true).is_err());
+        assert!(validate_manifest_source(Some("http://localhost/net.json"), true).is_err());
+        assert!(validate_manifest_source(Some("http://admin@127.0.0.1/net.json"), true).is_err());
+        assert!(validate_manifest_source(Some("http://127.0.0.1/net.json"), false).is_err());
+        for url in ["http://127.0.0.1:54321/net.json", "http://[::1]/net.json"] {
+            assert!(matches!(validate_manifest_source(Some(url), true), Ok(Some(ManifestSource::LoopbackHttp(_)))));
+        }
     }
 }

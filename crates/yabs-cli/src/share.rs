@@ -66,6 +66,7 @@ pub(crate) struct ShareRequest {
 #[derive(Serialize, Deserialize)]
 pub(crate) enum ShareResult {
     Created {
+        id: String,
         url: String,
         delete_token: Option<String>,
     },
@@ -390,6 +391,7 @@ fn created_result(created: Created, endpoint: &Uri) -> Option<ShareResult> {
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
     });
     Some(ShareResult::Created {
+        id: created.id,
         url: created.url,
         delete_token,
     })

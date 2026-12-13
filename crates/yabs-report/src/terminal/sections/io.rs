@@ -33,7 +33,7 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
             let _ = writeln!(out, "{line}");
         }
         if let Some(note) = disk_fallback_note(&report.disk) {
-            write_kv_plain(out, width, compact, st, "Profile", &note, |text| st.dim(text));
+            write_kv_plain(out, width, compact, st, "Engine note", &note, |text| st.dim(text));
         }
     } else {
         let direct_label = if report.disk.direct_io_effective {
@@ -66,10 +66,10 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
         if report.system.os.as_deref() != Some("macos") {
             profile.push(format!("System I/O PSI {psi_io_styled} (during disk test)"));
         }
-        if let Some(note) = disk_fallback_note(&report.disk) {
-            profile.push(note);
-        }
         write_kv_segments(out, width, compact, st, "Profile", &profile, sep);
+        if let Some(note) = disk_fallback_note(&report.disk) {
+            write_kv_plain(out, width, compact, st, "Engine note", &note, |text| st.dim(text));
+        }
         if let Some(idle) = report.disk.idle_io_psi_pct {
             let baseline = format_metric(idle, ctx.full_audit, |pct| format!("{pct:.1}%"));
             write_kv_plain(out, width, compact, st, "Idle I/O PSI", &baseline, |text| st.dim(text));

@@ -1,0 +1,3 @@
+  Delete token file : private-report-artifacts/Moc
+                      kShare01.delete-token (chmod
+                      600, keep private)

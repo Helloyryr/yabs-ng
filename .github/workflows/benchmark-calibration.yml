@@ -1,0 +1,123 @@
+name: CPU benchmark calibration
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_geekbench_6:
+        description: Run Geekbench 6 Tryout and allow its result upload to Geekbench Browser
+        type: boolean
+        default: false
+  schedule:
+    - cron: '41 4 * * 3'
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: CPU calibration (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux pins from the Flathub Geekbench 6 manifest. The macOS pin
+          # comes from Homebrew's geekbench 6.7.1 cask.
+          - platform: linux-x86_64
+            runner: ubuntu-latest
+            machine: x86_64
+            gb6_archive: Geekbench-6.7.1-Linux.tar.gz
+            gb6_sha256: 0ddca977deb6d9db4bd866485f9408e72e2869d0dea0737b18d4bfe472858ace
+          - platform: linux-aarch64
+            runner: ubuntu-24.04-arm
+            machine: aarch64
+            gb6_archive: Geekbench-6.7.1-LinuxARMPreview.tar.gz
+            gb6_sha256: 6e59acb83e6dea3671e2e295365fc37c40fdd280cdbddd50acf248910e14a0e3
+          - platform: macos-arm64
+            runner: macos-latest
+            machine: arm64
+            gb6_archive: Geekbench-6.7.1-Mac.zip
+            gb6_sha256: 0cceb31fce4f40af265292c3ffe050ceb509aeabe647240dde73842e62401008
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Measure Native Index CPU throughput
+        env:
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+        run: |
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          cargo build --release --locked -p yabs-cli
+          mkdir -p "$RUNNER_TEMP/calibration"
+          target/release/yabs-ng run --full --offline --no-upload --skip-mem --skip-disk \
+            --no-html --no-md --color never --json-out "$RUNNER_TEMP/calibration/native.json"
+      - name: Verify and run Geekbench 6 Tryout
+        if: github.event_name == 'workflow_dispatch' && inputs.run_geekbench_6
+        env:
+          GB6_ARCHIVE: ${{ matrix.gb6_archive }}
+          GB6_SHA256: ${{ matrix.gb6_sha256 }}
+        shell: bash
+        run: |
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          archive="$work/$GB6_ARCHIVE"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 2 --max-time 300 "https://geekbench-cdn.b-cdn.net/$GB6_ARCHIVE" -o "$archive"
+          printf '%s  %s\n' "$GB6_SHA256" "$archive" | LC_ALL=C shasum -a 256 -c -
+          case "$GB6_ARCHIVE" in
+            *.zip) unzip -q "$archive" -d "$work" ;;
+            *.tar.gz) tar -xzf "$archive" -C "$work" ;;
+          esac
+          gb6="$(find "$work" -type f -name geekbench6 -print -quit)"
+          test -n "$gb6" && test -x "$gb6"
+          "$gb6" --cpu | tee "$work/gb6.log"
+          PYTHONPATH=ops python3 - "$work/gb6.log" "$RUNNER_TEMP/calibration/gb6.txt" <<'PY'
+          import sys
+          from pathlib import Path
+          from compare_gb6_calibration import read_geekbench
+          scores = read_geekbench(Path(sys.argv[1]).read_text())
+          Path(sys.argv[2]).write_text(
+              f"Single-Core Score {scores['single']}\nMulti-Core Score {scores['multi']}\n"
+          )
+          PY
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: calibration-${{ matrix.platform }}
+          path: ${{ runner.temp }}/calibration/
+          if-no-files-found: error
+          retention-days: 30
+
+  summary:
+    name: Aggregate the three CPU platforms
+    needs: benchmark
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: calibration-*
+          path: calibration-input
+      - name: Write calibration JSON and Step Summary
+        run: |
+          mkdir -p calibration-summary
+          status=0
+          python3 ops/compare_gb6_calibration.py --input-dir calibration-input \
+            --expect linux-x86_64 linux-aarch64 macos-arm64 \
+            --json-out calibration-summary/calibration.json \
+            --markdown-out calibration-summary/calibration.md || status=$?
+          if test -f calibration-summary/calibration.md; then
+            cat calibration-summary/calibration.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: benchmark-calibration-summary
+          path: calibration-summary/
+          if-no-files-found: error
+          retention-days: 30
