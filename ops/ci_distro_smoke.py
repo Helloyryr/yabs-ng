@@ -112,14 +112,14 @@ def legacy_command(package, dist, out):
 
 
 def verify_legacy(out):
-    from verify_report_contract import Draft7Validator, check_declared_fields, native_v2_contract
+    from verify_report_contract import Draft7Validator, check_declared_fields, calibrated_v3_contract
     from verify_report_contract import read_json, require, terminal_contract
 
     report = read_json(out / "report.json")
     schema = read_json(Path(__file__).resolve().parents[1] / "schema/yabs-report-1.schema.json")
     Draft7Validator(schema).validate(report)
     check_declared_fields(report, schema)
-    native_v2_contract(report)
+    calibrated_v3_contract(report)
     terminal_contract(out / "terminal.txt", 88)
     require(report["schema_version"] == "1.4.0" and report["network"]["offline_skipped"],
             "legacy report writer or offline contract changed")

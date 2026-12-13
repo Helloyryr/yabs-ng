@@ -137,23 +137,46 @@ def full_workload(report):
                 "storage tail latency finding without an elevated 4 KiB low-queue P99")
 
 
-def native_v2_contract(report):
+def calibrated_v3_contract(report):
+    """Require the current writer and complete CPU measurements in CI smoke runs."""
     cpu = report["cpu"]
-    if report["suite_revision"] != 10 or cpu.get("score_scale") != "native_index":
+    require(report["suite_revision"] == 11 and cpu.get("score_scale") == "native_index"
+            and cpu["score_label"].startswith("Native v3 · 50/30/20 · "),
+            "expected calibrated Native v3 CPU scores")
+    require(cpu["single_core_score"] > 0 and cpu["multi_core_score"] > 0,
+            "CPU benchmark did not complete")
+    native_cpu_contract(report)
+
+
+def native_cpu_contract(report):
+    cpu = report["cpu"]
+    revision = report["suite_revision"]
+    if revision not in (10, 11) or cpu.get("score_scale") != "native_index":
         return
-    require("sha256_kernel" not in cpu["method"], "Native v2 reports a legacy SHA-256 path")
+    require("sha256_kernel" not in cpu["method"], "native CPU suite reports a legacy SHA-256 path")
     if cpu["single_core_score"] <= 0:
         require("kernels" not in cpu and "subscores" not in cpu, "unmeasured CPU has scores")
         return
-    from calibrate_cpu_v2 import KERNEL_IDS
+    if revision == 11:
+        from calibrate_cpu_v3 import KERNEL_CATEGORIES, KERNEL_IDS
+        require(cpu["engine"] == "native-v3-separate-task", "unexpected Native v3 engine")
+        require(cpu["subscores"]["ai_single"] > 0, "missing single-core AI subscore")
+        require((cpu["multi_core_score"] > 0) == (cpu["subscores"].get("ai_multi", 0) > 0),
+                "AI subscore does not match multi-core availability")
+    else:
+        from calibrate_cpu_v2 import KERNEL_IDS
+        KERNEL_CATEGORIES = ("integer",) * 4 + ("floating_point",) * 2
     kernels = cpu.get("kernels", [])
-    require([kernel["id"] for kernel in kernels] == list(KERNEL_IDS), "invalid Native v2 kernel order")
+    require([kernel["id"] for kernel in kernels] == list(KERNEL_IDS), "invalid native CPU kernel order")
+    require([kernel["category"] for kernel in kernels] == list(KERNEL_CATEGORIES), "invalid native CPU kernel category")
+    slices_per_round = 2 * len(KERNEL_IDS)
     single_rounds = len(kernels[0]["single_round_ops_per_sec"])
     multi_rounds = len(kernels[0].get("multi_round_ops_per_sec", []))
-    require(len(cpu["method"]["single_slice_scores"]) == 12 * single_rounds,
+    require(len(cpu["method"]["single_slice_scores"]) == slices_per_round * single_rounds,
             "single-core telemetry does not contain complete rounds")
     multi_series = cpu["method"].get("multi_slice_scores", [])
-    require(len(multi_series) == 12 * multi_rounds, "multi-core telemetry does not contain complete rounds")
+    require(len(multi_series) == slices_per_round * multi_rounds,
+            "multi-core telemetry does not contain complete rounds")
     series = report["telemetry_series"]
     if any("sample_count" in point for point in series):
         require(len(series) <= 120, "too many compacted CPU telemetry buckets")
@@ -189,7 +212,7 @@ def main():
     parser.add_argument("--full", action="store_true", help="require CPU, memory and disk workloads")
     parser.add_argument("--disk-dir", type=Path, help="require a clean temporary workload directory")
     parser.add_argument("--platform", choices=["linux", "macos"])
-    parser.add_argument("--native-kernel", choices=["neon", "avx2_fma", "scalar"])
+    parser.add_argument("--native-kernel", choices=["neon", "avx2_fma", "scalar", "avx2_fma_vnni", "avx512_vnni"])
     args = parser.parse_args()
 
     try:
@@ -199,7 +222,7 @@ def main():
         Draft7Validator(schema).validate(report)
         if args.strict_fields:
             check_declared_fields(report, schema)
-            native_v2_contract(report)
+            native_cpu_contract(report)
         require("SPlus" not in args.report.read_text(encoding="utf-8"), "Rust grade spelling in JSON")
         if args.full:
             full_workload(report)

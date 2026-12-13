@@ -4,15 +4,17 @@ use yabs_core::metric::{Metric, UnavailReason};
 use yabs_telemetry::stats::{interpolated_quantile, CpuScoreSample};
 
 pub const BASE_SCORE: f64 = 2500.0;
-// Completed work units per second. Six-host log fit with a 3,600 M4 Pro
-// minimum on the shared scale. See docs/SPEC-METROLOGY.md for the inputs.
-pub const REF_OPS: [f64; 6] = [
-    7_513.53,
-    54_150.258,
-    14_678.829,
-    16_693.361,
-    15_139.704,
-    7_145.397_2,
+// Completed work units per second in suite order. Reproduce the joint
+// calibration with ops/calibrate_cpu_v3.py and ops/cpu_v3_phase2_samples.json.
+pub const REF_OPS_V3: [f64; KERNELS] = [
+    7_450.347_29,
+    54_860.689_3,
+    14_217.181_1,
+    16_257.585_3,
+    17_785.261_3,
+    6_630.647_91,
+    505_490.313,
+    214_425.707,
 ];
 
 #[derive(Clone, Copy)]
@@ -28,6 +30,7 @@ pub(super) struct PhaseScore {
     pub scores: [f64; KERNELS],
     pub int: f64,
     pub fp: f64,
+    pub ai: f64,
     pub total: f64,
     pub rounds: Vec<[f64; KERNELS]>,
     pub samples: Vec<CpuScoreSample>,
@@ -41,15 +44,24 @@ pub(super) struct PhaseScore {
     pub decay: Metric<f64>,
 }
 
-fn composite(rates: [f64; KERNELS]) -> ([f64; KERNELS], f64, f64, f64) {
-    let scores = std::array::from_fn(|i| BASE_SCORE * (rates[i] / REF_OPS[i]));
+fn composite(rates: [f64; KERNELS]) -> ([f64; KERNELS], f64, f64, f64, f64) {
+    let scores = std::array::from_fn(|i| BASE_SCORE * (rates[i] / REF_OPS_V3[i]));
     let root = |values: &[f64]| {
         let scale = values[0];
         scale * (values.iter().map(|v| (v / scale).ln()).sum::<f64>() / values.len() as f64).exp()
     };
     let int = root(&scores[..4]);
-    let fp = root(&scores[4..]);
-    (scores, int, fp, int * (fp / int).powf(0.35))
+    let fp = root(&scores[4..6]);
+    let ai = root(&scores[6..]);
+    // Equivalent to Int^0.50 × FP^0.30 × AI^0.20. Expressing the
+    // other scales relative to Int also keeps an exact common anchor.
+    (
+        scores,
+        int,
+        fp,
+        ai,
+        int * (fp / int).powf(0.30) * (ai / int).powf(0.20),
+    )
 }
 
 fn rate(ops: u64, interval_us: u64) -> f64 {
@@ -89,7 +101,7 @@ impl PhaseScore {
             totals.iter().map(|v| v.0).sum(),
             totals.iter().map(|v| v.1).sum(),
         );
-        let (scores, int, fp, total) = composite(rates);
+        let (scores, int, fp, ai, total) = composite(rates);
         let normalized: Vec<_> = slices
             .iter()
             .enumerate()
@@ -166,6 +178,7 @@ impl PhaseScore {
             scores,
             int,
             fp,
+            ai,
             total,
             rounds,
             samples,
@@ -189,16 +202,52 @@ impl PhaseScore {
 mod tests {
     use super::*;
 
+    const SLICE_US: u64 = 187_500;
+    fn elapsed_ms(index: usize) -> u64 {
+        ((index + 1) as u64 * SLICE_US).div_ceil(1_000)
+    }
+
     #[test]
     fn public_anchor_and_per_kernel_weights() {
-        let (_, int, fp, score) = composite(REF_OPS);
-        assert_eq!([int, fp, score], [BASE_SCORE; 3]);
+        let (_, int, fp, ai, score) = composite(REF_OPS_V3);
+        assert_eq!([int, fp, ai, score], [BASE_SCORE; 4]);
         for kernel in 0..KERNELS {
-            let mut rates = REF_OPS;
+            let mut rates = REF_OPS_V3;
             rates[kernel] *= 4.0;
-            let (_, _, _, score) = composite(rates);
-            let weight = if kernel < 4 { 0.65 / 4.0 } else { 0.35 / 2.0 };
+            let (_, _, _, _, score) = composite(rates);
+            let weight = match kernel {
+                0..4 => 0.50 / 4.0,
+                4..6 => 0.30 / 2.0,
+                _ => 0.20 / 2.0,
+            };
             assert!((score / BASE_SCORE - 4.0_f64.powf(weight)).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn phase_two_reference_matches_measured_calibration_hosts() {
+        #[derive(serde::Deserialize)]
+        struct Sample {
+            name: String,
+            target_sc: f64,
+            single_ops_per_sec: [f64; KERNELS],
+        }
+
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../ops/cpu_v3_phase2_samples.json"))
+                .unwrap();
+        let samples: [Sample; 4] = serde_json::from_value(fixture["samples"].clone()).unwrap();
+        for sample in samples {
+            let (kernels, _, _, _, total) = composite(sample.single_ops_per_sec);
+            let error = (total / sample.target_sc - 1.0).abs();
+            assert!(error < 0.05, "{}: score {total:.1}", sample.name);
+            let min = kernels.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = kernels.iter().copied().fold(0.0, f64::max);
+            assert!(
+                max / min < 2.13,
+                "{}: kernel scores {kernels:?}",
+                sample.name
+            );
         }
     }
 
@@ -214,8 +263,8 @@ mod tests {
                     };
                     Slice {
                         ops: (i / 2 % KERNELS + 1).pow(6) as u64 * multiplier,
-                        interval_us: 250_000,
-                        elapsed_ms: (i + 1) as u64 * 250,
+                        interval_us: SLICE_US,
+                        elapsed_ms: elapsed_ms(i),
                     }
                 })
                 .collect();
@@ -238,8 +287,8 @@ mod tests {
                 let multiplier = if i < 2 * SLICES_PER_ROUND { 65 } else { 100 };
                 Slice {
                     ops: (i / 2 % KERNELS + 1).pow(4) as u64 * multiplier,
-                    interval_us: 250_000,
-                    elapsed_ms: (i + 1) as u64 * 250,
+                    interval_us: SLICE_US,
+                    elapsed_ms: elapsed_ms(i),
                 }
             })
             .collect();
@@ -293,14 +342,14 @@ mod tests {
                 let multiplier = if i < 15 * SLICES_PER_ROUND { 100 } else { 65 };
                 Slice {
                     ops: (i / 2 % KERNELS + 1).pow(4) as u64 * multiplier,
-                    interval_us: 250_000,
-                    elapsed_ms: (i + 1) as u64 * 250,
+                    interval_us: SLICE_US,
+                    elapsed_ms: elapsed_ms(i),
                 }
             })
             .collect();
         let score = PhaseScore::new(&slices).unwrap();
         assert_eq!(score.rounds.len(), 40);
-        assert_eq!(score.samples.len(), 480);
+        assert_eq!(score.samples.len(), 640);
         assert!((score.decay.value().unwrap() - 35.0).abs() < 1e-10);
         assert!((score.floor.value().unwrap() / score.burst.value().unwrap() - 0.65).abs() < 1e-10);
         assert!(score.cv.unwrap() > 15.0);

@@ -10,7 +10,7 @@ use crate::terminal::primitives::{
 use crate::terminal::table::{render_table_if_fits, Align};
 use crate::terminal::RenderCtx;
 use std::fmt::Write;
-use yabs_core::bench_model::{Confidence, CpuKernelCategory, ReportV1};
+use yabs_core::bench_model::{Confidence, ReportV1};
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::rating::HealthStatus;
 
@@ -291,17 +291,14 @@ fn render_kernels(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
     write_kv_segments(out, ctx.width, ctx.compact, ctx.st, "CPU Rounds", &[
         format!("SC {}", first.single_round_ops_per_sec.len()),
         format!("{sustained_label} {}", first.multi_round_ops_per_sec.len()),
-        "12 slices per round".into(),
+        format!("{} slices per round", 2 * report.cpu.kernels.len()),
     ], &ctx.sep);
     let headers = [
         ("Kernel", Align::Left, 0), ("Category", Align::Left, 0),
         ("SC", Align::Right, 0), (sustained_label, Align::Right, 0), ("Scaling", Align::Right, 0),
     ];
     let rows: Vec<_> = report.cpu.kernels.iter().map(|kernel| {
-        let category = match kernel.category {
-            CpuKernelCategory::Integer => "Int",
-            CpuKernelCategory::FloatingPoint => "FP",
-        };
+        let category = kernel.category.short_label();
         vec![
             kernel.id.clone(), category.into(), format!("{:.0}", kernel.single_score),
             kernel.multi_score.map_or_else(|| "–".into(), |score| format!("{score:.0}")),

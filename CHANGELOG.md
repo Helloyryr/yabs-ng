@@ -1,6 +1,16 @@
 # 更新日志
 
-## v0.9.0（开发中）
+## v0.13.0
+
+- Native Index v3 使用 8 个内核，新增 INT8 矩阵乘加与图像卷积。整数、浮点和 AI 子分按 50/30/20 加权几何平均，采用四台跨架构真机联合标定。报告保留 Schema 1.4.0，CPU 测试套件修订号为 11。
+- Linux ARM64 新增 Neoverse V3、N3 型号识别。
+- Geekbench 6.7.2 直接从 CLI 标准输出读取单核、多核分数和公开结果链接。CLI 与 CI 共用官方包的 SHA-256 清单。
+- 慢盘优先等待 `io_uring` 请求排空，排空失败时回退到 `native-direct-mt`。
+- 双栈主机分别通过 IPv4 和 IPv6 测试 Cloudflare，区域测速仅覆盖单栈时在报告中注明。
+- HTML 报告将四张 CPU 指标卡置于内核明细表之前，88 列终端优化磁盘表格的数字精度与留白。
+- CI 覆盖 22 个发行版镜像，其中 CentOS 7、Ubuntu 20.04 和 Debian 10 离线验证本地包安装、启动脚本和磁盘兜底。
+
+## v0.9.0
 
 - Linux CI 覆盖 Ubuntu、Alpine 全模块和 1 核、256 MiB 受限容器，增加原生 ARM64 Linux 运行检查。
 - 内置 HTTPS 测速支持欧洲和北美备源，按来源保留单向结果。每周巡检公共 HTTP(S) 和 iperf3 节点。

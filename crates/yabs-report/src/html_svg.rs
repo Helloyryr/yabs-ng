@@ -136,7 +136,7 @@ pub fn render_html(report: &ReportV1) -> String {
     let result_link = cpu.result_url.as_deref().map_or_else(String::new, |url| {
         format!("<p>Official Geekbench result · {}</p>", official_result_link(url))
     });
-    let cpu_kernels = render_cpu_kernels(report);
+    let cpu_kernels = render_cpu_kernels(cpu);
     let mut preflight_notes = String::new();
     if !report.preflight.notes.is_empty() {
         preflight_notes.push_str("<section class=\"card\"><h2>Preflight notes</h2><ul>");
@@ -181,20 +181,23 @@ pub fn render_html(report: &ReportV1) -> String {
     ])
 }
 
-fn render_cpu_kernels(report: &ReportV1) -> String {
-    if report.cpu.kernels.is_empty() {
-        return String::new();
+fn render_cpu_kernels(cpu: &yabs_core::bench_model::CpuBenchResult) -> String {
+    let mut html = String::new();
+    if let Some(scores) = &cpu.subscores {
+        let _ = write!(html, "<p>{}</p>", escape_html(&crate::format::cpu_subscores(scores)));
     }
-    let multi_label = if report.cpu.threads_used == 1 { "1T" } else { "MC" };
-    let mut html = format!("<div class=\"table-scroll\"><table aria-label=\"CPU kernel details\"><thead><tr><th>Kernel</th>\
-        <th class=\"num\">SC score</th><th class=\"num\">{multi_label} score</th>\
-        <th class=\"num\">SC ops/s</th><th class=\"num\">{multi_label} ops/s</th></tr></thead><tbody>");
-    for kernel in &report.cpu.kernels {
+    if cpu.kernels.is_empty() {
+        return html;
+    }
+    let multi_label = if cpu.threads_used == 1 { "1T" } else { "MC" };
+    let _ = write!(html, r#"<div class="table-scroll"><table aria-label="CPU kernel details"><thead><tr><th>Kernel</th><th>Category</th><th class="num">SC score</th><th class="num">{multi_label} score</th><th class="num">Scaling</th><th class="num">SC ops/s</th><th class="num">{multi_label} ops/s</th></tr></thead><tbody>"#);
+    for kernel in &cpu.kernels {
         let reading = |value: Option<f64>| value.map_or_else(|| "—".into(), |value| format!("{value:.1}"));
-        let _ = write!(html, "<tr><td>{}</td><td class=\"num\">{:.1}</td><td class=\"num\">{}</td>\
-            <td class=\"num\">{:.1}</td><td class=\"num\">{}</td></tr>",
-            escape_html(&kernel.id), kernel.single_score, reading(kernel.multi_score),
-            kernel.single_ops_per_sec, reading(kernel.multi_ops_per_sec));
+        let scaling = kernel.multi_score.filter(|_| cpu.threads_used > 1 && kernel.single_score > 0.0)
+            .map_or_else(|| "--".into(), |value| format!("{:.2}x", value / kernel.single_score));
+        let _ = write!(html, r#"<tr><td>{}</td><td>{}</td><td class="num">{:.1}</td><td class="num">{}</td><td class="num">{scaling}</td><td class="num">{:.1}</td><td class="num">{}</td></tr>"#,
+            escape_html(&kernel.id), kernel.category.short_label(), kernel.single_score,
+            reading(kernel.multi_score), kernel.single_ops_per_sec, reading(kernel.multi_ops_per_sec));
     }
     html.push_str("</tbody></table></div>");
     html

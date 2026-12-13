@@ -20,7 +20,7 @@ import time
 
 from check_bootstrap_http import serve_release
 from verify_report_contract import (
-    Draft7Validator, check_declared_fields, native_v2_contract, read_json, require, terminal_contract,
+    Draft7Validator, check_declared_fields, calibrated_v3_contract, read_json, require, terminal_contract,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,10 +71,8 @@ class Matrix:
     def validate(self, report):
         self.validator.validate(report)
         check_declared_fields(report, self.schema)
-        native_v2_contract(report)
+        calibrated_v3_contract(report)
         require(report["schema_version"] == "1.4.0", "unexpected writer schema")
-        require(report["cpu"]["single_core_score"] > 0 and report["cpu"]["multi_core_score"] > 0,
-                "CPU benchmark did not complete")
         return report
 
     def run(self, case, flags, *, width=88, env=None, bootstrap=False):
@@ -133,7 +131,10 @@ def group_a(matrix):
             and disk["engine"].startswith("native-"), "native disk did not measure all blocks")
     require(len(list(cwd.glob("yabs-ng-*.html"))) == 1 and len(list(cwd.glob("yabs-ng-*.md"))) == 1,
             "Full did not generate HTML and Markdown")
-    require("Total (IOPS)" in next(cwd.glob("yabs-ng-*.html")).read_text(), "HTML disk totals missing")
+    html = next(cwd.glob("yabs-ng-*.html")).read_text()
+    require("Total (IOPS)" in html, "HTML disk totals missing")
+    require(all(kernel["id"] in html for kernel in report["cpu"]["kernels"])
+            and " · AI " in html, "HTML missing Native v3 kernels or AI subscores")
     require(not any(p.is_dir() for p in cwd.iterdir()), "disk workload files were left behind")
 
     report, result, _ = matrix.run(

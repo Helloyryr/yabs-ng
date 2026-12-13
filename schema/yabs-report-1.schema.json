@@ -24,6 +24,12 @@
         "timings": { "required": ["preflight_ms", "cpu_ms", "memory_ms", "disk_ms", "network_ms", "total_ms"] }
       }
     }
+  }, {
+    "if": { "properties": { "suite_revision": { "const": 11 } } },
+    "then": { "properties": { "cpu": { "properties": {
+      "kernels": { "minItems": 8 },
+      "subscores": { "required": ["ai_single"] }
+    } } } }
   }],
   "properties": {
     "schema_version": { "type": "string", "pattern": "^1\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$" },
@@ -230,18 +236,21 @@
           "properties": {
             "int_single": { "$ref": "#/definitions/nonnegative" },
             "fp_single": { "$ref": "#/definitions/nonnegative" },
+            "ai_single": { "$ref": "#/definitions/nonnegative" },
             "int_multi": { "$ref": "#/definitions/nonnegative" },
-            "fp_multi": { "$ref": "#/definitions/nonnegative" }
+            "fp_multi": { "$ref": "#/definitions/nonnegative" },
+            "ai_multi": { "$ref": "#/definitions/nonnegative" }
           }
         },
         "kernels": {
-          "type": "array", "minItems": 6, "maxItems": 6,
+          "type": "array",
+          "oneOf": [{ "minItems": 6, "maxItems": 6 }, { "minItems": 8, "maxItems": 8 }],
           "items": {
             "type": "object",
             "required": ["id", "category", "single_ops_per_sec", "single_score", "checksum", "single_round_ops_per_sec"],
             "properties": {
-              "id": { "enum": ["int_compress", "int_parse", "int_graph", "int_query", "fp_gemm_filter", "fp_raytrace"] },
-              "category": { "enum": ["integer", "floating_point"] },
+              "id": { "enum": ["int_compress", "int_parse", "int_graph", "int_query", "fp_gemm_filter", "fp_raytrace", "ai_int8_gemm", "vec_img_conv"] },
+              "category": { "enum": ["integer", "floating_point", "ai_simd"] },
               "single_ops_per_sec": { "$ref": "#/definitions/nonnegative" },
               "multi_ops_per_sec": { "$ref": "#/definitions/nonnegative" },
               "single_score": { "$ref": "#/definitions/nonnegative" },
@@ -265,7 +274,7 @@
           "type": "object",
           "required": ["single_warmup_ms", "multi_warmup_ms", "single_window_ms", "multi_window_ms", "multi_throughput_cv_pct"],
           "properties": {
-            "native_kernel": { "enum": ["scalar", "avx2_fma", "neon"] },
+            "native_kernel": { "enum": ["scalar", "avx2_fma", "neon", "avx2_fma_vnni", "avx512_vnni"] },
             "optimization_level": { "enum": ["0", "1", "2", "3", "s", "z"] },
             "sha256_kernel": { "enum": ["arm_sha2", "sha_ni", "rustcrypto"] },
             "single_slice_scores": { "type": "array", "items": { "$ref": "#/definitions/nonnegative" } },

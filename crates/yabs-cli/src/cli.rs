@@ -126,8 +126,8 @@ pub struct RunArgs {
     /// Force IPv6 only for network probes and iperf3 (default: auto dual-stack)
     #[arg(short = '6', long, default_value_t = false, conflicts_with = "ipv4")]
     pub ipv6: bool,
-    /// Run official Geekbench 6 or 7 wrapped with 4Hz isolated telemetry
-    #[arg(long, value_parser = parse_gb_version)]
+    /// Run official Geekbench 6 (download: 6.7.2) or 7 wrapped with 4Hz isolated telemetry
+    #[arg(long, alias = "geekbench", value_parser = parse_gb_version)]
     pub gb: Option<u8>,
     /// Allow official Geekbench result upload (required for unlicensed Geekbench Tryout)
     #[arg(long, default_value_t = false)]
@@ -135,7 +135,7 @@ pub struct RunArgs {
     /// Geekbench Pro license file ('<email> <key>') for scoring without official upload
     #[arg(long)]
     pub gb_license: Option<PathBuf>,
-    /// Pin expected SHA256 for downloaded Geekbench tarball (zero-trust gate)
+    /// Pin expected SHA256 for downloaded Geekbench archive (zero-trust gate)
     #[arg(long)]
     pub gb_sha256: Option<String>,
     /// Timeout in seconds for official Geekbench execution (default 1800s / 30m)
@@ -295,7 +295,7 @@ impl RunProfile {
 
     pub(crate) fn cpu_windows(self, degraded: bool, seconds: Option<u64>) -> (u64, u64) {
         if self == Self::Soak {
-            // The Native v2 working set and low-memory worker cap are unchanged.
+            // Keep the native workload inside the existing low-memory worker cap.
             (6, seconds.unwrap_or(120).clamp(2, 600))
         } else {
             native_cpu_windows(self.extended(), degraded, seconds)
@@ -359,6 +359,11 @@ mod tests {
         assert_eq!(parse_seed("0X12345678").unwrap(), 0x1234_5678);
         assert_eq!(parse_seed("42").unwrap(), 42);
         assert!(parse_seed("0xZZZ").is_err());
+        for flag in ["--gb", "--geekbench"] {
+            let parsed = Cli::try_parse_from(["yabs-ng", "run", flag, "6"]).unwrap();
+            let Commands::Run(args) = parsed.command else { panic!("expected run command") };
+            assert_eq!(args.gb, Some(6));
+        }
         assert_eq!(parse_gb_version("6").unwrap(), 6);
         assert_eq!(parse_gb_version("7").unwrap(), 7);
         assert!(parse_gb_version("4").is_err());

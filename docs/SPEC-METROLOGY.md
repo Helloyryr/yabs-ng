@@ -1,7 +1,7 @@
 # Measurement specification
 
 Reports carry the workload revision, score scale, build optimization level and
-measurement environment. The current workload is Suite revision 10. Historical revisions remain replayable.
+measurement environment. The current workload is Suite revision 11. Historical revisions remain replayable.
 Revision 8 was introduced in 813f9d7 and revision 9 in b8da4b5. The changes
 preserved the Native Index operation mix, divisor and grade cutoffs. Revision 8
 also reformatted the SHA output store while preserving the same digest.
@@ -12,6 +12,7 @@ also reformatted the SHA output store while preserving the same digest.
 | 8 | Aligned eligible Linux pointer-chase mappings to the kernel PMD page size. Added phase-aware CPU PSI attribution and revised memory evidence requirements. |
 | 9 | Added supervised phase budgets, adaptive disk preparation and opt-in Rust HTTP(S) measurement. |
 | 10 | Added the six-kernel Native Index v2 workload and per-kernel normalized CPU telemetry. |
+| 11 | Added two vector workloads, a third scoring pillar and sixteen slices per round. |
 
 ## CPU
 
@@ -25,12 +26,40 @@ Each completed work unit contributes to its kernel's physical throughput.
 | `int_query` | Sort, hash-join, filter and group a batch of 2,048 records. |
 | `fp_gemm_filter` | Multiply two 64 × 64 FP32 matrices, then convolve and tone-map the result. |
 | `fp_raytrace` | Trace and shade a 16 × 16 tile with up to two reflections. |
+| `ai_int8_gemm` | Compute a 64 × 64 signed INT8 matrix product with exact i32 accumulation. |
+| `vec_img_conv` | Apply a separable FP32 5 × 5 Gaussian and a Sobel stencil to one padded 96 × 96 image. |
 
-The integer and FP subscores are geometric means of
-`2500 × kernel_ops_per_sec / REF_OPS[kernel]`. The same weighted geometric
-mean of the two subscores (65% integer and 35% FP) applies to single and
-multi-core results. [REF_OPS](../crates/yabs-bench/src/cpu/scoring.rs) uses
-the six observed throughputs below in kernel order. The fit minimizes
+The Int, FP and AI subscores are geometric means of
+`2500 × kernel_ops_per_sec / REF_OPS_V3[kernel]` within each group. Both phases
+use `Int^0.50 × FP^0.30 × AI^0.20`. All processors use the same constants.
+Each of the two AI kernels contributes 10% to the composite's geometric weight.
+The INT8 kernel dispatches to VNNI or AVX2 on x86-64 and DotProd or NEON
+on AArch64, with portable scalar fallback. AVX2 separates the sign bit so
+pairwise additions cannot saturate. The image kernel dispatches to AVX2+FMA
+or NEON. Its integer pixels and dyadic coefficients give matching FP32
+results across paths. The NEON image implementation schedules four adjacent
+vectors together, reuses diagonal differences in the Sobel gradients, and
+applies the two Gaussian scale factors after computing the edge magnitude.
+All unscaled intermediates fit exactly in FP32. Fixed work units verify
+complete output outside the timed AI slices.
+
+The v3 reference combines Release single-core throughput from EPYC 7763,
+9V74, 9V45 and Apple M4 Pro. The [archived observations and targets](../ops/cpu_v3_phase2_samples.json)
+are the inputs to the [offline calibration script](../ops/calibrate_cpu_v3.py).
+It chooses the common score scale by minimizing the largest absolute log
+error against the host targets. It then minimizes the largest within-host
+kernel score ratio without changing that common scale. Relative composite
+scores follow measured throughput and the pillar weights on every ISA.
+The report's `method.native_kernel` records `avx2_fma_vnni` when VNNI handles
+INT8 and AVX2/FMA handles FP32, and `avx512_vnni` when VNNI is paired with
+scalar FP32. Diff treats the preliminary 40/25/35 and calibrated 50/30/20
+v3 score labels as different CPU calibrations.
+
+### Historical revision 10 calibration
+
+Native Index v2 used the first six kernels and a 65% integer, 35% FP
+weighted geometric mean. Its historical fit used the six observed
+throughputs below in kernel order. The fit minimizes
 per-kernel log error across equally weighted hosts, then applies the lowest
 scale adjustment that keeps the M4 Pro prediction at or above 3,600.
 A common set of constants changes the overall scale by the same factor on
@@ -51,8 +80,10 @@ completes a full work unit in about 54–231 µs on these hosts. Runs record
 the active FP32 implementation, the build optimization level and seeded
 checksums. Native scores from opt-level 0 are ungraded.
 
-Each phase warms up all kernels before measurement. A 3 s round executes the
-six kernels in order with two 250 ms slices each. Quick measures 3 s single-core
+### Timing and telemetry
+
+Each phase warms up all kernels before measurement. A v3 round executes the
+eight kernels in order with two 187.5 ms slices each. Quick measures 3 s single-core
 and 6 s multi-core. Full measures 6 s and 24 s respectively. Soak measures 6 s and 120 s
 by default, preserving the same per-worker memory limits. Reduced windows
 shorten all slices while retaining the full kernel order. At each slice, workers
@@ -158,7 +189,7 @@ gates. The source of the complete rule set is
 
 | Minimum score | C | B | A | S | S+ |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Native Index v2 | 850 | 1100 | 1450 | 2150 | 3500 |
+| Native Index v2 and v3 | 850 | 1100 | 1450 | 2150 | 3500 |
 | Native Index (revisions 7–9) | 800 | 1400 | 2200 | 3400 | 4800 |
 | Geekbench 5 | 500 | 850 | 1350 | 1950 | 2500 |
 | Geekbench 6 and 7 | 600 | 1050 | 1650 | 2400 | 3200 |

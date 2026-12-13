@@ -22,23 +22,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux pins from the Flathub Geekbench 6 manifest. The macOS pin
-          # comes from Homebrew's geekbench 6.7.1 cask.
+          # Use the same archive names and SHA-256 pins as yabs-bench.
           - platform: linux-x86_64
             runner: ubuntu-latest
             machine: x86_64
-            gb6_archive: Geekbench-6.7.1-Linux.tar.gz
-            gb6_sha256: 0ddca977deb6d9db4bd866485f9408e72e2869d0dea0737b18d4bfe472858ace
+            gb6_archive: Geekbench-6.7.2-Linux.tar.gz
           - platform: linux-aarch64
             runner: ubuntu-24.04-arm
             machine: aarch64
-            gb6_archive: Geekbench-6.7.1-LinuxARMPreview.tar.gz
-            gb6_sha256: 6e59acb83e6dea3671e2e295365fc37c40fdd280cdbddd50acf248910e14a0e3
+            gb6_archive: Geekbench-6.7.2-LinuxARMPreview.tar.gz
           - platform: macos-arm64
             runner: macos-latest
             machine: arm64
-            gb6_archive: Geekbench-6.7.1-Mac.zip
-            gb6_sha256: 0cceb31fce4f40af265292c3ffe050ceb509aeabe647240dde73842e62401008
+            gb6_archive: Geekbench-6.7.2-Mac.zip
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -56,7 +52,6 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.run_geekbench_6
         env:
           GB6_ARCHIVE: ${{ matrix.gb6_archive }}
-          GB6_SHA256: ${{ matrix.gb6_sha256 }}
         shell: bash
         run: |
           work="$(mktemp -d)"
@@ -64,21 +59,30 @@ jobs:
           archive="$work/$GB6_ARCHIVE"
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
             --retry 2 --max-time 300 "https://geekbench-cdn.b-cdn.net/$GB6_ARCHIVE" -o "$archive"
-          printf '%s  %s\n' "$GB6_SHA256" "$archive" | LC_ALL=C shasum -a 256 -c -
+          pin="$(awk -v name="$GB6_ARCHIVE" '$2 == name {print $1}' crates/yabs-bench/src/geekbench6.sha256)"
+          [[ "$pin" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$pin" "$archive" | LC_ALL=C shasum -a 256 -c -
           case "$GB6_ARCHIVE" in
-            *.zip) unzip -q "$archive" -d "$work" ;;
-            *.tar.gz) tar -xzf "$archive" -C "$work" ;;
+            *.zip)
+              ditto -x -k "$archive" "$work"
+              gb6="$work/Geekbench 6.app/Contents/Resources/geekbench6"
+              ;;
+            *.tar.gz)
+              tar -xzf "$archive" -C "$work"
+              gb6="$work/${GB6_ARCHIVE%.tar.gz}/geekbench6"
+              ;;
           esac
-          gb6="$(find "$work" -type f -name geekbench6 -print -quit)"
-          test -n "$gb6" && test -x "$gb6"
-          "$gb6" --cpu | tee "$work/gb6.log"
+          test -x "$gb6"
+          "$gb6" --cpu > "$work/gb6.log"
           PYTHONPATH=ops python3 - "$work/gb6.log" "$RUNNER_TEMP/calibration/gb6.txt" <<'PY'
           import sys
           from pathlib import Path
           from compare_gb6_calibration import read_geekbench
           scores = read_geekbench(Path(sys.argv[1]).read_text())
+          # Keep only the CPU scores and public URL. Raw stdout may include a claim token.
           Path(sys.argv[2]).write_text(
               f"Single-Core Score {scores['single']}\nMulti-Core Score {scores['multi']}\n"
+              + (scores["result_url"] + "\n" if "result_url" in scores else "")
           )
           PY
       - uses: actions/upload-artifact@v7.0.2

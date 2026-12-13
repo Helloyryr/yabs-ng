@@ -8,7 +8,8 @@ pub const REPORT_SCHEMA_VERSION: &str = "1.4.0";
 // Revisions 8 and 9 changed memory, telemetry, disk and network methods.
 // The Native Index workload and scale remain compatible across revisions 7–9.
 pub const NATIVE_V2_REVISION: u32 = 10;
-pub const SUITE_REVISION: u32 = NATIVE_V2_REVISION;
+pub const NATIVE_V3_REVISION: u32 = 11;
+pub const SUITE_REVISION: u32 = NATIVE_V3_REVISION;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StageTimings {
@@ -133,9 +134,13 @@ pub struct CpuSubscores {
     pub int_single: f64,
     pub fp_single: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_single: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub int_multi: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fp_multi: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_multi: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -143,6 +148,17 @@ pub struct CpuSubscores {
 pub enum CpuKernelCategory {
     Integer,
     FloatingPoint,
+    AiSimd,
+}
+
+impl CpuKernelCategory {
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Integer => "Int",
+            Self::FloatingPoint => "FP",
+            Self::AiSimd => "AI",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -288,6 +304,8 @@ impl CpuBenchResult {
 pub enum NativeCpuKernel {
     Scalar,
     Avx2Fma,
+    Avx2FmaVnni,
+    Avx512Vnni,
     Neon,
 }
 
@@ -296,6 +314,8 @@ impl NativeCpuKernel {
         match self {
             Self::Scalar => "Scalar",
             Self::Avx2Fma => "AVX2",
+            Self::Avx2FmaVnni => "AVX2+FMA+VNNI",
+            Self::Avx512Vnni => "AVX-512 VNNI",
             Self::Neon => "NEON",
         }
     }

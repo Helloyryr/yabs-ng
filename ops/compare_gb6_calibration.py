@@ -8,10 +8,11 @@ from pathlib import Path
 import re
 
 from calibrate_cpu_v2 import KERNEL_IDS
+from calibrate_cpu_v3 import KERNEL_IDS as V3_KERNEL_IDS
 
 KERNELS_BY_REVISION = {
     10: KERNEL_IDS,
-    11: (*KERNEL_IDS, "ai_int8_gemm", "vec_img_conv"),
+    11: V3_KERNEL_IDS,
 }
 
 
@@ -22,13 +23,20 @@ def positive(value, name):
 
 
 def read_geekbench(text):
+    """Parse CPU stdout locally. Never include the private result claim link."""
     scores = {}
     for label, points in re.findall(
-        r"^\s*(Single|Multi)-Core Score\s*:?\s+([0-9]+)\s*$", text, flags=re.MULTILINE
+        r"^[ \t]*(Single|Multi)-Core Score[ \t]*:?[ \t]+([0-9]+)[ \t\r]*$", text, flags=re.MULTILINE
     ):
+        if label.lower() in scores:
+            raise ValueError(f"Duplicate GB6 {label}-Core score")
         scores[label.lower()] = positive(int(points), f"GB6 {label}-Core")
+    url = re.search(r"(?<!\S)https://browser\.geekbench\.com/v6/cpu/[0-9]+/?(?!\S)", text)
     if set(scores) != {"single", "multi"}:
-        raise ValueError("Geekbench 6 output has no complete CPU score pair")
+        link = f" (result: {url.group()})" if url else ""
+        raise ValueError("Geekbench 6 stdout has no complete CPU score pair" + link)
+    if url:
+        scores["result_url"] = url.group()
     return scores
 
 
@@ -44,6 +52,14 @@ def calibration_row(platform, report, gb6=None):
         "single": positive(cpu["single_core_score"], "Native Single-Core"),
         "multi": positive(cpu["multi_core_score"], "Native Multi-Core"),
     }
+    pillars = ("int", "fp", "ai") if revision == 11 else ("int", "fp")
+    # Older v2 artifacts can omit the entire optional subscore object.
+    if revision == 10 and cpu.get("subscores") is None:
+        pillars = ()
+    subscores = {
+        key: positive(cpu.get("subscores", {}).get(key), key)
+        for pillar in pillars for key in (f"{pillar}_single", f"{pillar}_multi")
+    }
     verdict = report["verdict"]
     # Preserve the report's ISA label, which can describe several SIMD
     # dispatch paths in a single Native v3 run.
@@ -55,6 +71,7 @@ def calibration_row(platform, report, gb6=None):
         "isa": cpu["method"].get("native_kernel") or cpu["score_label"],
         "score_label": cpu["score_label"],
         "native": native,
+        "subscores": subscores,
         "geekbench6": gb6,
         "native_over_gb6": {key: native[key] / gb6[key] for key in native} if gb6 else None,
         "kernels": {kernel["id"]: positive(kernel["single_ops_per_sec"], kernel["id"])
@@ -98,8 +115,19 @@ def markdown(rows, missing=()):
             f"{rating['grade']} · {rating['health']}",
         ]
         lines.append("| " + " | ".join(map(cell, values)) + " |")
+    for row in rows:
+        url = (row["geekbench6"] or {}).get("result_url")
+        if url:
+            lines.append(f"\n[{cell(row['platform'])} · Geekbench 6]({url})")
     if rows:
         platforms = [cell(row["platform"]) for row in rows]
+        lines += ["", "### Native subscores (SC / MC)", "",
+                  "| Platform | Int | FP | AI |", "| --- | ---: | ---: | ---: |"]
+        for row in rows:
+            scores = row["subscores"]
+            pairs = [f"{scores[p + '_single']:.1f} / {scores[p + '_multi']:.1f}"
+                     if p + "_single" in scores else "—" for p in ("int", "fp", "ai")]
+            lines.append("| " + " | ".join([cell(row["platform"]), *pairs]) + " |")
         lines += ["", "### Single-core kernel throughput (ops/s)", "",
                   "| Kernel | " + " | ".join(platforms) + " |",
                   "| --- | " + " | ".join(["---:"] * len(rows)) + " |"]

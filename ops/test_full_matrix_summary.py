@@ -42,7 +42,7 @@ class FullMatrixSummaryTest(unittest.TestCase):
         self.path = self.source / f"{ARTIFACT_PREFIX}{self.case['scenario']}"
         self.path.mkdir(parents=True)
         self.report = json.loads(FIXTURE.read_text(encoding="utf-8"))
-        self.report.update(schema_version="1.4.0", suite_revision=10)
+        self.report.update(schema_version="1.4.0", suite_revision=11)
         self.report["system"]["arch"] = self.report["envelope"]["arch"] = "x86_64"
         self.report["cpu"]["method"].update(optimization_level="3", native_kernel="avx2_fma")
         self.report["network"].update(offline_skipped=True, nodes=[], iperf3_used=False)

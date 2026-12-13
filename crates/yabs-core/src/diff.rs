@@ -172,7 +172,8 @@ fn cpu_suite_compatible(base: &ReportV1, target: &ReportV1) -> bool {
 
 fn cpu_block(base: &ReportV1, target: &ReportV1) -> Option<String> {
     if !cpu_suite_compatible(base, target) {
-        if [base.suite_revision, target.suite_revision].contains(&crate::bench_model::NATIVE_V2_REVISION)
+        if [base.suite_revision, target.suite_revision].into_iter()
+            .any(|revision| revision >= crate::bench_model::NATIVE_V2_REVISION)
             && [base, target].into_iter().any(|report| score_scale(report) == ScoreScale::NativeIndex)
         {
             return Some(format!("CPU benchmark suite changed (rev {} vs {})", base.suite_revision, target.suite_revision));
@@ -188,6 +189,9 @@ fn cpu_block(base: &ReportV1, target: &ReportV1) -> Option<String> {
     if base.cpu.unoptimized_native_workload() || target.cpu.unoptimized_native_workload() {
         return Some("unoptimized CPU build".into());
     }
+    if known_difference(v3_calibration(base), v3_calibration(target)) {
+        return Some("different Native v3 CPU calibrations".into());
+    }
     if known_difference(cpu_kernel(base), cpu_kernel(target)) {
         return Some("different native CPU kernels".into());
     }
@@ -202,6 +206,20 @@ fn cpu_block(base: &ReportV1, target: &ReportV1) -> Option<String> {
 
 fn cpu_kernel(report: &ReportV1) -> Option<NativeCpuKernel> {
     report.cpu.method.as_ref()?.native_kernel
+}
+
+fn v3_calibration(report: &ReportV1) -> Option<&str> {
+    if report.suite_revision != crate::bench_model::NATIVE_V3_REVISION
+        || score_scale(report) != ScoreScale::NativeIndex
+    {
+        return None;
+    }
+    let (weights, _) = report
+        .cpu
+        .score_label
+        .strip_prefix("Native v3 · ")?
+        .split_once(" · ")?;
+    matches!(weights, "40/25/35" | "50/30/20").then_some(weights)
 }
 
 fn native_profile(report: &ReportV1) -> Option<&str> {

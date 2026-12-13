@@ -38,7 +38,7 @@ def report_contract(out, name, *options):
         "--strict-fields", "--platform", "linux", *options,
     ], check=True)
     data = read_json(report)
-    require(data["schema_version"] == "1.4.0" and data["suite_revision"] == 10,
+    require(data["schema_version"] == "1.4.0" and data["suite_revision"] == 11,
             "unexpected benchmark contract")
     require(data["network"]["offline_skipped"] and not data["network"]["nodes"], "network ran in offline mode")
     return data

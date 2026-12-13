@@ -13,7 +13,7 @@ pub const NET_RETR_WARN: u64 = 15_000;
 pub const NET_RETR_GRADE_LIMIT: u64 = 20_000;
 pub const NET_SLOW_REGIONAL_MBPS: f64 = 50.0;
 
-// Native v2 grade floors in ascending order, C through S+.
+// Calibrated Native v2/v3 grade floors in ascending order, C through S+.
 const NATIVE_V2_GRADE_FLOORS: [f64; 5] = [850.0, 1100.0, 1450.0, 2150.0, 3500.0];
 
 pub fn cpu_tier(scale: ScoreScale, single_score: f64, native_v2: bool) -> (Tier, &'static str, &'static str) {

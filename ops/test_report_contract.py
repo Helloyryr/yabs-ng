@@ -77,7 +77,7 @@ class WriterContractTest(unittest.TestCase):
 
     def test_native_v2_fields_and_complete_rounds(self):
         from calibrate_cpu_v2 import KERNEL_IDS
-        from verify_report_contract import native_v2_contract
+        from verify_report_contract import native_cpu_contract
         self.report["suite_revision"] = 10
         cpu = self.report["cpu"]
         cpu["method"].pop("sha256_kernel", None)
@@ -101,7 +101,7 @@ class WriterContractTest(unittest.TestCase):
         validator = Draft7Validator(self.schema)
         validator.validate(self.report)
         check_declared_fields(self.report, self.schema)
-        native_v2_contract(self.report)
+        native_cpu_contract(self.report)
         self.report["envelope"]["run_profile"] = "Soak"
         self.report["network"]["manifest_source"] = "remote"
         bucket = self.report["telemetry_series"][-1]
@@ -109,16 +109,55 @@ class WriterContractTest(unittest.TestCase):
         bucket.update(sample_count=12, interval_us=3_000_000, ops_score_floor=5000, peak_steal_pct=0)
         validator.validate(self.report)
         check_declared_fields(self.report, self.schema)
-        native_v2_contract(self.report)
+        native_cpu_contract(self.report)
         bucket["ops_score_floor"] = 4000
         with self.assertRaisesRegex(ValueError, "incorrect compacted CPU throughput floor"):
-            native_v2_contract(self.report)
+            native_cpu_contract(self.report)
         bucket["ops_score_floor"] = 5000
         cpu["kernels"][0]["checksum"] = "bad"
         self.assertFalse(validator.is_valid(self.report))
         cpu["method"]["single_slice_scores"].pop()
         with self.assertRaisesRegex(ValueError, "complete rounds"):
-            native_v2_contract(self.report)
+            native_cpu_contract(self.report)
+
+    def test_native_v3_ai_fields_order_and_sliced_telemetry(self):
+        from calibrate_cpu_v3 import KERNEL_CATEGORIES, KERNEL_IDS
+        from verify_report_contract import native_cpu_contract
+
+        report = self.report
+        report["suite_revision"] = 11
+        cpu = report["cpu"]
+        cpu.update(engine="native-v3-separate-task", single_core_score=2500, multi_core_score=5000)
+        cpu["method"].pop("sha256_kernel", None)
+        cpu["method"].update(single_slice_scores=[2500] * 16, multi_slice_scores=[5000] * 16)
+        cpu["subscores"] = dict(int_single=2500, fp_single=2500, ai_single=2500,
+                                int_multi=5000, fp_multi=5000, ai_multi=5000)
+        cpu["kernels"] = [dict(id=key, category=category, single_ops_per_sec=1024,
+                               single_score=2500, checksum="0123456789abcdef", multi_score=5000,
+                               single_round_ops_per_sec=[1024], multi_round_ops_per_sec=[2048])
+                          for key, category in zip(KERNEL_IDS, KERNEL_CATEGORIES, strict=True)]
+        report["telemetry_series"] = [
+            {"elapsed_ms": 3000, "interval_us": 3_000_000, "sample_count": 16,
+             "ops_score": {"state": "measured", "value": 5000}, "ops_score_floor": 5000,
+             **{name: {"state": "unavailable", "value": "unsupported_platform"}
+                for name in ("steal_pct", "avg_freq_mhz", "cgroup_throttled_ms")}}
+        ]
+        validator = Draft7Validator(self.schema)
+        validator.validate(report)
+        check_declared_fields(report, self.schema)
+        native_cpu_contract(report)
+        for backend in ("avx2_fma_vnni", "avx512_vnni"):
+            cpu["method"]["native_kernel"] = backend
+            validator.validate(report)
+            check_declared_fields(report, self.schema)
+        cpu["subscores"].pop("ai_single")
+        self.assertFalse(validator.is_valid(report))
+        cpu["subscores"]["ai_single"] = 2500
+        cpu["kernels"][-1]["category"] = "floating_point"
+        with self.assertRaisesRegex(ValueError, "kernel category"):
+            native_cpu_contract(report)
+        cpu["kernels"] = cpu["kernels"][:6]
+        self.assertFalse(validator.is_valid(report))
 
     def test_iperf_mirror_metadata_is_optional_and_declared(self):
         node = {
