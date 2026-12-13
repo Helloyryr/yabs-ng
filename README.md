@@ -52,7 +52,7 @@ yabs-ng run --soak --offline
 yabs-ng run --soak --cpu-secs 180 --offline --skip-disk --skip-mem
 ```
 
-报告注明实际 CPU 观测窗口。长窗口比较最初两轮与最后四轮，定位持续下降。统计使用完整的 250ms 切片，长报告最多写入 120 个展示桶，保留平均吞吐、最低吞吐和峰值 CPU steal。
+报告注明实际 CPU 观测窗口。长窗口比较最初两轮与最后四轮，定位持续下降。统计使用完整的 187.5 ms 切片，长报告最多写入 120 个展示桶，保留平均吞吐、最低吞吐和峰值 CPU steal。
 
 ### 三、对标全网 Geekbench 6 榜单（可选）
 
@@ -89,8 +89,8 @@ yabs-ng run --max-duration 45 --disk-size 128
    - 精确按当前 `cpuset` / cgroup 限额统计真实物理与逻辑拓扑（如 `4 vCPU, 2P/4L` 或 Apple Silicon `8P+4E`），不把宿主机 96 核误报给 4 核容器。
    - Audit 环境摘要记录总内存、可用内存、Swap、磁盘工作目录所在文件系统的总容量与可用空间，以及 Uptime 和 1/5/15 分钟负载。
 2. **CPU 算力与超售体检（`CPU` / `Contention`）**
-   - **Native Index v2（套件修订 10）** 是开源、确定性的六项套件，涵盖压缩、解析、图搜索、查询、FP32 矩阵乘法与滤波、光线追踪。整数与浮点组按 **65% / 35%** 加权几何平均计分，单核和多核使用相同的固定参考吞吐。FP32 热路径运行时选择 `AVX2+FMA`、`NEON` 或标量。
-   - 参考吞吐用六台跨代真机的实测锚定，覆盖 Apple M4 Pro、AMD EPYC Genoa / Milan、Intel Xeon Sapphire Rapids / Skylake。可将原始报告与独立参考分交给 `python3 ops/calibrate_cpu_v2.py --sample report.json 2500` 复核拟合。`--gb 6` 仍封装官方闭源 Geekbench 6，并附带独立的稳定性探针。
+   - **Native Index v3（套件修订 11）** 保留 v2 六项确定性工作负载，并加入 INT8 矩阵乘法和 FP32 高斯加 Sobel 图像滤波。Int、FP、AI 三组按 **40% / 25% / 35%** 加权几何平均计分，单核和多核使用同一组参考吞吐。
+   - 初版参考吞吐锚定 Apple M4 Pro。可用 `python3 ops/calibrate_cpu_v3.py --sample report.json 3800` 复核，或重复传入 `--sample` 进行多机标定。`--gb 6` 仍可运行官方 Geekbench 6，并附带独立稳定性探针。
    - **三阶段 CPU PSI + `%Steal` + cgroup 限流 + 主频监控**：预检结束后，用独立 300 ms 窗口采集 Idle CPU PSI，再分别观测单核与满载。`--full` 模式测量 6s 单核与 24s 多核，以多核窗口捕获 Burst 积分耗尽与降频衰减。
 3. **内存吞吐与缓存层次延迟（`Memory`）**
    - 按探测到的真实 LLC（L3/L2）容量动态规划 `4 × LLC` 主存工作集，输出 `Read / Write / Copy` 带宽与阶梯指针追踪延迟（`L1 → L2 → L3 → DRAM`）。
@@ -265,7 +265,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 <summary>展开查看：核心计量口径与受限环境保护细则</summary>
 
 - **隔离与并发**：可用逻辑 CPU `<= 7` 时默认共享轻量采样，保留全部算力；`>= 8` 或显式传入 `--isolate` 时为遥测线程隔离独立核心（已知 SMT 时同步避开同核兄弟线程）。CPU 与内存复用同一负载线程计划。
-- **CPU 波动与持续性**：每轮 3s，按固定顺序运行六项内核，每项两个 250ms 切片。多核采用 Separate-Task 独立并发，各线程共享只读数据、持有自己的 scratch。按同一内核的第一轮吞吐归一化切片后再算 CV、IQR 和 P95 floor（P05）。长窗衰减比较前两轮和后两轮。`--quick` 默认 1/2 轮单核/多核，`--full` 默认 2/8 轮，短预算缩短整轮。
+- **CPU 波动与持续性**：每轮 3 秒，按固定顺序运行八项内核，每项两个 187.5 ms 切片。多核采用 Separate-Task 独立并发，各线程共享只读数据并持有自己的 scratch。切片按同一内核的全轮次吞吐归一化，再计算 CV、IQR 和 P95 floor（P05）。长窗衰减比较前两轮和最后四轮。`--quick` 默认 1/2 轮单核/多核，`--full` 默认 2/8 轮，短预算缩短整轮。
 - **内存预算与大页**：主存延迟目标 `max(64 MiB, 4 × LLC)`，所有 `>= 2 MiB` 探测点按 2 MiB 对齐以匹配 PMD 大页；带宽与延迟缓冲严格受限于可用内存的 `25%`（上限 `2 GiB`），有效可用内存低于 `128 MiB` 时自动跳过带宽测试防 OOM。
 - **磁盘响应与自适应**：磁盘健康仅由独立的 `4 KiB QD1 / QD4` 随机读写 P99（每项 `>= 100` 次 I/O）判定（`> 5 ms` 关注，`> 20 ms` 降级）；大块高队列仅评估吞吐。正式压测前执行 500ms 预探测并按盘速与可用空间自动缩放测试文件，空间不足 `96 MiB` 时优雅跳过。
 - **硬时间预算与目录探测**：`--quick` / `--full` 总预算上限分别为 `60s` / `240s`（`--max-duration` 可覆盖），磁盘阶段上限 `25s`，网络阶段上限 `60s`。`--audit` 使用所选档位的预算。工作目录按 `--work-dir` → `TMPDIR` → `/tmp` → `/var/tmp` → 当前目录依次探测。

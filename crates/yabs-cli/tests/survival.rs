@@ -315,7 +315,7 @@ fn native_audit_cpu_only_reports_measured_slices() {
     assert!(!stages.iter().any(|stage| stage["stage"] == "disk_probe"));
     assert_eq!(report["envelope"]["run_profile"], "Custom");
     let cpu = &report["cpu"];
-    assert_eq!(report["suite_revision"], 10);
+    assert_eq!(report["suite_revision"], 11);
     assert_eq!(cpu["sustained_p50_score"]["state"], "measured");
     assert!(cpu["sustained_p50_score"]["value"].as_f64().unwrap() > 0.0);
     let method = &cpu["method"];
@@ -323,17 +323,20 @@ fn native_audit_cpu_only_reports_measured_slices() {
     assert!(method["multi_warmup_ms"].as_u64().unwrap() > 0);
     let single_scores = method["single_slice_scores"].as_array().unwrap();
     let multi_scores = method["multi_slice_scores"].as_array().unwrap();
-    // Each 2s phase evenly shortens one full 12-slice round.
-    assert_eq!(single_scores.len(), 12, "{method}");
-    assert_eq!(multi_scores.len(), 12, "{method}");
+    // Each 2s phase evenly shortens one full 16-slice round.
+    assert_eq!(single_scores.len(), 16, "{method}");
+    assert_eq!(multi_scores.len(), 16, "{method}");
     assert!(single_scores.iter().all(|score| score.as_f64().unwrap() > 0.0));
     let measured_scores: Vec<_> = report["telemetry_series"].as_array().unwrap()
         .iter().filter(|sample| sample["ops_score"]["state"] == "measured")
         .map(|sample| sample["ops_score"]["value"].clone()).collect();
     assert_eq!(*multi_scores, measured_scores, "{method}");
-    assert_eq!(cpu["telemetry_samples"], 12);
+    assert_eq!(cpu["telemetry_samples"], 16);
     let kernels = cpu["kernels"].as_array().unwrap();
-    assert_eq!(kernels.len(), 6);
+    assert_eq!(kernels.len(), 8);
+    assert_eq!(cpu["engine"], "native-v3-separate-task");
+    assert!(cpu["subscores"]["ai_single"].as_f64().unwrap() > 0.0);
+    assert!(cpu["subscores"]["ai_multi"].as_f64().unwrap() > 0.0);
     for kernel in kernels {
         assert_eq!(kernel["single_round_ops_per_sec"].as_array().unwrap().len(), 1);
         assert_eq!(kernel["multi_round_ops_per_sec"].as_array().unwrap().len(), 1);
@@ -402,7 +405,7 @@ printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}'
     };
     let report = run("no");
     assert_eq!(report.schema_version, "1.4.0");
-    assert_eq!(report.suite_revision, 10);
+    assert_eq!(report.suite_revision, 11);
     assert!(report.network.iperf3_used);
     let node = &report.network.nodes[0];
     let attempts: Vec<u16> = std::fs::read_to_string(path.with_extension("ports")).unwrap()

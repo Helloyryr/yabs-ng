@@ -138,7 +138,7 @@ fn compact_points(points: Vec<TelemetryPoint>) -> Vec<TelemetryPoint> {
     if points.len() <= MAX_DISPLAY_POINTS {
         return points;
     }
-    // Multiples of a round avoid cutting the standard six-kernel cycle.
+    // Multiples of a round avoid cutting the kernel cycle.
     let bucket_len =
         points.len().div_ceil(MAX_DISPLAY_POINTS * SLICES_PER_ROUND) * SLICES_PER_ROUND;
     points
@@ -215,7 +215,7 @@ mod tests {
 
     #[test]
     fn fast_and_default_cpu_slices_keep_host_steal_visible_in_audit() {
-        for count in [12, 8] {
+        for count in [16, 12, 8] {
             let mut report = summarize(host_samples(), false, Metric::default(), false);
             report.cpu_score_samples = score_samples(count);
             let mut output: ReportV1 =
@@ -308,13 +308,13 @@ mod tests {
             })
             .collect();
         let mut telemetry = summarize(ticks, false, Metric::default(), false);
-        telemetry.cpu_score_samples = (1..=480)
+        telemetry.cpu_score_samples = (1_u64..=640)
             .map(|i| CpuScoreSample {
-                elapsed_ms: i * 250,
-                interval_us: 250_000,
-                score: if i <= 180 {
+                elapsed_ms: (i * 187_500).div_ceil(1_000),
+                interval_us: 187_500,
+                score: if i <= 240 {
                     1000.0
-                } else if i == 191 {
+                } else if i == 255 {
                     500.0
                 } else {
                     650.0
@@ -323,20 +323,20 @@ mod tests {
             .collect();
         let points = cpu_telemetry_points(&telemetry);
         assert_eq!(points.len(), 40);
-        assert_eq!(telemetry.cpu_score_samples.len(), 480);
+        assert_eq!(telemetry.cpu_score_samples.len(), 640);
         assert_eq!(
             points
                 .iter()
                 .map(|p| p.sample_count.unwrap())
                 .sum::<usize>(),
-            480
+            640
         );
         assert_eq!(points.last().unwrap().elapsed_ms, 120_000);
         assert_eq!(points[8].steal_pct, Metric::Measured(2.0));
         assert_eq!(points[8].peak_steal(), Some(24.0));
         assert_eq!(points[15].ops_score_floor, Some(500.0));
-        assert_eq!(points[15].ops_score, Metric::Measured(637.5));
-        assert_eq!(points[15].cgroup_throttled_ms, Metric::Measured(15.0));
+        assert_eq!(points[15].ops_score, Metric::Measured(640.6));
+        assert!((points[15].cgroup_throttled_ms.value().unwrap() - 15.0).abs() < 0.1);
         assert_eq!(points.last().unwrap().ops_score, Metric::Measured(650.0));
     }
 }

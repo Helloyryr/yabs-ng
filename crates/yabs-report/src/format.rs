@@ -93,8 +93,15 @@ pub(crate) fn cpu_window_title(report: &ReportV1) -> String {
 
 pub(crate) fn cpu_subscores(scores: &yabs_core::bench_model::CpuSubscores) -> String {
     let mut text = format!("Int {:.0} · FP {:.0}", scores.int_single, scores.fp_single);
+    if let Some(ai) = scores.ai_single {
+        text.push_str(&format!(" · AI {ai:.0}"));
+    }
     if let (Some(int), Some(fp)) = (scores.int_multi, scores.fp_multi) {
-        text.push_str(&format!(" (Multi Int {int:.0} · FP {fp:.0})"));
+        text.push_str(&format!(" (Multi Int {int:.0} · FP {fp:.0}"));
+        if let Some(ai) = scores.ai_multi {
+            text.push_str(&format!(" · AI {ai:.0}"));
+        }
+        text.push(')');
     }
     text
 }

@@ -26,11 +26,15 @@ type MulAdd = unsafe fn(&mut [f32], &[f32], f32);
 
 #[derive(Clone, Copy)]
 pub(super) struct Dispatch {
-    pub kind: NativeCpuKernel,
+    kind: NativeCpuKernel,
     mul_add: MulAdd,
 }
 
 impl Dispatch {
+    pub fn kind(self) -> NativeCpuKernel {
+        self.kind
+    }
+
     pub fn detect() -> Self {
         #[cfg(target_arch = "x86_64")]
         if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
@@ -50,7 +54,7 @@ impl Dispatch {
         Self::scalar()
     }
 
-    fn scalar() -> Self {
+    pub(super) fn scalar() -> Self {
         Self {
             kind: NativeCpuKernel::Scalar,
             mul_add: scalar,

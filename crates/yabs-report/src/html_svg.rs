@@ -156,6 +156,7 @@ pub fn render_html(report: &ReportV1) -> String {
         ("PREFLIGHT_NOTES", &preflight_notes),
         ("CPU_WINDOW_TITLE", &escape_html(&cpu_window_title(report))),
         ("CPU_RESULT_LINK", &result_link),
+        ("CPU_KERNELS", &render_cpu_kernels(cpu)),
         ("SINGLE_KPI", &single_kpi),
         ("MULTI_KPI", &multi_kpi),
         ("STEAL_KPI", &steal_kpi),
@@ -422,6 +423,27 @@ fn render_radar_svg(report: &ReportV1) -> String {
         dk = disk_norm * 100.0,
         mc = mc_eff * 100.0
     )
+}
+
+fn render_cpu_kernels(cpu: &yabs_core::bench_model::CpuBenchResult) -> String {
+    let mut html = String::new();
+    if let Some(scores) = &cpu.subscores {
+        let _ = write!(html, "<p>{}</p>", escape_html(&crate::format::cpu_subscores(scores)));
+    }
+    if cpu.kernels.is_empty() {
+        return html;
+    }
+    let sustained_label = if cpu.threads_used == 1 { "1T" } else { "MC" };
+    let _ = write!(html, "<table><thead><tr><th>Kernel</th><th>Category</th><th class=\"num\">SC</th><th class=\"num\">{sustained_label}</th><th class=\"num\">Scaling</th></tr></thead><tbody>");
+    for row in &cpu.kernels {
+        let multi = row.multi_score.map_or_else(|| "--".into(), |value| format!("{value:.0}"));
+        let scaling = row.multi_score.filter(|_| cpu.threads_used > 1 && row.single_score > 0.0)
+            .map_or_else(|| "--".into(), |value| format!("{:.2}x", value / row.single_score));
+        let _ = write!(html, "<tr><td class=\"mono\">{}</td><td>{}</td><td class=\"num\">{:.0}</td><td class=\"num\">{multi}</td><td class=\"num\">{scaling}</td></tr>",
+            escape_html(&row.id), row.category.short_label(), row.single_score);
+    }
+    html.push_str("</tbody></table>");
+    html
 }
 
 fn render_memory_html(report: &ReportV1) -> String {

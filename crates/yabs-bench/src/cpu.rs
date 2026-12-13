@@ -1,15 +1,16 @@
 mod compress;
 mod gemm;
 mod graph;
+mod img;
+mod int8;
 mod parse;
 mod query;
 mod ray;
 mod scoring;
 
 use crate::prng::ChaCha8Rng;
-use gemm::Dispatch;
 use scoring::{PhaseScore, Slice};
-pub use scoring::{BASE_SCORE, REF_OPS};
+pub use scoring::{BASE_SCORE, REF_OPS_V3};
 use std::hint::black_box;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -27,19 +28,48 @@ use yabs_core::rating::{CpuPsiBasis, ScoreScale};
 use yabs_telemetry::sampler::{sample_idle_cpu_psi, start_isolated_sampler, CpuPsiWindow, SamplerConfig};
 use yabs_telemetry::stats::{summarize, TelemetryReport};
 
-const IDS: [&str; 6] = [
+const IDS: [&str; 8] = [
     "int_compress",
     "int_parse",
     "int_graph",
     "int_query",
     "fp_gemm_filter",
     "fp_raytrace",
+    "ai_int8_gemm",
+    "vec_img_conv",
 ];
 const KERNELS: usize = IDS.len();
 pub const SLICES_PER_ROUND: usize = KERNELS * 2;
 const ROUND: Duration = Duration::from_secs(3);
 const MIN_SLICE: Duration = Duration::from_millis(90);
-const WARMUP_PER_KERNEL: Duration = Duration::from_millis(8);
+const WARMUP_PER_KERNEL: Duration = Duration::from_millis(6);
+
+#[derive(Clone, Copy)]
+struct Dispatch {
+    fp: gemm::Dispatch,
+    int8: int8::Dispatch,
+}
+
+impl Dispatch {
+    fn detect() -> Self {
+        Self { fp: gemm::Dispatch::detect(), int8: int8::Dispatch::detect() }
+    }
+
+    fn tag(self) -> &'static str {
+        match (self.fp.kind(), self.int8.isa) {
+            (NativeCpuKernel::Neon, Some("DotProd")) => "NEON+DotProd",
+            (NativeCpuKernel::Avx2Fma, Some("VNNI")) => "AVX2+FMA+VNNI",
+            (NativeCpuKernel::Scalar, Some("AVX2")) => "AVX2 INT8",
+            (NativeCpuKernel::Scalar, Some("VNNI")) => "VNNI INT8",
+            (kind, _) => isa_tag(kind),
+        }
+    }
+
+    #[cfg(test)]
+    fn scalar() -> Self {
+        Self { fp: gemm::Dispatch::scalar(), int8: int8::Dispatch::scalar() }
+    }
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct CpuBenchConfig {
@@ -73,6 +103,8 @@ struct Dataset {
     query: query::Data,
     images: gemm::Images,
     scene: ray::Scene,
+    int8: int8::Input,
+    image_conv: img::Input,
 }
 
 impl Dataset {
@@ -84,6 +116,8 @@ impl Dataset {
             query: query::input(seed),
             images: gemm::input(seed),
             scene: ray::input(seed),
+            int8: int8::input(seed),
+            image_conv: img::input(seed),
         }
     }
 }
@@ -94,6 +128,8 @@ struct Scratch {
     graph: graph::Scratch,
     query: query::Scratch,
     gemm: gemm::Scratch,
+    int8: int8::Scratch,
+    image_conv: img::Scratch,
 }
 
 impl Scratch {
@@ -104,6 +140,8 @@ impl Scratch {
             graph: graph::Scratch::new(),
             query: query::Scratch::new(),
             gemm: gemm::Scratch::new(),
+            int8: int8::Scratch::new(),
+            image_conv: img::Scratch::new(),
         }
     }
 
@@ -116,11 +154,24 @@ impl Scratch {
             1 => self.parse.run(&data.parse, unit),
             2 => self.graph.run(&data.graph, unit),
             3 => self.query.run(&data.query, unit),
-            4 => self.gemm.run(dispatch, &data.images, unit),
+            4 => self.gemm.run(dispatch.fp, &data.images, unit),
             5 => data.scene.run(unit),
+            6 => { self.int8.run(dispatch.int8, &data.int8, unit); 0 }
+            7 => { self.image_conv.run(dispatch.fp, &data.image_conv, unit); 0 }
             _ => unreachable!(),
         };
         black_box(digest)
+    }
+
+    // Full verification of fixed units happens outside timed slices. Timed AI
+    // units retain the whole output without charging it for a serial hash.
+    fn digest(&mut self, data: &Dataset, dispatch: Dispatch, kernel: usize, unit: usize) -> u64 {
+        let legacy = self.run(data, dispatch, kernel, unit);
+        match kernel {
+            6 => self.int8.digest(),
+            7 => self.image_conv.digest(),
+            _ => legacy,
+        }
     }
 }
 
@@ -259,7 +310,7 @@ fn phase(
                             if id == 0 {
                                 reference[kernel] =
                                     [0, 17, 29].into_iter().fold(0, |digest, unit| {
-                                        mix(digest, scratch.run(&data, dispatch, kernel, unit))
+                                        mix(digest, scratch.digest(&data, dispatch, kernel, unit))
                                     });
                             }
                             while Instant::now() < until && !crate::cmd::is_aborted() {
@@ -466,13 +517,13 @@ pub fn run_cpu_with_updates(
     telemetry.summary.idle_cpu_psi_pct = Some(idle_psi);
     telemetry.summary.single_core_cpu_psi_pct = single_psi;
     let mut result = CpuBenchResult {
-        engine: "native-v2-separate-task".into(),
-        score_label: format!("Native v2 · 65/35 · {}", isa_tag(dispatch.kind)),
+        engine: "native-v3-separate-task".into(),
+        score_label: format!("Native v3 · 40/25/35 · {}", dispatch.tag()),
         score_scale: Some(ScoreScale::NativeIndex),
         threads_used: placement.threads,
         duration_secs: (sc_phase.window_ms + 500) / 1_000,
         method: Some(CpuMethod {
-            native_kernel: Some(dispatch.kind),
+            native_kernel: Some(dispatch.fp.kind()),
             optimization_level: Some(env!("YABS_ENGINE_OPT_LEVEL").into()),
             single_warmup_ms: sc_phase.warmup_ms,
             single_window_ms: sc_phase.window_ms,
@@ -495,18 +546,20 @@ pub fn run_cpu_with_updates(
     result.subscores = Some(CpuSubscores {
         int_single: round1(single.int),
         fp_single: round1(single.fp),
+        ai_single: Some(round1(single.ai)),
         int_multi: None,
         fp_multi: None,
+        ai_multi: None,
     });
     result.kernels = IDS
         .iter()
         .enumerate()
         .map(|(i, &id)| CpuKernelResult {
             id: id.into(),
-            category: if i < 4 {
-                CpuKernelCategory::Integer
-            } else {
-                CpuKernelCategory::FloatingPoint
+            category: match i {
+                0..4 => CpuKernelCategory::Integer,
+                4..6 => CpuKernelCategory::FloatingPoint,
+                _ => CpuKernelCategory::AiSimd,
             },
             single_ops_per_sec: round1(single.rates[i]),
             single_score: round1(single.scores[i]),
@@ -578,6 +631,7 @@ pub fn run_cpu_with_updates(
     if let Some(subscores) = &mut result.subscores {
         subscores.int_multi = Some(round1(multi.int));
         subscores.fp_multi = Some(round1(multi.fp));
+        subscores.ai_multi = Some(round1(multi.ai));
     }
     for (i, kernel) in result.kernels.iter_mut().enumerate() {
         kernel.multi_ops_per_sec = Some(round1(multi.rates[i]));
@@ -636,7 +690,7 @@ fn isa_tag(kind: NativeCpuKernel) -> &'static str {
 }
 
 pub fn active_native_isa_tag() -> &'static str {
-    isa_tag(Dispatch::detect().kind)
+    Dispatch::detect().tag()
 }
 
 #[cfg(test)]
@@ -651,22 +705,79 @@ mod tests {
         let mut scratch = Scratch::new();
         let dispatch = Dispatch::detect();
         for (kernel, name) in IDS.iter().enumerate() {
-            let first = scratch.run(&a, dispatch, kernel, 17);
-            assert_ne!(first, scratch.run(&another, dispatch, kernel, 17), "{name}");
-            assert_eq!(first, scratch.run(&b, dispatch, kernel, 17), "{name}");
+            let first = scratch.digest(&a, dispatch, kernel, 17);
+            assert_ne!(first, scratch.digest(&another, dispatch, kernel, 17), "{name}");
+            assert_eq!(first, scratch.digest(&b, dispatch, kernel, 17), "{name}");
         }
     }
 
     #[test]
-    fn schedules_keep_all_six_kernels_when_scaled() {
-        for (seconds, rounds) in [(3, 1), (6, 2), (24, 8)] {
+    fn fixed_seed_matches_all_eight_reference_checksums() {
+        let data = Dataset::new(0x5941_4253);
+        let mut scratch = Scratch::new();
+        let expected = [
+            0x095d_935b_3e33_f451, 0xd501_2310_8184_da60, 0x18d6_1b09_260d_a50c,
+            0x95fa_c0cc_eaa4_81b6, 0xea75_93fe_8a4c_655c, 0xd680_2dd0_d063_b52e,
+            0xfb34_a8d0_60b4_e296, 0x936e_9b6c_b3e4_0999,
+        ];
+        for dispatch in [Dispatch::scalar(), Dispatch::detect()] {
+            for (kernel, (&name, &expected)) in IDS.iter().zip(&expected).enumerate() {
+                let digest = [0, 17, 29].into_iter().fold(0, |digest, unit| {
+                    mix(digest, scratch.digest(&data, dispatch, kernel, unit))
+                });
+                assert_eq!(digest, expected, "{name} ({})", dispatch.tag());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual Release microbenchmark, run with --ignored --nocapture --test-threads=1"]
+    fn release_kernel_throughput() {
+        assert_ne!(env!("YABS_ENGINE_OPT_LEVEL"), "0", "use cargo test --release");
+        let data = Dataset::new(0x5941_4253);
+        let mut scratch = Scratch::new();
+        let baseline = Dispatch::scalar();
+        let native = Dispatch::detect();
+        let mut trial = |kernel, dispatch, duration| {
+            let start = Instant::now();
+            let mut units = 0;
+            while start.elapsed() < duration {
+                scratch.run(&data, dispatch, kernel, units);
+                units += 1;
+            }
+            units as f64 / start.elapsed().as_secs_f64()
+        };
+        println!("kernel,scalar_ops_per_sec,native_ops_per_sec,speedup,path");
+        for (kernel, name) in IDS.iter().enumerate() {
+            trial(kernel, baseline, Duration::from_millis(25));
+            trial(kernel, native, Duration::from_millis(25));
+            let mut scalar = [0.; 3];
+            let mut simd = [0.; 3];
+            for (scalar, simd) in scalar.iter_mut().zip(&mut simd) {
+                *scalar = trial(kernel, baseline, Duration::from_millis(200));
+                *simd = trial(kernel, native, Duration::from_millis(200));
+            }
+            scalar.sort_by(f64::total_cmp);
+            simd.sort_by(f64::total_cmp);
+            let path = match kernel {
+                4 | 7 => isa_tag(native.fp.kind()),
+                6 => native.int8.isa.unwrap_or("Scalar"),
+                _ => "shared implementation",
+            };
+            println!("{name},{:.1},{:.1},{:.3},{path}", scalar[1], simd[1], simd[1] / scalar[1]);
+        }
+    }
+
+    #[test]
+    fn schedules_keep_all_eight_kernels_when_scaled() {
+        for (seconds, rounds) in [(3, 1), (6, 2), (24, 8), (120, 40)] {
             let duration = Duration::from_secs(seconds);
             let schedule = Schedule::new(duration, duration);
             assert_eq!(
                 schedule,
                 Schedule {
                     rounds,
-                    slice: Duration::from_millis(250)
+                    slice: Duration::from_micros(187_500)
                 }
             );
         }

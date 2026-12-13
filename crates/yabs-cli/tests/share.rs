@@ -331,7 +331,7 @@ fn shares_gzip_by_default_and_keeps_unredacted_local_artifacts() {
         let Exchange { payload, .. } = mock.finish();
         assert_eq!(payload["report"]["envelope"]["redacted"], true);
         assert_eq!(payload["report"]["schema_version"], "1.4.0");
-        assert_eq!(payload["report"]["suite_revision"], 10);
+        assert_eq!(payload["report"]["suite_revision"], 11);
         assert_eq!(
             payload["report"]["system"]["host"]["hostname"],
             "[REDACTED_HOST]"

@@ -292,7 +292,7 @@ impl RunProfile {
 
     pub(crate) fn cpu_windows(self, degraded: bool, seconds: Option<u64>) -> (u64, u64) {
         if self == Self::Soak {
-            // The Native v2 working set and low-memory worker cap are unchanged.
+            // Keep the native workload inside the existing low-memory worker cap.
             (6, seconds.unwrap_or(120).clamp(2, 600))
         } else {
             native_cpu_windows(self.extended(), degraded, seconds)

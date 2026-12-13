@@ -1694,6 +1694,7 @@ fn native_v2_report_fixture() -> ReportV1 {
     report.cpu.sc_cv_pct = Some(0.5);
     report.cpu.subscores = Some(CpuSubscores {
         int_single: 1510.0, fp_single: 1425.0,
+        ai_single: None, ai_multi: None,
         int_multi: Some(5010.0), fp_multi: Some(4755.0),
     });
     report.cpu.method = Some(CpuMethod {
@@ -1711,6 +1712,51 @@ fn native_v2_report_fixture() -> ReportV1 {
             multi_round_ops_per_sec: vec![1400.0; 2],
         }).collect();
     report
+}
+
+#[test]
+fn native_v3_renders_ai_and_all_eight_kernels() {
+    use yabs_core::bench_model::CpuKernelCategory;
+
+    let mut report = native_v2_report_fixture();
+    let macos: ReportV1 = serde_json::from_str(include_str!(
+        "../../yabs-core/tests/compat_fixtures/v090-macos.json"
+    )).unwrap();
+    report.system = macos.system;
+    report.suite_revision = 11;
+    report.cpu.engine = "native-v3-separate-task".into();
+    report.cpu.score_label = "Native v3 · 40/25/35 · NEON+DotProd".into();
+    let scores = report.cpu.subscores.as_mut().unwrap();
+    scores.ai_single = Some(1530.0);
+    scores.ai_multi = Some(5120.0);
+    for id in ["ai_int8_gemm", "vec_img_conv"] {
+        let mut kernel = report.cpu.kernels[0].clone();
+        kernel.id = id.into();
+        kernel.category = CpuKernelCategory::AiSimd;
+        report.cpu.kernels.push(kernel);
+    }
+    let html = yabs_report::html_svg::render_html(&report);
+    assert!(html.contains("Int 1510 · FP 1425 · AI 1530"));
+    assert!(html.contains("AI 5120") && html.contains("<th>Category</th>"));
+    for kernel in &report.cpu.kernels {
+        assert!(html.contains(&format!(">{}</td>", kernel.id)));
+    }
+    for width in [50, 88] {
+        let output = render_terminal_with_options(&report, &[], RenderOptions {
+            width, view: TerminalView::Audit, ..RenderOptions::plain_default()
+        });
+        assert_max_width(&output, width);
+        let tail = &output[output.find("▸ CPU BENCHMARK").unwrap()..];
+        let (cpu, _) = tail.split_once("▸ MEMORY").unwrap();
+        assert!(cpu.contains("16 slices per round") && cpu.contains("AI 1530"));
+        assert!(cpu.contains("ai_int8_gemm") && cpu.contains("vec_img_conv"));
+        assert_snapshot(&format!("native_v3_audit_cpu_{width}.txt"), cpu.trim_end());
+    }
+    let simple = render_terminal_with_options(&report, &[], RenderOptions {
+        width: 50, view: TerminalView::Simple, ..RenderOptions::plain_default()
+    });
+    assert_max_width(&simple, 50);
+    assert!(simple.contains("AI 1530") && simple.contains("AI 5120"));
 }
 
 #[test]

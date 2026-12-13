@@ -61,7 +61,7 @@ def validate_report(case, report, paths):
     from verify_report_contract import full_workload, require, terminal_contract
 
     require(report["schema_version"] == "1.4.0", "expected Schema 1.4.0")
-    require(report["suite_revision"] == 10, "expected Suite revision 10")
+    require(report["suite_revision"] == 11, "expected Suite revision 11")
     require(report["system"]["os"] == "linux" and report["system"]["arch"] == case["arch"],
             "report OS or architecture does not match the scenario")
     terminal_path = paths / "terminal.txt"

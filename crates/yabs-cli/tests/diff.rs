@@ -548,18 +548,20 @@ fn tmpfs_warns_on_either_side_and_is_not_a_disk_baseline() {
 }
 
 #[test]
-fn native_v2_never_compares_scores_against_revision_9() {
+fn native_v2_and_v3_never_compare_scores_across_suite_boundaries() {
     let mut base: Value = serde_json::from_str(include_str!("../../yabs-core/tests/compat_fixtures/v081-ubuntu.json")).unwrap();
-    base["suite_revision"] = 9.into();
-    let mut target = base.clone();
-    target["suite_revision"] = 10.into();
-    target["cpu"]["single_core_score"] = 2500.into();
-    let output = Pair::new(&base, &target).run("88", &["--json"]);
-    let data = json(&output);
-    for id in ["cpu.single_core", "cpu.multi_core"] {
-        let metric = row(&data, id);
-        assert_eq!(metric["status"], "incomparable");
-        assert!(!metric["delta_pct"].is_number());
+    for (old, new) in [(9, 10), (9, 11), (10, 11)] {
+        base["suite_revision"] = old.into();
+        let mut target = base.clone();
+        target["suite_revision"] = new.into();
+        target["cpu"]["single_core_score"] = 2500.into();
+        let output = Pair::new(&base, &target).run("88", &["--json"]);
+        let data = json(&output);
+        for id in ["cpu.single_core", "cpu.multi_core"] {
+            let metric = row(&data, id);
+            assert_eq!(metric["status"], "incomparable");
+            assert!(!metric["delta_pct"].is_number());
+        }
+        assert!(String::from_utf8_lossy(&output.stdout).contains("CPU benchmark suite changed"));
     }
-    assert!(String::from_utf8_lossy(&output.stdout).contains("CPU benchmark suite changed"));
 }
