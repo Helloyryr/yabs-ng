@@ -188,11 +188,7 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
             write_kv_segments(out, width, compact, st, "CPU Variance", &[
                 format!("Single CV {} / IQR {} / {} slices", pct(cpu.sc_cv_pct), pct(cpu.sc_iqr_pct), method.single_slice_scores.len()),
                 format!("Multi CV {} / IQR {} / {} slices", pct(cpu.mc_cv_pct), pct(cpu.mc_iqr_pct), method.multi_slice_scores.len()),
-                format!("Confidence {}", cpu.confidence.map_or("N/A", |c| match c {
-                    yabs_core::bench_model::Confidence::High => "High",
-                    yabs_core::bench_model::Confidence::Moderate => "Moderate",
-                    yabs_core::bench_model::Confidence::Noisy => "Noisy",
-                })),
+                format!("Confidence {}", cpu.confidence.map_or("N/A", yabs_core::bench_model::Confidence::as_str)),
             ], sep);
         }
     }

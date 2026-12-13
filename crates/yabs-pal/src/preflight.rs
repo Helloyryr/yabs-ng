@@ -86,7 +86,7 @@ pub fn apply_disk_space(plan: &mut PreflightPlan, requested_mib: u64, space: Dis
         return Some(reason);
     }
 
-    plan.disk_test_size_mb = requested_mib.min(space.safe_mib());
+    plan.disk_test_size_mb = requested_mib.min(space.workload_mib());
     if plan.disk_test_size_mb < requested_mib {
         plan.notes.push(format!(
             "Limited disk space: reduced {requested_mib} MiB to {} MiB (preserving {:.1} MiB safety headroom)",
@@ -224,7 +224,7 @@ mod tests {
         for requested in [1024, 2048] {
             let mut plan = build_preflight_plan(&fp);
             assert_eq!(apply_disk_space(&mut plan, requested, space), None);
-            assert_eq!(plan.disk_test_size_mb, 188);
+            assert_eq!(plan.disk_test_size_mb, 94);
             assert!(!plan.skip_disk && !plan.degraded);
             assert!(plan.notes.iter().any(|note| note.contains("preserving 512.0 MiB")));
         }

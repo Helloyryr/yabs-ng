@@ -210,7 +210,7 @@ pub fn emit_run_outputs(
                 let canonical_cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
                 let display = path.strip_prefix(&canonical_cwd).unwrap_or(&path);
                 status.push_str(&render_share_status(
-                    "Delete token file",
+                    "Delete token",
                     &format!("{} (chmod 600, keep private)", display.to_string_lossy().escape_default()),
                     share_render_opts,
                 ));

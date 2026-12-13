@@ -11,6 +11,8 @@ Mode: Net-iperf3 · Privacy: Redacted
                 Single 1850 (±8.2%)
                 Multi 4921 (3T · 2.66x)
                 [Native · AVX2]
+  Confidence  : Moderate measurement variance
+                (±8.2% CV)
   Contention  : Active — 18.4% CPU queue wait
                 (PSI), 1.2% host steal
   Memory      : Copy 36.80 GB/s │ DRAM working set

@@ -204,7 +204,7 @@ pub fn render_share_status(label: &str, value: &str, opts: RenderOptions) -> Str
     let prefix_width = visible_width(&prefix);
     if prefix_width + visible_width(value) <= width {
         let _ = writeln!(out, "{prefix}{value}");
-    } else if label == "Delete token file" {
+    } else if label == "Delete token" {
         let available = width - prefix_width;
         for (index, line) in primitives::wrap_plain_text(value, available, available).iter().enumerate() {
             if index == 0 {

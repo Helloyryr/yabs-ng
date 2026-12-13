@@ -164,7 +164,7 @@ pub fn run_disk_with_updates(
         result.unavailable_reason = Some(UnavailReason::InsufficientDiskSpace);
         return result;
     }
-    let limit = space.safe_mib().min(cfg.max_size_mib.unwrap_or(u64::MAX));
+    let limit = space.workload_mib().min(cfg.max_size_mib.unwrap_or(u64::MAX));
     let profile = adaptive::select_profile(estimate, cfg.file_size_mb, cfg.explicit_size, cfg.audit, limit);
     let mut run_cfg = cfg.clone();
     run_cfg.file_size_mb = profile.actual_mib;
@@ -513,6 +513,16 @@ fn run_native_disk_benchmark(
     let uring_probe = probes.native_uring.filter(|_| direct_effective).map(|probe| probe());
     let mut run_uring = probes.run_uring.filter(|_| matches!(uring_probe, Some(Ok(()))));
     let mut engine_fallback_reason = uring_probe.and_then(Result::err).map(|reason| reason.to_string());
+    let workspace = test_path.parent().unwrap_or(&cfg.workdir);
+    let space_for_replacement = || {
+        DiskSpace::at(workspace).is_ok_and(|space| {
+            space.available_bytes.saturating_sub(space.reserve()) >= file_bytes
+        })
+    };
+    if run_uring.is_some() && !space_for_replacement() {
+        run_uring = None;
+        engine_fallback_reason = Some("insufficient disk headroom for an io_uring fallback file".into());
+    }
 
     let mut blocks = Vec::new();
     let mut latency_4k = Vec::new();
@@ -535,12 +545,23 @@ fn run_native_disk_benchmark(
         if (bs as u64) > file_bytes {
             continue;
         }
-        // On slow disks a post-window I/O drain or flush can exceed 2.5 s.
-        // Use the outer disk deadline for the base pair and reserve the
-        // tighter per-operation guard for optional larger blocks.
-        if slow && !matches!(label, "4K" | "64K") {
+        let base = matches!(label, "4K" | "64K");
+        if base && run_uring.is_some() && crate::cmd::worker_time_remaining().is_some_and(|left| {
+            left < dur + uring::MIN_DRAIN_GRACE + uring::fallback_reserve(dur)
+        }) {
+            run_uring = None;
+            engine_fallback_reason = Some("disk stage had insufficient time for io_uring drain and synchronous fallback".into());
+        }
+        // Optional native ring workloads still need their full drain allowance.
+        // The supervisor also enforces the unchanged outer stage deadline.
+        if slow && !base {
+            let limit = if run_uring.is_some() {
+                (dur + uring::MAX_DRAIN_GRACE + Duration::from_secs(2)).as_millis() as u64
+            } else {
+                2500
+            };
             update(native_report(file_size_mb, direct_effective, blocks.clone(), latency_4k.clone(),
-                engine_fallback_reason.clone(), Metric::default()), Some(2500));
+                engine_fallback_reason.clone(), Metric::default()), Some(limit));
         }
         if let Some(run) = run_uring {
             match run(
@@ -568,6 +589,10 @@ fn run_native_disk_benchmark(
                     let _ = fs::remove_file(test_path);
                     drop(file);
                     let replacement = test_path.with_extension("sync.bin");
+                    if !space_for_replacement() {
+                        engine_fallback_reason = Some(format!("{reason}; insufficient space for a fresh fallback file"));
+                        break;
+                    }
                     match create_incompressible_file(&replacement, file_bytes, &pool, buffered) {
                         Ok((new_file, direct)) => {
                             file = new_file;

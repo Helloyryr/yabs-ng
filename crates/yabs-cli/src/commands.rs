@@ -181,6 +181,7 @@ pub fn run_demo_verdict() -> ExitCode {
         net_throughput_used: false,
         net_best_path_mbps: None,
         net_http_only: None,
+        net_dual_stack_regional_coverage: None,
         net_median_rtt_ms: None,
         net_max_retransmits: None,
         net_failed_nodes: 0,

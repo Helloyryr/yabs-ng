@@ -57,12 +57,12 @@
                       initialization failed: EPERM)
   Idle I/O PSI      : 0.2%
   4K Rand response  : QD1 P99 0.71 ms
-  Block / QD   │       Read (IOPS)│     Write (IOPS)│      Total (IOPS)│       P50 / P99
-  ─────────────┼──────────────────┼─────────────────┼──────────────────┼────────────────
-  4K Rand/QD8  │ 212.07MB/s(51.8k)│212.26MB/s(51.8k)│424.33MB/s(103.6k)│  0.14 / 0.37 ms
-  64K Rand/QD8 │   1.54GB/s(22.9k)│  1.54GB/s(22.9k)│   3.07GB/s(45.8k)│  0.32 / 0.97 ms
-  512K Rand/QD8│    2.10GB/s(3.9k)│   2.08GB/s(3.9k)│    4.18GB/s(7.8k)│  1.74 / 6.65 ms
-  1M Rand/QD4  │    2.07GB/s(1.9k)│   2.07GB/s(1.9k)│    4.14GB/s(3.8k)│3.57 / 354.42 ms
+  Block / QD    │      Read (IOPS) │     Write (IOPS) │      Total (IOPS) │    P50 / P99
+  ──────────────┼──────────────────┼──────────────────┼───────────────────┼─────────────
+  4K Rand/QD8   │ 212.1MB/s(51.8k) │ 212.3MB/s(51.8k) │ 424.3MB/s(103.6k) │  0.14/0.37ms
+  64K Rand/QD8  │   1.5GB/s(22.9k) │   1.5GB/s(22.9k) │    3.1GB/s(45.8k) │  0.32/0.97ms
+  512K Rand/QD8 │    2.1GB/s(3.9k) │    2.1GB/s(3.9k) │     4.2GB/s(7.8k) │  1.74/6.65ms
+  1M Rand/QD4   │    2.1GB/s(1.9k) │    2.1GB/s(1.9k) │     4.1GB/s(3.8k) │ 3.57/354.4ms
 
 ▸ NETWORK (Skipped in offline mode; pass --net or --full to enable)
 

@@ -1,12 +1,12 @@
 use crate::format::{
-    disk_fallback_note, disk_random_mix, format_bw_mbps, format_iops, format_lat_ms, format_metric,
+    disk_fallback_note, disk_random_mix, format_iops, format_lat_ms, format_metric,
     format_net_mbps, format_retransmits, net_ip_label, net_note, net_region, net_status,
     show_network_throughput,
 };
 use crate::terminal::primitives::{
     color_net_status, wrap_ansi_text, write_kv_plain, write_kv_segments, write_section_header,
 };
-use crate::terminal::table::{render_disk_compact_cards, render_net_compact_cards, render_table_if_fits, Align};
+use crate::terminal::table::{render_disk_compact_cards, render_net_compact_cards, render_spaced_table_if_fits, render_table_if_fits, Align};
 use crate::terminal::RenderCtx;
 use crate::style::visible_width;
 use std::fmt::Write;
@@ -113,12 +113,25 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
                 .blocks
                 .iter()
                 .map(|b| {
-                    let reading = |rate, iops| format!(
-                        "{}{}", st.cyan(&format_bw_mbps(rate).replace(' ', "")),
-                        st.dim(&format!("({})", format_iops(iops))),
-                    );
-                    let p50 = format_lat_ms(b.latency_p50_ms);
-                    let p99 = format_lat_ms(b.latency_p99_ms);
+                    let reading = |rate, iops| {
+                        let bw = if rate >= 1000.0 {
+                            format!("{:.1}GB/s", rate / 1000.0)
+                        } else if rate >= 100.0 {
+                            format!("{rate:.1}MB/s")
+                        } else {
+                            format!("{rate:.2}MB/s")
+                        };
+                        format!("{}{}", st.cyan(&bw), st.dim(&format!("({})", format_iops(iops))))
+                    };
+                    let latency = |ms| {
+                        if (100.0..1000.0).contains(&ms) {
+                            format!("{ms:.1} ms")
+                        } else {
+                            format_lat_ms(ms)
+                        }
+                    };
+                    let p50 = latency(b.latency_p50_ms);
+                    let p99 = latency(b.latency_p99_ms);
                     let p99_unit = p99.split_once(' ').map(|(_, unit)| unit);
                     let p50 = p50.split_once(' ').filter(|(_, unit)| Some(*unit) == p99_unit)
                         .map_or(p50.as_str(), |(value, _)| value);
@@ -128,7 +141,7 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
                         reading(b.read_bw_mbps, b.read_iops),
                         reading(b.write_bw_mbps, b.write_iops),
                         reading(b.read_bw_mbps + b.write_bw_mbps, b.read_iops + b.write_iops),
-                        format!("{p50} / {p99}"),
+                        format!("{p50}/{p99}").replace(' ', ""),
                     ]
                 })
                 .collect();
@@ -139,7 +152,7 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
                 ("Total (IOPS)", Align::Right, 0),
                 ("P50 / P99", Align::Right, 0),
             ];
-            if !render_table_if_fits(out, st, &columns, &rows, width) {
+            if !render_spaced_table_if_fits(out, st, &columns, &rows, width) {
                 render_disk_compact_cards(out, width, st, &report.disk.blocks);
             }
         }

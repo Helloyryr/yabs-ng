@@ -6,7 +6,7 @@ use crate::format::{
 };
 use crate::style::visible_width;
 use std::fmt::Write;
-use yabs_core::bench_model::ReportV1;
+use yabs_core::bench_model::{Confidence, ReportV1};
 use yabs_core::metric::Metric;
 use yabs_core::rating::{HealthStatus, StabilityTelemetry};
 
@@ -97,11 +97,20 @@ pub(super) fn render_summary(out: &mut String, report: &ReportV1, ctx: &RenderCt
         cpu_rows.push(("Subscores", scores.as_str()));
     }
     render_kv_block(out, &cpu_rows, 12, ctx.width);
+    let variance = cpu.max_cv_pct().map(|cv| (cv, Confidence::from_cv(cv)));
+    match variance {
+        Some((cv, Confidence::Moderate)) => write_row(
+            out, ctx, "Confidence", &[format!("Moderate measurement variance (±{cv:.1}% CV)")],
+        ),
+        Some((_, Confidence::Noisy)) => write_row(out, ctx, "Confidence", &["Noisy".into()]),
+        _ => {}
+    }
     let jitter = if matches!(verdict.scorecard.cpu.health, HealthStatus::Watch | HealthStatus::Warn) {
         if report.stability.throughput_jitter(report.is_shared_low_core()) != HealthStatus::Pass {
             report.stability.sustained_p95_floor_drop_pct.value().map(|pct| format!("{pct:.1}% floor drop"))
         } else {
-            cpu.max_cv_pct().filter(|pct| *pct >= 6.0).map(|pct| format!("±{pct:.1}% CV"))
+            variance.filter(|(_, confidence)| *confidence == Confidence::Noisy)
+                .map(|(pct, _)| format!("±{pct:.1}% CV"))
         }
     } else {
         None

@@ -36,6 +36,20 @@ fn required_width(headers: &[(&str, Align, usize)], rows: &[Vec<String>], separa
         + headers.len().saturating_sub(1) * visible_width(separator)
 }
 
+pub(crate) fn render_spaced_table_if_fits(
+    out: &mut String,
+    st: Styler,
+    headers: &[(&str, Align, usize)],
+    rows: &[Vec<String>],
+    width: usize,
+) -> bool {
+    if required_width(headers, rows, " │ ") > width {
+        return false;
+    }
+    render_table_with_separators(out, st, headers, rows, Some(width), (" │ ", "─┼─"));
+    true
+}
+
 pub(crate) fn render_table_if_fits(
     out: &mut String,
     st: Styler,

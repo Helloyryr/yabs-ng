@@ -1,5 +1,5 @@
 use yabs_core::bench_model::{
-    DiskAccessPattern, DiskBenchResult, DiskEngineTier, MemoryMethod, NetworkBenchResult,
+    DiskAccessPattern, DiskBenchResult, DiskEngineTier, MemoryLatencySample, MemoryMethod, NetworkBenchResult,
     NetworkIpFamily, NetworkNodeProbe, NetworkTransferFailure, ReportV1, StageState,
     DOWNLOAD_ONLY_FALLBACK_NOTE, IPERF3_MISSING_NOTE,
 };
@@ -152,22 +152,30 @@ pub(crate) fn memory_status(report: &ReportV1) -> Option<&str> {
 
 pub(crate) fn memory_latency_step(method: &MemoryMethod, index: usize) -> Option<String> {
     let sample = &method.latency[index];
-    if let Some(ratio) = sample.transition_ratio {
-        return Some(format!("{ratio:.2}x"));
+    if index == 0 {
+        return sample.transition_ratio.map(|ratio| format!("{ratio:.2}x"));
     }
     // An observed tier-to-tier gap can be useful even when PMD backing was
     // different or unavailable. Keep it distinct from a verified transition.
-    let previous = &method.latency[index.checked_sub(1)?];
-    if sample.working_set_bytes <= previous.working_set_bytes
-        || method.latency_region(previous)? == method.latency_region(sample)?
-        || !previous.max_latency_ns.is_finite() || previous.max_latency_ns <= 0.0
-        || !sample.min_latency_ns.is_finite() || sample.min_latency_ns < previous.max_latency_ns * 1.25
-        || !previous.latency_ns.is_finite() || previous.latency_ns <= 0.0
-    {
-        return None;
-    }
-    let ratio = sample.latency_ns / previous.latency_ns;
-    (ratio.is_finite() && ratio >= 1.25).then(|| format!("{ratio:.2}x (page backing may differ)"))
+    let previous = &method.latency[index - 1];
+    let ratio = sample.transition_ratio.or_else(|| {
+        let effective_step = sample.working_set_bytes > previous.working_set_bytes
+            && method.latency_region(previous)? != method.latency_region(sample)?
+            && previous.max_latency_ns.is_finite() && previous.max_latency_ns > 0.0
+            && sample.min_latency_ns.is_finite() && sample.min_latency_ns >= previous.max_latency_ns * 1.25
+            && previous.latency_ns.is_finite() && previous.latency_ns > 0.0;
+        let ratio = sample.latency_ns / previous.latency_ns;
+        (effective_step && ratio.is_finite() && ratio >= 1.25).then_some(ratio)
+    })?;
+    let coverage = |point: &MemoryLatencySample| {
+        (point.working_set_bytes >= (2 << 20)).then_some(())?;
+        let bytes = point.stable_pmd_bytes()?.min(point.working_set_bytes);
+        Some(bytes as f64 / point.working_set_bytes as f64)
+    };
+    let backing_changed = coverage(previous).zip(coverage(sample))
+        .is_some_and(|(a, b)| (a - b).abs() >= 0.25);
+    let note = if backing_changed { " (page backing may differ)" } else { "" };
+    Some(format!("{ratio:.2}x{note}"))
 }
 
 pub(crate) fn disk_random_mix(disk: &DiskBenchResult) -> Option<&'static str> {
@@ -694,6 +702,40 @@ pub(crate) fn virt_controls(virt: &yabs_core::model::VirtInfo) -> Vec<(&'static 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latency_step_discloses_only_measured_large_page_backing_changes() {
+        use yabs_core::bench_model::MemoryRegion;
+        let report: ReportV1 =
+            serde_json::from_str(include_str!("../../../schema/fixtures/linux-kvm.json")).unwrap();
+        let mut method = report.memory.unwrap().method.unwrap();
+        method.cache.l1d_bytes = Some(32 << 10);
+        method.cache.l2_bytes = Some(128 << 10);
+        method.cache.llc_bytes = Some(2 << 20);
+        let sample = |bytes, region, latency, pmd| MemoryLatencySample {
+            working_set_bytes: bytes,
+            region: Some(region),
+            latency_ns: latency,
+            min_latency_ns: latency,
+            max_latency_ns: latency,
+            transition_ratio: None,
+            thp_pmd_bytes: pmd,
+            thp_pmd_bytes_before: pmd,
+            thp_advice: Metric::Measured(true),
+        };
+        method.latency = vec![
+            sample(128 << 10, MemoryRegion::L2, 5.0, Metric::Measured(0)),
+            sample(2 << 20, MemoryRegion::Llc, 50.0, Metric::Measured(2 << 20)),
+            sample(8 << 20, MemoryRegion::Dram, 100.0, Metric::Measured(2 << 20)),
+        ];
+        assert_eq!(memory_latency_step(&method, 1).as_deref(), Some("10.00x"));
+        assert_eq!(memory_latency_step(&method, 2).as_deref(), Some("2.00x (page backing may differ)"));
+        method.latency[2].thp_pmd_bytes_before = Metric::Measured(0);
+        assert_eq!(memory_latency_step(&method, 2).as_deref(), Some("2.00x"));
+        method.latency[2].thp_pmd_bytes = Metric::Measured(8 << 20);
+        method.latency[2].thp_pmd_bytes_before = Metric::Measured(8 << 20);
+        assert_eq!(memory_latency_step(&method, 2).as_deref(), Some("2.00x"));
+    }
 
     #[test]
     fn formatting_and_escaping_helpers() {
