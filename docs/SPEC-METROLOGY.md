@@ -83,10 +83,11 @@ down to the page size. Uncertain headroom uses a small budget. Below 128 MiB of
 known headroom the bandwidth workload yields InsufficientMemory. Size and
 thread fields describe actual allocations.
 
-Read, Write and Copy are separate streaming workloads. Each bandwidth array
-targets at least four times the LLC visible to its workers when the budget
-allows. Cache-limited allocations and unknown cache topology are reported as
-such. Pointer chase uses a seeded dependent chain on 64-byte nodes. Its DRAM
+Read, Write and Copy are separate streaming workloads. The bandwidth target
+sizes both arrays for the active cache domains. A working set within 5% of
+that target supports cache bypass when affinity is verified and pointer chase
+measured at least twice the local LLC. Pointer chase uses a seeded dependent
+chain on 64-byte nodes. Its DRAM
 target is max(64 MiB, 4 × local LLC). A measurement receives the DRAM label only
 with known cache coverage and a large enough working set.
 

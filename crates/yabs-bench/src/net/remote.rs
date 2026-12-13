@@ -6,7 +6,7 @@ use yabs_core::bench_model::NetworkManifestSource;
 pub const DEFAULT_REMOTE_MANIFEST_URL: &str =
     "https://raw.githubusercontent.com/Helloyryr/yabs-ng/mirrors-data/mirrors-v1.json";
 const MAX_BYTES: u64 = 64 * 1024;
-const TIMEOUT: Duration = Duration::from_millis(1500);
+pub(super) const TIMEOUT: Duration = Duration::from_millis(1500);
 
 pub(super) fn select(
     url: Option<&str>,

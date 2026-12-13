@@ -403,6 +403,30 @@ pub struct MemoryMethod {
 }
 
 impl MemoryMethod {
+    /// Confirm cache coverage from the streaming buffers and, near the target,
+    /// from a completed pointer-chase measurement beyond the local LLC.
+    pub fn bandwidth_cache_bypassed(&self) -> Option<bool> {
+        let target = self.bandwidth_target_array_bytes.filter(|&bytes| bytes > 0)?;
+        if self.bytes_per_bandwidth_array >= target {
+            return Some(true);
+        }
+        // Keep page and headroom rounding within 5% of the per-array target.
+        if self.bytes_per_bandwidth_array < target - target / 20 {
+            return Some(false);
+        }
+        let beyond_llc = self.cache.llc_bytes
+            .filter(|&bytes| bytes > 0)
+            .and_then(|bytes| bytes.checked_mul(2))
+            .is_some_and(|min_bytes| {
+                self.latency.iter().any(|sample| {
+                    sample.working_set_bytes >= min_bytes
+                        && sample.latency_ns.is_finite()
+                        && sample.latency_ns > 0.0
+                })
+            });
+        Some(beyond_llc)
+    }
+
     pub fn latency_region(&self, point: &MemoryLatencySample) -> Option<MemoryRegion> {
         if point.region == Some(MemoryRegion::Dram) {
             return point.region;

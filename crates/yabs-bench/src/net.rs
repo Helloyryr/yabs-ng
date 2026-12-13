@@ -117,25 +117,30 @@ pub fn run_network_with_updates(
     } else {
         cfg.iperf3_bin.as_deref()
     };
-    run_online(cfg, iperf, deadline, &mut update)
+    run_online(cfg, iperf, deadline, &catalog::http_sources(), &mut update)
 }
 
 fn run_online(
     cfg: &NetBenchConfig,
     iperf: Option<&str>,
     deadline: Instant,
+    http_sources: &[Node],
     update: &mut impl FnMut(NetworkBenchResult),
 ) -> NetworkBenchResult {
+    let uses_iperf = !cfg.rtt_only && iperf.is_some();
     let missing_iperf = !cfg.rtt_only && iperf.is_none();
     let mut result = NetworkBenchResult::default();
     let dialer = Dialer::default().with_family(cfg.ip_family);
     let (regional_nodes, regional_dialer) = match &cfg.manifest {
         Some(source) => match manifest::load(source, &dialer.with_family(cfg.ip_family), time_left(deadline)) {
             Ok(m) => {
-                if missing_iperf && m.nodes.iter().any(|node| node.protocol == Protocol::Iperf3) {
+                let has_iperf_nodes = m.nodes.iter().any(|node| node.protocol == Protocol::Iperf3);
+                if missing_iperf && has_iperf_nodes {
                     result.note = Some(IPERF3_MISSING_NOTE.into());
                 }
-                result.manifest_source = Some(NetworkManifestSource::Custom);
+                if uses_iperf && has_iperf_nodes && iperf::has_attempt_budget(deadline) && !is_aborted() {
+                    result.manifest_source = Some(NetworkManifestSource::Custom);
+                }
                 (m.nodes.into_iter().filter(|node| {
                     !missing_iperf || node.protocol != Protocol::Iperf3 || node.url.is_some()
                 }).collect(), dialer.clone())
@@ -143,7 +148,6 @@ fn run_online(
             Err(error) => {
                 return NetworkBenchResult {
                     unverified: Some(true),
-                    manifest_source: Some(NetworkManifestSource::Custom),
                     note: Some(format!("Network manifest unavailable: {error}")),
                     ..Default::default()
                 }
@@ -153,25 +157,31 @@ fn run_online(
             if missing_iperf {
                 result.note = Some(IPERF3_MISSING_NOTE.into());
             }
-            let (mut regional, source) = remote::select(
-                cfg.remote_manifest_url.as_deref(), cfg.reduced, &dialer, deadline,
-            );
-            result.manifest_source = Some(source);
-            if missing_iperf {
-                regional.clear();
-            }
-            let http_deadline = if regional.is_empty() {
+            let http_deadline = if missing_iperf {
                 deadline
             } else {
                 Instant::now() + (time_left(deadline) / 3).min(HTTP_CAP)
             };
-            probe_http_sources(&catalog::http_sources(), cfg, &dialer, http_deadline, &mut result, update);
-            let regional_dialer = if source == NetworkManifestSource::Remote {
-                dialer.public_only()
+            probe_http_sources(http_sources, cfg, &dialer, http_deadline, &mut result, update);
+            if missing_iperf {
+                (Vec::new(), dialer)
+            } else if uses_iperf && iperf::has_attempt_budget(deadline) && !is_aborted() {
+                // Leave enough time for a transfer even if the manifest request times out.
+                let remote_url = cfg.remote_manifest_url.as_deref()
+                    .filter(|_| iperf::has_attempt_budget(deadline - remote::TIMEOUT));
+                let (regional, source) = remote::select(
+                    remote_url, cfg.reduced, &dialer, deadline,
+                );
+                result.manifest_source = Some(source);
+                let regional_dialer = if source == NetworkManifestSource::Remote {
+                    dialer.public_only()
+                } else {
+                    dialer
+                };
+                (regional, regional_dialer)
             } else {
-                dialer.clone()
-            };
-            (regional, regional_dialer)
+                (catalog::regional_sources(cfg.reduced), dialer)
+            }
         }
     };
 
@@ -186,11 +196,14 @@ fn run_online(
             groups.push(vec![node]);
         }
     }
-    let mut capped = false;
+    let regional_iperf = |group: &[Node]| {
+        uses_iperf && group.iter().any(|node| node.protocol == Protocol::Iperf3)
+    };
+    let mut unfinished_due_to_budget = false;
     for (index, group) in groups.iter().enumerate() {
         let remaining = time_left(deadline);
         if remaining.is_zero() || is_aborted() {
-            capped = true;
+            unfinished_due_to_budget |= groups[index..].iter().any(|group| regional_iperf(group));
             break;
         }
         // Lend unused time to multi-mirror regions while retaining a viable
@@ -200,7 +213,8 @@ fn run_online(
             .max(remaining / (later + 1));
         let region_deadline = deadline.min(Instant::now() + share.min(REGION_CAP));
         let (probe, region_capped) = region::measure(group, cfg, iperf, &regional_dialer, region_deadline);
-        capped |= region_capped;
+        unfinished_due_to_budget |= region_capped && regional_iperf(group)
+            && probe.as_ref().is_none_or(|node| node.status != "ok");
         if let Some(probe) = probe {
             publish_probe(&mut result, probe, update);
         }
@@ -214,7 +228,7 @@ fn run_online(
             &format!("iperf3 failover: {backup_pools} regional pool(s) probed backups; {busy_retries} busy port {retry}"),
         );
     }
-    if capped {
+    if unfinished_due_to_budget {
         append_note(&mut result.note, BUDGET_NOTE);
     }
     if result.nodes.is_empty() || network_unverified(&result.nodes) {
