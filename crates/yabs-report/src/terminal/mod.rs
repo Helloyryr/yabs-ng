@@ -187,7 +187,7 @@ pub fn render_terminal_view(report: &ReportV1, opts: RenderOptions) -> TerminalS
     }
 }
 
-/// Put a share URL or delete token below its label when it cannot fit beside it.
+/// Keep a share URL on one line and wrap longer status text under its label.
 pub fn render_share_status(label: &str, value: &str, opts: RenderOptions) -> String {
     use std::fmt::Write;
     let width = opts.width.clamp(NARROW_MIN_WIDTH, MAX_RENDER_WIDTH);

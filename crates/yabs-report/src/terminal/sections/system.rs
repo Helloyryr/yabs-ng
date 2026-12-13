@@ -1,4 +1,4 @@
-use crate::format::{format_bytes, format_host_ip_display, format_metric, profile_badge, short_hash, virt_controls, virt_environment};
+use crate::format::{format_bytes, format_host_ip_display, format_metric, load_average, profile_badge, ram_capacity, short_hash, uptime, virt_controls, virt_environment, workdir_capacity};
 use crate::terminal::primitives::{
     build_banner_title_line, style_profile_badge, wrap_ansi_text, write_banner_line, write_kv_plain,
     write_kv_segments, write_section_header,
@@ -197,8 +197,18 @@ pub(crate) fn render_envelope(out: &mut String, report: &ReportV1, ctx: &RenderC
         );
     }
     let available_ram = crate::format::format_available_memory(sys.memory.effective_available_bytes);
+    let [total, available, swap] = ram_capacity(sys);
+    write_kv_segments(out, width, compact, st, "Memory", &[
+        format!("Total RAM {total}"), format!("Avail RAM {available}"), format!("Swap {swap}"),
+    ], sep);
+    let [total, available, filesystem] = workdir_capacity(sys);
+    write_kv_segments(out, width, compact, st, "Disk workdir", &[
+        format!("Total {total}"), format!("Avail {available}"), format!("FS {filesystem}"),
+    ], sep);
+    write_kv_segments(out, width, compact, st, "Uptime", &[
+        uptime(sys), format!("Load (1/5/15m) {}", load_average(sys)),
+    ], sep);
     if macos {
-        write_kv_plain(out, width, compact, st, "Available RAM", &available_ram, |value| st.cyan(value));
         write_kv_plain(out, width, compact, st, "Linux telemetry",
             "N/A on macOS (cgroup, PSI, host steal, cpufreq, KSM, balloon)", |value| st.dim(value));
     } else {
@@ -211,7 +221,7 @@ pub(crate) fn render_envelope(out: &mut String, report: &ReportV1, ctx: &RenderC
         &[
             format!("{quota_str} (cpuset {})", env.cpuset_effective),
             format!(
-                "Mem {} (Avail {})",
+                "Mem {} (effective avail {})",
                 mem_lim,
                 st.cyan(&available_ram)
             ),

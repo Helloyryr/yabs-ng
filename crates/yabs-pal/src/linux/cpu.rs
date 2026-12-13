@@ -59,6 +59,7 @@ pub fn format_id_list(ids: &[usize]) -> String {
 pub struct ParsedCpuinfo {
     pub model_name: String,
     pub logical_cores: usize,
+    pub initial_freq_mhz: Option<u32>,
     pub aes: bool,
     pub virt: bool,
     pub avx2: bool,
@@ -104,6 +105,7 @@ pub fn parse_proc_cpuinfo(content: &str, arch: &str) -> ParsedCpuinfo {
     let mut arm_impl = String::new();
     let mut arm_part = String::new();
     let mut cores = 0usize;
+    let mut initial_freq_mhz = None;
     let mut aes = false;
     let mut virt = false;
     let mut avx2 = false;
@@ -120,6 +122,11 @@ pub fn parse_proc_cpuinfo(content: &str, arch: &str) -> ParsedCpuinfo {
         let val = v.trim();
         match key {
             "processor" => cores += 1,
+            "cpu MHz" if initial_freq_mhz.is_none() => {
+                initial_freq_mhz = val.parse::<f64>().ok().map(f64::round)
+                    .filter(|mhz| (1.0..=f64::from(u32::MAX)).contains(mhz))
+                    .map(|mhz| mhz as u32);
+            }
             "model name" | "Model" if model.is_empty() => model = val.to_string(),
             "uarch" if uarch.is_empty() => uarch = val.to_string(),
             "isa" if isa.is_empty() => isa = val.to_string(),
@@ -178,6 +185,7 @@ pub fn parse_proc_cpuinfo(content: &str, arch: &str) -> ParsedCpuinfo {
     ParsedCpuinfo {
         model_name: model,
         logical_cores: cores,
+        initial_freq_mhz,
         aes,
         virt,
         avx2,
@@ -206,6 +214,7 @@ pub fn collect_cpu_info_from_root(
         .unwrap_or_else(|_| ParsedCpuinfo {
             model_name: format!("Host {arch} CPU (non-Linux dev environment)"),
             logical_cores: logical_fallback,
+            initial_freq_mhz: None,
             aes: false,
             virt: false,
             avx2: false,
@@ -277,6 +286,7 @@ pub fn collect_cpu_info_from_root(
         physical_cores,
         topology: Some(topology),
         max_freq_mhz,
+        initial_freq_mhz: parsed.initial_freq_mhz,
         scaling_governor,
         aes_supported: parsed.aes,
         virt_extensions: parsed.virt,
@@ -387,15 +397,17 @@ mod tests {
 
     #[test]
     fn parse_x86_and_riscv_cpuinfo() {
-        let x86 = "processor\t: 0\nmodel name\t: AMD EPYC 9654\nflags\t\t: fpu aes avx2 avx512f svm\n";
+        let x86 = "processor\t: 0\nmodel name\t: AMD EPYC 9654\ncpu MHz\t: 2400.125\nflags\t\t: fpu aes avx2 avx512f svm\n";
         let p = parse_proc_cpuinfo(x86, "x86_64");
         assert_eq!(p.model_name, "AMD EPYC 9654");
         assert_eq!(p.logical_cores, 1);
+        assert_eq!(p.initial_freq_mhz, Some(2400));
         assert!(p.aes && p.virt && p.avx2 && p.avx512);
 
         let rv = "processor\t: 0\nisa\t\t: rv64imafdch_zkn_zba\nuarch\t\t: sifive,u74-mc\n";
         let pr = parse_proc_cpuinfo(rv, "riscv64");
         assert!(pr.aes && pr.virt);
+        assert_eq!(pr.initial_freq_mhz, None);
         assert!(pr.model_name.contains("sifive,u74-mc"));
     }
 

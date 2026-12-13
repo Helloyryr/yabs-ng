@@ -1,13 +1,12 @@
 use crate::format::{
-    format_bw_mbps, format_iops, format_lat_ms, format_metric, format_net_mbps,
-    disk_fallback_note, disk_random_mix, format_retransmits, net_note, net_region, net_status, show_network_throughput,
+    disk_fallback_note, disk_random_mix, format_bw_mbps, format_iops, format_lat_ms, format_metric,
+    format_net_mbps, format_retransmits, net_ip_label, net_note, net_region, net_status,
+    show_network_throughput,
 };
 use crate::terminal::primitives::{
     color_net_status, wrap_ansi_text, write_kv_plain, write_kv_segments, write_section_header,
 };
-use crate::terminal::table::{
-    render_disk_compact_cards, render_net_compact_cards, render_table, render_table_if_fits, table_fits, Align,
-};
+use crate::terminal::table::{render_disk_compact_cards, render_net_compact_cards, render_table_if_fits, Align};
 use crate::terminal::RenderCtx;
 use crate::style::visible_width;
 use std::fmt::Write;
@@ -71,6 +70,10 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
             profile.push(note);
         }
         write_kv_segments(out, width, compact, st, "Profile", &profile, sep);
+        if let Some(idle) = report.disk.idle_io_psi_pct {
+            let baseline = format_metric(idle, ctx.full_audit, |pct| format!("{pct:.1}%"));
+            write_kv_plain(out, width, compact, st, "Idle I/O PSI", &baseline, |text| st.dim(text));
+        }
         if let Some(adaptive) = &report.disk.adaptive_profile {
             let (sizing, requested_mib) = adaptive.low_ram_scaled_from_mib
                 .map_or((adaptive.speed_class.as_str(), adaptive.requested_mib), |mib| ("low-ram", mib));
@@ -110,35 +113,35 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
                 .blocks
                 .iter()
                 .map(|b| {
-                    let r_bw = format!(
-                        "{} {}",
-                        st.cyan(&format_bw_mbps(b.read_bw_mbps)),
-                        st.dim(&format!("({})", format_iops(b.read_iops)))
-                    );
-                    let w_bw = format!(
-                        "{} {}",
-                        st.cyan(&format_bw_mbps(b.write_bw_mbps)),
-                        st.dim(&format!("({})", format_iops(b.write_iops)))
+                    let reading = |rate, iops| format!(
+                        "{}{}", st.cyan(&format_bw_mbps(rate).replace(' ', "")),
+                        st.dim(&format!("({})", format_iops(iops))),
                     );
                     let p50 = format_lat_ms(b.latency_p50_ms);
                     let p99 = format_lat_ms(b.latency_p99_ms);
-                    let block = crate::format::disk_workload(b);
-                    vec![st.bold(&block), r_bw, w_bw, p50, p99]
+                    let p99_unit = p99.split_once(' ').map(|(_, unit)| unit);
+                    let p50 = p50.split_once(' ').filter(|(_, unit)| Some(*unit) == p99_unit)
+                        .map_or(p50.as_str(), |(value, _)| value);
+                    let block = crate::format::disk_workload(b).replace(" / ", "/");
+                    vec![
+                        st.bold(&block),
+                        reading(b.read_bw_mbps, b.read_iops),
+                        reading(b.write_bw_mbps, b.write_iops),
+                        reading(b.read_bw_mbps + b.write_bw_mbps, b.read_iops + b.write_iops),
+                        format!("{p50} / {p99}"),
+                    ]
                 })
                 .collect();
-            render_table(
-                out,
-                st,
-                &[
-                    ("Block / QD", Align::Left, 14),
-                    ("Read BW (IOPS)", Align::Left, 18),
-                    ("Write BW (IOPS)", Align::Left, 18),
-                    ("P50 Lat", Align::Right, 8),
-                    ("P99 Lat", Align::Right, 8),
-                ],
-                &rows,
-                Some(width),
-            );
+            let columns = [
+                ("Block / QD", Align::Left, 0),
+                ("Read (IOPS)", Align::Right, 0),
+                ("Write (IOPS)", Align::Right, 0),
+                ("Total (IOPS)", Align::Right, 0),
+                ("P50 / P99", Align::Right, 0),
+            ];
+            if !render_table_if_fits(out, st, &columns, &rows, width) {
+                render_disk_compact_cards(out, width, st, &report.disk.blocks);
+            }
         }
     }
     let _ = writeln!(out);
@@ -235,6 +238,7 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
                     vec![
                         st.bold(&n.region),
                         n.provider.clone(),
+                        net_ip_label(n).into(),
                         direction(n.send_mbps),
                         direction(n.recv_mbps),
                         retr,
@@ -246,6 +250,7 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
             let columns = [
                     ("Region", Align::Left, 7),
                     ("Provider", Align::Left, 8),
+                    ("IP", Align::Left, 2),
                     ("Send", Align::Right, 8),
                     ("Recv", Align::Right, 8),
                     ("Retr", Align::Right, 4),
@@ -273,6 +278,7 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
                         st.bold(net_region(n)),
                         n.provider.clone(),
                         st.dim(&n.host),
+                        net_ip_label(n).into(),
                         rtt,
                         color_net_status(st, net_status(n)),
                     ]
@@ -282,12 +288,11 @@ pub(crate) fn render_network(out: &mut String, report: &ReportV1, ctx: &RenderCt
                     ("Region", Align::Left, 7),
                     ("Provider", Align::Left, 8),
                     ("Endpoint", Align::Left, 24),
+                    ("IP", Align::Left, 2),
                     ("TCP RTT", Align::Right, 8),
                     ("Status", Align::Left, 8),
                 ];
-            if table_fits(&columns, &rows, width) {
-                render_table(out, st, &columns, &rows, Some(width));
-            } else {
+            if !render_table_if_fits(out, st, &columns, &rows, width) {
                 render_net_compact_cards(out, width, st, false, &report.network.nodes);
             }
         }

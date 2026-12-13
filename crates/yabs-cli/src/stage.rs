@@ -12,13 +12,14 @@ use yabs_bench::mem::{run_memory_with_updates, MemBenchConfig};
 use yabs_bench::net::{run_network_with_updates, NetBenchConfig};
 use yabs_core::bench_model::{DiskBenchResult, StageExecution, StageState};
 use yabs_core::envelope::{IsolationMode, MeasurementEnvelope};
-use yabs_core::metric::Metric;
+use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 use yabs_pal::storage::{self, DiskSpace};
 
 const DISK_STAGE_LIMIT: Duration = Duration::from_secs(25);
 const SOAK_DISK_STAGE_LIMIT: Duration = Duration::from_secs(60);
 const DISK_PROBE_LIMIT: Duration = Duration::from_millis(500);
+const IDLE_IO_WINDOW: Duration = Duration::from_millis(300);
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct HostProbe {
@@ -326,9 +327,32 @@ fn reply(result: impl Serialize) -> io::Result<()> {
     reply_with_limit(result, None)
 }
 
-pub(crate) fn with_disk_pressure(run: impl FnOnce() -> DiskBenchResult) -> DiskBenchResult {
+pub(crate) fn with_disk_pressure(remaining: Duration, run: impl FnOnce() -> DiskBenchResult) -> DiskBenchResult {
     let mut reader = yabs_pal::telemetry::HotReaders::open(None, &[]);
-    settle_disk_pressure(|| reader.sample_psi_io_some_us(), run)
+    let mut sample = || reader.sample_psi_io_some_us();
+    let idle = cfg!(target_os = "linux").then(|| {
+        idle_disk_pressure(&mut sample, |window| {
+            let start = Instant::now();
+            (remaining >= window + DISK_PROBE_LIMIT && yabs_bench::cmd::interruptible_sleep(window))
+                .then(|| start.elapsed())
+        })
+    });
+    let mut result = settle_disk_pressure(sample, run);
+    result.idle_io_psi_pct = idle;
+    result
+}
+
+fn idle_disk_pressure(
+    mut sample: impl FnMut() -> Metric<u64>,
+    wait: impl FnOnce(Duration) -> Option<Duration>,
+) -> Metric<f64> {
+    let start = sample();
+    start.and_then(|_| {
+        let Some(elapsed) = wait(IDLE_IO_WINDOW).filter(|&window| window >= IDLE_IO_WINDOW) else {
+            return Metric::Unavailable(UnavailReason::InsufficientSamples);
+        };
+        yabs_bench::disk::compute_psi_io_pct(start, sample(), elapsed).map(|pct| pct.min(100.0))
+    })
 }
 
 fn settle_disk_pressure(
@@ -488,6 +512,19 @@ pub fn worker_main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_disk_pressure_is_measured_in_a_separate_window() {
+        let mut totals = [100_000, 106_000, 200_000].into_iter().map(Metric::Measured);
+        let idle = idle_disk_pressure(|| totals.next().unwrap(), |window| {
+            assert_eq!(window, Duration::from_millis(300));
+            Some(window)
+        });
+        assert_eq!(idle, Metric::Measured(2.0));
+        assert_eq!(totals.next(), Some(Metric::Measured(200_000)));
+        assert_eq!(idle_disk_pressure(|| Metric::Measured(100_000), |_| None),
+            Metric::Unavailable(UnavailReason::InsufficientSamples));
+    }
 
     #[test]
     fn disk_supervisor_settles_pressure_after_a_blocked_worker_is_capped() {

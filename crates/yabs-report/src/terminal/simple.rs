@@ -1,7 +1,7 @@
 use super::primitives::{format_subscore_badge, render_kv_block, write_section_header};
 use super::RenderCtx;
 use crate::format::{
-    disk_fallback_note, format_bw_mbps, format_lat_ms, memory_latency, memory_status, net_direction, net_note, net_region, net_status,
+    disk_fallback_note, format_bw_mbps, format_lat_ms, memory_latency, memory_status, net_direction, net_ip_label, net_note, net_region, net_status,
     virt_environment,
 };
 use crate::style::visible_width;
@@ -142,7 +142,7 @@ pub(super) fn render_summary(out: &mut String, report: &ReportV1, ctx: &RenderCt
             write_row(out, ctx, "Network", &[note.into()]);
         }
         for node in &report.network.nodes {
-            let mut metrics = vec![net_region(node).to_owned()];
+            let mut metrics = vec![format!("{} [{}]", net_region(node), net_ip_label(node))];
             if node.is_download_only_fallback() {
                 metrics.push(node.provider.clone());
             }

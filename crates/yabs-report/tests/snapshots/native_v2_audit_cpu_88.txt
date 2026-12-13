@@ -1,6 +1,6 @@
 ▸ CPU BENCHMARK & STABILITY TELEMETRY (6s sustained window)
   Processor         : Intel Xeon Processor (Skylake, IBRS) (1 logical available)
-                      AES ✔ · AVX2 ✔ · AVX-512 ✔
+                      2600 MHz initial │ AES ✔ · AVX2 ✔ · AVX-512 ✔ · Virt ✔
   Score             : Single-Core 1480.0
                       Multi-Core 4920.0 (4T) [Native v2 · 65/35 · NEON] │ 3.32x scaling
   Subscores         : Int 1510 · FP 1425 (Multi Int 5010 · FP 4755)

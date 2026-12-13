@@ -478,6 +478,7 @@ fn near_target_stream_buffers_keep_the_same_memory_rating_as_full_target_buffers
         let verdict = evaluate(&report);
         assert_eq!(verdict.scorecard.memory.grade.as_str(), grade);
         assert_eq!(verdict.scorecard.memory.health, health);
+        assert_eq!(verdict.notes.iter().any(|note| note.contains("Memory bandwidth is ungraded")), grade == "-");
     }
 }
 

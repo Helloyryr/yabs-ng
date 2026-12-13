@@ -559,7 +559,7 @@ fn run(args: RunArgs) -> RunOutcome {
         result.unavailable_reason = Some(UnavailReason::BudgetExceeded);
         result
     } else if let Ok(workspace) = DiskWorkdir::new(&disk_workdir) {
-        with_disk_pressure(|| {
+        with_disk_pressure(budget.remaining().min(crate::stage::disk_stage_window(disk_t0.elapsed(), extended_disk)), || {
             progress("[4/5] Probing storage and running adaptive disk I/O...");
             let estimate = budget
                 .execute_window(

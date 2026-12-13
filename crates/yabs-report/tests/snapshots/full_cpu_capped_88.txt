@@ -8,7 +8,11 @@
   Isolation         : StrictPinned (Harness CPU 3, Workload 3 cores)
                       Overhead: N/A (too few samples)
   Kernel / OS       : 6.8.0-151-generic (aarch64) │ Ubuntu 24.04.5 LTS
-  Cgroup Quota      : CPU 4.00 vCPU (cpuset 0-3) │ Mem 8.00 GiB (Avail 4.35 GiB)
+  Memory            : Total RAM 7.76 GiB │ Avail RAM 264.8 MiB │ Swap 0 B
+  Disk workdir      : Total 9.80 GiB │ Avail 6.00 GiB │ FS ext4
+  Uptime            : 1d 0h 0m │ Load (1/5/15m) 0.12 / 0.18 / 0.24
+  Cgroup Quota      : CPU 4.00 vCPU (cpuset 0-3)
+                      Mem 8.00 GiB (effective avail 4.35 GiB)
   Governor/NUMA     : schedutil │ NUMA [0]
   Mitigations       : 6 mitigated, 1 vuln [mmio_stale_data]
   Host              : [REDACTED_HOST] │ 80.96.45.0/24
@@ -24,7 +28,7 @@
 
 ▸ CPU BENCHMARK & STABILITY TELEMETRY (Capped · 6.0s SC / 0ms MC)
   Processor         : ARM Neoverse N2 (Hetzner CAX / Cobalt) (4 logical available)
-                      AES ✔ · NEON ✔ · SVE ✔ · CRC32 ✔
+                      3000 MHz max │ AES ✔ · NEON ✔ · SVE ✔ · CRC32 ✔
   Score             : Single-Core 4780.0 │ Multi-Core N/A (capped) [Native Index · NEON]
   CPU Windows       : Single warm-up 800ms / measured 6.0s
                       Multi warm-up 0ms / measured 0ms

@@ -25,6 +25,14 @@ mod fallback;
 use std::path::Path;
 use yabs_core::model::SystemFingerprint;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn load_average() -> Option<[f64; 3]> {
+    let mut loads = [0.0; 3];
+    // SAFETY: getloadavg writes at most three doubles to this array.
+    let read = unsafe { libc::getloadavg(loads.as_mut_ptr(), 3) };
+    (read == 3 && loads.iter().all(|load| load.is_finite() && *load >= 0.0)).then_some(loads)
+}
+
 pub trait Platform {
     fn fingerprint(&self, workdir: &Path) -> SystemFingerprint;
 }

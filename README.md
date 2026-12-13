@@ -87,20 +87,21 @@ yabs-ng run --max-duration 45 --disk-size 128
 1. **系统与三层虚拟化栈（`System` / `Virt stack`）**
    - 自动拆分识别 **容器层**（Docker / Podman / Kubernetes / LXC / OpenVZ）、**Hypervisor 层**（KVM / Hyper-V / Nitro / Xen / Bare-Metal）与 **离线云厂商指纹**（AWS / Azure / GCP / OCI 等，零隐式外联）。
    - 精确按当前 `cpuset` / cgroup 限额统计真实物理与逻辑拓扑（如 `4 vCPU, 2P/4L` 或 Apple Silicon `8P+4E`），不把宿主机 96 核误报给 4 核容器。
+   - Audit 环境摘要记录总内存、可用内存、Swap、磁盘工作目录所在文件系统的总容量与可用空间，以及 Uptime 和 1/5/15 分钟负载。
 2. **CPU 算力与超售体检（`CPU` / `Contention`）**
    - **Native Index v2（套件修订 10）** 是开源、确定性的六项套件，涵盖压缩、解析、图搜索、查询、FP32 矩阵乘法与滤波、光线追踪。整数与浮点组按 **65% / 35%** 加权几何平均计分，单核和多核使用相同的固定参考吞吐。FP32 热路径运行时选择 `AVX2+FMA`、`NEON` 或标量。
    - 参考吞吐用六台跨代真机的实测锚定，覆盖 Apple M4 Pro、AMD EPYC Genoa / Milan、Intel Xeon Sapphire Rapids / Skylake。可将原始报告与独立参考分交给 `python3 ops/calibrate_cpu_v2.py --sample report.json 2500` 复核拟合。`--gb 6` 仍封装官方闭源 Geekbench 6，并附带独立的稳定性探针。
-   - **三阶段 CPU PSI + `%Steal` + cgroup 限流 + 主频监控**：拆分空载、单核与满载三个窗口的 CPU PSI，精准区分“满载自致排队”与“真实宿主机邻居争抢”；`--full` 模式测量 6s 单核与 24s 多核，以多核窗口捕获 Burst 积分耗尽与降频衰减。
+   - **三阶段 CPU PSI + `%Steal` + cgroup 限流 + 主频监控**：预检结束后，用独立 300 ms 窗口采集 Idle CPU PSI，再分别观测单核与满载。`--full` 模式测量 6s 单核与 24s 多核，以多核窗口捕获 Burst 积分耗尽与降频衰减。
 3. **内存吞吐与缓存层次延迟（`Memory`）**
    - 按探测到的真实 LLC（L3/L2）容量动态规划 `4 × LLC` 主存工作集，输出 `Read / Write / Copy` 带宽与阶梯指针追踪延迟（`L1 → L2 → L3 → DRAM`）。
    - 在 Linux 上自动探测 `MADV_HUGEPAGE` 与实际 PMD 大页映射，防止 4KB 页表抖动误杀 KVM 虚拟机内存评分；若受可用内存限制打不穿缓存，会诚实标记 `Cache coverage unverified` 而非给虚高分。
 4. **磁盘真实响应与防作弊直写（`Disk`）**
    - 使用不可压缩 ChaCha8 数据流绕过透明压缩与缓存作弊，优先走 `fio` → 内置 Linux `io_uring` → 多线程 `O_DIRECT` 自动降级。
-   - **延迟与吞吐彻底解耦**：单独运行 `4 KiB QD1 / QD4` 随机读写测真实存储响应（仅以此触发尾延迟告警），同时测 `4K / 64K / 512K / 1M` 各档 IOPS 与顺序/随机带宽；正式测试前先做 500ms 预探测，遇到慢盘或低空间自动缩容，杜绝卡死。
+   - 单独运行 `4 KiB QD1 / QD4` 随机读写测低队列尾延迟。吞吐表记录 `4K / 64K / 512K / 1M` 的 `50/50 randrw` 读写合计带宽、IOPS 与 P50/P99。正式测试前以 500 ms 预探测决定是否缩容，空闲和压测期间的 I/O PSI 分开记录。
 5. **双栈零腐烂网络测速（`Network`，仅 `--net` / `--full` 启用）**
    - 离线也可采集本地 TCP 拥塞算法（`bbr` / `cubic`）、qdisc、MTU 与双栈路由。
    - 内置 HTTP(S) 首先用 Cloudflare Anycast 测上传和下载。主源双向完成后结束 HTTP(S) 探测。主源失败或只测得单向时，按顺序尝试 Hetzner Falkenstein、Vultr Los Angeles 和 OVHcloud Roubaix 的公开下载端点。备用源只提供下载，报告会标注 `download-only fallback (upload not configured)`，并按来源分别记录已测方向。
-   - 双栈 HTTP(S) 优先尝试 IPv6，握手 250 毫秒未完成就并发尝试 IPv4。同一轮测速会记住已成功回退的地址族。
+   - 双栈 HTTP(S) 优先尝试 IPv6，握手 250 毫秒未完成就并发尝试 IPv4。同一轮测速会记住已成功回退的地址族。结果表的 `IP` 列标记实际使用的 `v4` / `v6`。
    - `--net` / `--full` 优先复用本机可用的 `iperf3`。缺失时，Linux 尝试使用系统包管理器静默安装（需要 root 或免密 `sudo -n`），macOS 尝试使用当前用户的 Homebrew。Debian/Ubuntu 优先选择仅客户端包，并为旧版预置禁启守护进程。安装后清理相关服务的运行状态和开机启用配置。安装预算上限为 60 秒，并受整次运行的剩余墙钟预算约束。
    - 使用 `--no-auto-install` 或 `YABS_NO_AUTO_INSTALL=1` 禁止改动系统软件包。普通 Quick、`--offline` / `--skip-net` 和 `--rtt-only` 均不启动安装器。Linux 上可用 [`--fetch-tools`](#临时静态-iperf3) 优先获取静态 `iperf3`。无法获取 `iperf3` 时保留内置 HTTP(S) 测速，并在报告中说明原因。
    - 启用区域 `iperf3` 测速且预算充足时，CLI 静默拉取 GitHub 巡检发布的区域镜像清单，最多等待 1.5 秒、读取 64 KiB。拉取或校验失败时使用内置镜像。可用 `--no-remote-manifest` 或 `YABS_NO_REMOTE_MANIFEST=1` 关闭自动拉取，或用 `YABS_NET_MANIFEST_URL` 指定其他 HTTPS 清单。显式 `--net-manifest` 优先。`--offline` 不发起任何网络请求。Audit 与 JSON 记录区域测速采用的清单来源。区域公益镜像全部不可达且 Cloudflare 双向测速健康时，评级仅作区域备注。
@@ -130,7 +131,7 @@ YABS_IPERF3_URL="$asset_url" YABS_IPERF3_SHA256="$trusted_sha256" \
 
 ## 在线报告分享
 
-`--net` 和联网的 `--full` 默认把脱敏 JSON 和 88 列终端快照上传到 `https://yabs-ng.vps-craft.com`。终端会显示 `Share URL`，例如 `https://yabs-ng.vps-craft.com/s/<id>`。持有链接的人可以读取报告。删除令牌只显示在 stderr，保留令牌即可向 `/api/v1/reports/<id>` 发送带 `Authorization: Bearer <token>` 的 DELETE 请求。
+`--net` 和联网的 `--full` 默认把脱敏 JSON 和 88 列终端快照上传到 `https://yabs-ng.vps-craft.com`。终端会显示 `Share URL`，例如 `https://yabs-ng.vps-craft.com/s/<id>`。持有链接的人可以读取报告。删除令牌单独保存在 JSON 报告同目录的 `.delete-token` 文件中（权限 `0600`）。直接输出到 stdout 时，密钥文件保存在当前目录。终端只显示文件路径，请妥善保管文件。删除报告时，读取令牌并向 `/api/v1/reports/<id>` 发送带 `Authorization: Bearer <token>` 的 DELETE 请求。
 
 - `--offline` / `--skip-net` 优先关闭联网和分享。未显式启用网络时，默认 Quick 与单独 `--audit` 同样保持离线。
 - `--no-upload`、`YABS_NO_UPLOAD=1` 或 `YABS_SHARE=0` 关闭报告分享，保留已启用的网络测速。Geekbench 的 `--upload` 控制独立的官方上传。

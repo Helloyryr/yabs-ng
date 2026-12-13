@@ -33,6 +33,7 @@ pub(super) fn fingerprint(workdir: &std::path::Path) -> yabs_core::model::System
         ),
         arch: std::env::consts::ARCH.to_string(),
         uptime_secs,
+        load_avg: crate::load_average(),
         cpu: cpu_info,
         memory,
         storage: storage_info,

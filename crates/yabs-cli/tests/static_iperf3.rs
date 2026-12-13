@@ -221,6 +221,8 @@ fn fetches_pinned_static_iperf3_and_uses_it_for_both_transfers() {
         .unwrap()
         .contains(&fixture.sha256[..12]));
     assert_eq!(network["nodes"][0]["engine"], "iperf3");
+    assert_eq!(network["manifest_source"], "custom");
+    assert_eq!(network["nodes"][0]["ip_family"], "ipv4");
     assert_eq!(network["nodes"][0]["send_mbps"], 420.0);
     assert_eq!(network["nodes"][0]["recv_mbps"], 420.0);
     let execution = fs::read_to_string(&fixture.marker).unwrap();
