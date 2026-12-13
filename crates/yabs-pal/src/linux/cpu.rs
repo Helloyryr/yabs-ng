@@ -88,6 +88,8 @@ pub fn map_arm64_midr_model(implementer: &str, part: &str) -> Option<&'static st
         (0x41, 0xd49) => Some("ARM Neoverse N2 (Hetzner CAX / Cobalt)"),
         (0x41, 0xd4e) => Some("ARM Cortex-X3"),
         (0x41, 0xd4f) => Some("ARM Neoverse V2 (Graviton4 / Grace)"),
+        (0x41, 0xd84) => Some("ARM Neoverse V3"),
+        (0x41, 0xd8e) => Some("ARM Neoverse N3"),
         (0xc0, 0xac3) => Some("AmpereOne (Ampere-1)"),
         (0xc0, 0xac4) => Some("AmpereOne (Ampere-1A)"),
         (0x48, 0xd01) => Some("HiSilicon TaiShan v110 (Kunpeng 920)"),
@@ -409,6 +411,18 @@ mod tests {
         assert!(pr.aes && pr.virt);
         assert_eq!(pr.initial_freq_mhz, None);
         assert!(pr.model_name.contains("sifive,u74-mc"));
+    }
+
+    #[test]
+    fn identifies_neoverse_v3_and_n3_from_cpuinfo() {
+        for (arch, implementer, part, expected) in [
+            ("aarch64", "0x41", "0xd84", "ARM Neoverse V3"),
+            ("arm64", "0x41", "0xd8e", "ARM Neoverse N3"),
+            ("aarch64", "0xc0", "0xd84", "ARM64 (0xc0:0xd84)"),
+        ] {
+            let cpuinfo = format!("processor : 0\nCPU implementer : {implementer}\nCPU part : {part}\n");
+            assert_eq!(parse_proc_cpuinfo(&cpuinfo, arch).model_name, expected);
+        }
     }
 
     #[test]
