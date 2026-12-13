@@ -138,7 +138,7 @@ pub struct RunArgs {
     /// Timeout in seconds for official Geekbench execution (default 1800s / 30m)
     #[arg(long, default_value_t = 1800)]
     pub gb_timeout: u64,
-    /// Fetch ephemeral static fio/iperf3 binaries if not installed locally (wiped on exit)
+    /// Fetch missing tools into a private temporary directory (iperf3 prefers a pinned static Linux binary)
     #[arg(long, default_value_t = false)]
     pub fetch_tools: bool,
     /// Path to Ed25519-signed component manifest JSON for zero-trust tool fetching

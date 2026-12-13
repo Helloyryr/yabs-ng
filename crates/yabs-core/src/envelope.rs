@@ -32,7 +32,7 @@ impl IsolationMode {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolProvenance {
     pub name: String,
-    pub source: String, // "local-path" | "fetched-ephemeral"
+    pub source: String, // "local-path", "package-manager", "fetched-static", etc.
     pub sha256: String,
     pub verified: bool,
 }

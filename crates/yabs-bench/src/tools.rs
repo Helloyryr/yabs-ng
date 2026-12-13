@@ -8,9 +8,9 @@ use yabs_supplychain::manifest::ComponentManifest;
 use yabs_supplychain::verify::{compute_file_sha256, verify_or_enforce_policy};
 
 mod iperf_install;
+mod static_iperf3;
 
 const FIO_RELEASE_TAG: &str = "fio-3.42";
-const IPERF3_RELEASE_TAG: &str = "iperf3-3.21";
 
 pub struct ToolResolveConfig<'a> {
     pub fetch_missing: bool,
@@ -19,7 +19,8 @@ pub struct ToolResolveConfig<'a> {
     pub manifest: Option<&'a ComponentManifest>,
     pub need_fio: bool,
     pub need_iperf3: bool,
-    pub iperf3_install_window: Option<Duration>,
+    pub iperf3_window: Duration,
+    pub auto_install_iperf3: bool,
 }
 
 pub struct ResolvedTools {
@@ -28,7 +29,7 @@ pub struct ResolvedTools {
     pub provenance: Vec<ToolProvenance>,
     pub notes: Vec<String>,
     pub iperf3_note: Option<String>,
-    _guard: Option<TempDirGuard>,
+    _guards: Vec<TempDirGuard>,
 }
 
 impl ResolvedTools {
@@ -69,6 +70,58 @@ impl ResolvedTools {
         })
         .collect()
     }
+
+    fn resolve_iperf3(&mut self, cfg: &ToolResolveConfig<'_>) {
+        let deadline = Instant::now() + cfg.iperf3_window;
+        if let Some(path) = iperf_install::usable_iperf3(cfg.fetch_missing) {
+            self.local_iperf3(&path, "local-path");
+            self.iperf3_note = Some("iperf3 source: already installed".into());
+            return;
+        }
+
+        let mut unavailable = None;
+        if cfg.fetch_missing {
+            match static_iperf3::source(cfg.manifest) {
+                static_iperf3::Source::Unavailable(reason) => unavailable = Some(reason),
+                static_iperf3::Source::Configured { url, sha256 } => {
+                    match static_iperf3::fetch(&url, sha256.as_deref(), cfg.allow_unverified, deadline) {
+                        Ok(Some((path, provenance, guard))) => {
+                            let trust = if provenance.verified { "verified" } else { "explicitly unpinned" };
+                            self.iperf3_note = Some(format!(
+                                "iperf3 source: fetched-static ({trust}, SHA256 {})",
+                                &provenance.sha256[..12]
+                            ));
+                            self.iperf3_bin = Some(path);
+                            self.provenance.push(provenance);
+                            self._guards.push(guard);
+                            return;
+                        }
+                        Ok(None) => unavailable = Some("configured asset was absent (HTTP 404 or 410)"),
+                        Err(reason) => {
+                            self.iperf3_note = Some(format!("Static iperf3 rejected ({reason})"));
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+
+        let install = if cfg.auto_install_iperf3 {
+            match iperf_install::install_iperf3(deadline.saturating_duration_since(Instant::now())) {
+                Ok((path, manager)) => {
+                    self.local_iperf3(&path, "package-manager");
+                    format!("iperf3 source: auto-installed ({manager})")
+                }
+                Err(reason) => format!("iperf3 auto-install unavailable ({reason})"),
+            }
+        } else {
+            "iperf3 auto-install disabled".into()
+        };
+        self.iperf3_note = Some(match unavailable {
+            Some(reason) => format!("Static iperf3 unavailable ({reason}). {install}"),
+            None => install,
+        });
+    }
 }
 pub fn yabs_upstream_arch(rust_arch: &str) -> Option<&'static str> {
     match rust_arch {
@@ -80,14 +133,13 @@ pub fn yabs_upstream_arch(rust_arch: &str) -> Option<&'static str> {
 }
 
 pub fn resolve_external_tools(cfg: &ToolResolveConfig<'_>) -> ResolvedTools {
-    let install_deadline = cfg.iperf3_install_window.map(|window| Instant::now() + window);
     let mut out = ResolvedTools {
         fio_bin: None,
         iperf3_bin: None,
         provenance: Vec::new(),
         notes: Vec::new(),
         iperf3_note: None,
-        _guard: None,
+        _guards: Vec::new(),
     };
 
     // 1) 优先使用本机已安装的 fio / iperf3，并记录其真实 SHA256 供审计
@@ -104,25 +156,10 @@ pub fn resolve_external_tools(cfg: &ToolResolveConfig<'_>) -> ResolvedTools {
         }
     }
     if cfg.need_iperf3 && !cfg.offline {
-        if let Some(path) = iperf_install::usable_iperf3() {
-            out.local_iperf3(&path, "local-path");
-            out.iperf3_note = Some("iperf3 source: already installed".into());
-        } else if let Some(deadline) = install_deadline {
-            match iperf_install::install_iperf3(deadline.saturating_duration_since(Instant::now())) {
-                Ok((path, manager)) => {
-                    out.local_iperf3(&path, "package-manager");
-                    out.iperf3_note = Some(format!("iperf3 source: auto-installed ({manager})"));
-                }
-                Err(reason) => out.iperf3_note = Some(format!("iperf3 auto-install unavailable ({reason})")),
-            }
-        } else {
-            out.iperf3_note = Some("iperf3 auto-install disabled".into());
-        }
+        out.resolve_iperf3(cfg);
     }
 
-    let missing_fio = cfg.need_fio && out.fio_bin.is_none();
-    let missing_iperf = cfg.need_iperf3 && out.iperf3_bin.is_none();
-    if !cfg.fetch_missing || (!missing_fio && !missing_iperf) {
+    if !cfg.fetch_missing || !cfg.need_fio || out.fio_bin.is_some() {
         return out;
     }
 
@@ -133,7 +170,7 @@ pub fn resolve_external_tools(cfg: &ToolResolveConfig<'_>) -> ResolvedTools {
 
     let Some(yabs_arch) = yabs_upstream_arch(std::env::consts::ARCH) else {
         out.notes.push(format!(
-            "No prebuilt fio/iperf3 binaries available for arch '{}'",
+            "No prebuilt fio binaries available for arch '{}'",
             std::env::consts::ARCH
         ));
         return out;
@@ -147,41 +184,17 @@ pub fn resolve_external_tools(cfg: &ToolResolveConfig<'_>) -> ResolvedTools {
         }
     };
 
-    if missing_fio {
-        let default_url = format!(
-            "https://github.com/masonr/yet-another-bench-script/releases/download/{FIO_RELEASE_TAG}/fio_{yabs_arch}"
-        );
-        match fetch_one("fio", &default_url, guard.path(), cfg.manifest, cfg.allow_unverified) {
-            Ok((bin_path, prov)) => {
-                out.fio_bin = Some(bin_path);
-                out.provenance.push(prov);
-            }
-            Err(reason) => out.notes.push(format!("fio fetch skipped: {reason}")),
+    let default_url = format!(
+        "https://github.com/masonr/yet-another-bench-script/releases/download/{FIO_RELEASE_TAG}/fio_{yabs_arch}"
+    );
+    match fetch_one("fio", &default_url, guard.path(), cfg.manifest, cfg.allow_unverified) {
+        Ok((bin_path, prov)) => {
+            out.fio_bin = Some(bin_path);
+            out.provenance.push(prov);
+            out._guards.push(guard);
         }
+        Err(reason) => out.notes.push(format!("fio fetch skipped: {reason}")),
     }
-
-    if missing_iperf {
-        let default_url = format!(
-            "https://github.com/masonr/yet-another-bench-script/releases/download/{IPERF3_RELEASE_TAG}/iperf3_{yabs_arch}"
-        );
-        match fetch_one(
-            "iperf3",
-            &default_url,
-            guard.path(),
-            cfg.manifest,
-            cfg.allow_unverified,
-        ) {
-            Ok((bin_path, prov)) => {
-                out.iperf3_bin = Some(bin_path);
-                let trust = if prov.verified { "verified" } else { "explicitly unpinned" };
-                out.iperf3_note = Some(format!("iperf3 source: {trust} download"));
-                out.provenance.push(prov);
-            }
-            Err(reason) => out.notes.push(format!("iperf3 fetch skipped: {reason}")),
-        }
-    }
-
-    out._guard = Some(guard);
     out
 }
 
@@ -244,7 +257,7 @@ mod tests {
             }).to_vec(),
             notes: Vec::new(),
             iperf3_note: None,
-            _guard: None,
+            _guards: Vec::new(),
         };
         assert!(resolved.executed(&[]).is_empty());
         assert_eq!(resolved.executed(&["/tools/iperf3".into()]), resolved.provenance[1..]);
