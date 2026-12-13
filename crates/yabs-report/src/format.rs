@@ -1,4 +1,4 @@
-use yabs_core::bench_model::{DiskBenchResult, DiskEngineTier, NetworkBenchResult, NetworkNodeProbe, NetworkTransferFailure, ReportV1, StageState, DOWNLOAD_ONLY_FALLBACK_NOTE, IPERF3_MISSING_NOTE};
+use yabs_core::bench_model::{DiskAccessPattern, DiskBenchResult, DiskEngineTier, MemoryMethod, NetworkBenchResult, NetworkNodeProbe, NetworkTransferFailure, ReportV1, StageState, DOWNLOAD_ONLY_FALLBACK_NOTE, IPERF3_MISSING_NOTE};
 use yabs_core::metric::{Metric, UnavailReason};
 pub fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
@@ -143,6 +143,32 @@ pub(crate) fn memory_status(report: &ReportV1) -> Option<&str> {
     } else {
         reason
     }
+}
+
+pub(crate) fn memory_latency_step(method: &MemoryMethod, index: usize) -> Option<String> {
+    let sample = &method.latency[index];
+    if let Some(ratio) = sample.transition_ratio {
+        return Some(format!("{ratio:.2}x"));
+    }
+    // An observed tier-to-tier gap can be useful even when PMD backing was
+    // different or unavailable. Keep it distinct from a verified transition.
+    let previous = &method.latency[index.checked_sub(1)?];
+    if sample.working_set_bytes <= previous.working_set_bytes
+        || method.latency_region(previous)? == method.latency_region(sample)?
+        || !previous.max_latency_ns.is_finite() || previous.max_latency_ns <= 0.0
+        || !sample.min_latency_ns.is_finite() || sample.min_latency_ns < previous.max_latency_ns * 1.25
+        || !previous.latency_ns.is_finite() || previous.latency_ns <= 0.0
+    {
+        return None;
+    }
+    let ratio = sample.latency_ns / previous.latency_ns;
+    (ratio.is_finite() && ratio >= 1.25).then(|| format!("{ratio:.2}x (page backing may differ)"))
+}
+
+pub(crate) fn disk_random_mix(disk: &DiskBenchResult) -> Option<&'static str> {
+    (!disk.blocks.is_empty() && disk.blocks.iter().all(|block| {
+        block.access_pattern != Some(DiskAccessPattern::Sequential)
+    })).then_some("50/50 randrw")
 }
 
 pub(crate) fn network_mode(report: &ReportV1) -> &'static str {

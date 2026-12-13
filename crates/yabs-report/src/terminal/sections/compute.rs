@@ -1,4 +1,4 @@
-use crate::format::{cpu_score_text, cpu_window_title, format_bytes, format_duration_ms, format_metric, format_threads, memory_bandwidth_scope, memory_latency, memory_region, memory_status, thp_backing};
+use crate::format::{cpu_score_text, cpu_window_title, format_bytes, format_duration_ms, format_metric, format_threads, memory_bandwidth_scope, memory_latency, memory_latency_step, memory_region, memory_status, thp_backing};
 use crate::terminal::primitives::{
     color_metric, compact_spaces, render_colored_sparkline, write_kv_plain, write_kv_segments,
     write_section_header,
@@ -285,14 +285,16 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
 
 fn render_kernels(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
     let Some(first) = report.cpu.kernels.first() else { return };
+    let single_threaded = report.cpu.threads_used == 1;
+    let sustained_label = if single_threaded { "1T" } else { "MC" };
     write_kv_segments(out, ctx.width, ctx.compact, ctx.st, "CPU Rounds", &[
         format!("SC {}", first.single_round_ops_per_sec.len()),
-        format!("MC {}", first.multi_round_ops_per_sec.len()),
+        format!("{sustained_label} {}", first.multi_round_ops_per_sec.len()),
         "12 slices per round".into(),
     ], &ctx.sep);
     let headers = [
         ("Kernel", Align::Left, 0), ("Category", Align::Left, 0),
-        ("SC", Align::Right, 0), ("MC", Align::Right, 0), ("Scaling", Align::Right, 0),
+        ("SC", Align::Right, 0), (sustained_label, Align::Right, 0), ("Scaling", Align::Right, 0),
     ];
     let rows: Vec<_> = report.cpu.kernels.iter().map(|kernel| {
         let category = match kernel.category {
@@ -302,14 +304,16 @@ fn render_kernels(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
         vec![
             kernel.id.clone(), category.into(), format!("{:.0}", kernel.single_score),
             kernel.multi_score.map_or_else(|| "–".into(), |score| format!("{score:.0}")),
-            kernel.multi_score.filter(|_| kernel.single_score > 0.0)
-                .map_or_else(|| "–".into(), |mc| format!("{:.2}x", mc / kernel.single_score)),
+            if single_threaded { "--".into() } else {
+                kernel.multi_score.filter(|_| kernel.single_score > 0.0)
+                    .map_or_else(|| "–".into(), |mc| format!("{:.2}x", mc / kernel.single_score))
+            },
         ]
     }).collect();
     if !render_table_if_fits(out, ctx.st, &headers, &rows, ctx.width) {
         for row in rows {
             write_kv_segments(out, ctx.width, ctx.compact, ctx.st, &row[0], &[
-                row[1].clone(), format!("SC {}", row[2]), format!("MC {}", row[3]), row[4].clone(),
+                row[1].clone(), format!("SC {}", row[2]), format!("{sustained_label} {}", row[3]), row[4].clone(),
             ], &ctx.sep);
         }
     }
@@ -354,7 +358,7 @@ pub(crate) fn render_memory(out: &mut String, report: &ReportV1, ctx: &RenderCtx
         if macos {
             write_kv_plain(out, width, compact, st, "THP", "N/A (not applicable on macOS)", |text| st.dim(text));
         }
-        for point in &method.latency {
+        for (index, point) in method.latency.iter().enumerate() {
             let advice = format_metric(point.thp_advice, true, |accepted| {
                 if accepted { "accepted" } else { "rejected" }.into()
             });
@@ -366,8 +370,8 @@ pub(crate) fn render_memory(out: &mut String, report: &ReportV1, ctx: &RenderCtx
                 segments.push(format!("THP advice {advice}"));
                 segments.push(format!("PMD THP {}", thp_backing(point)));
             }
-            if let Some(ratio) = point.transition_ratio {
-                segments.push(format!("Latency step {ratio:.2}x"));
+            if let Some(step) = memory_latency_step(method, index) {
+                segments.push(format!("Latency step {step}"));
             }
             write_kv_segments(out, width, compact, st, "Pointer chase", &segments, sep);
         }

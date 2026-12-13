@@ -1,5 +1,8 @@
-use crate::rules::{evaluate_context, RatingContext};
-use yabs_core::bench_model::{MemoryRegion, NetworkManifestSource, NetworkNodeProbe, NetworkTransferFailure, ReportV1};
+use crate::rules::{evaluate_context, HttpOnlyCoverage, MemoryUngraded, RatingContext};
+use crate::thresholds::NET_SLOW_REGIONAL_MBPS;
+use yabs_core::bench_model::{
+    MemoryRegion, NetworkManifestSource, NetworkNodeProbe, NetworkTransferFailure, ReportV1,
+};
 use yabs_core::model::HypervisorKind;
 use yabs_core::rating::Verdict;
 
@@ -23,6 +26,14 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         .iter()
         .map(|probe| probe.p99_ms)
         .reduce(f64::max);
+    let disk_large_block_tail = disk_res.blocks.iter()
+        .filter(|block| {
+            matches!(block.block_size.as_str(), "512K" | "1M")
+                && block.effective_iodepth.unwrap_or(disk_res.effective_iodepth) >= 8
+        })
+        .map(|block| (block.block_size.as_str(), block.latency_p99_ms))
+        .filter(|(_, p99)| p99.is_finite())
+        .max_by(|a, b| a.1.total_cmp(&b.1));
     let net_max_retransmits = net_res.nodes.iter().filter_map(|n| n.retransmits).max();
     // The built-in HTTP chain precedes the regional probes. A successful backup
     // replaces failed attempts in that chain and covers a missing download,
@@ -61,31 +72,51 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
     let (net_failed_nodes, net_partial_nodes) =
         count_net_node_issues(issue_nodes.iter().copied(), net_res.has_throughput());
     let saw_http = net_res.used_http();
+    let is_regional = |node: &NetworkNodeProbe| {
+        node.engine.as_deref() == Some("iperf3")
+            || (node.engine.is_none() && net_res.iperf3_used && !saw_http)
+    };
     let mut net_partial_http_nodes = 0;
     let mut net_partial_iperf3_nodes = 0;
     for node in issue_nodes.iter().copied().filter(|node| partial_throughput(node)) {
         if node.used_http() {
             net_partial_http_nodes += 1;
-        } else if node.engine.as_deref() == Some("iperf3")
-            || (node.engine.is_none() && net_res.iperf3_used && !saw_http)
-        {
+        } else if is_regional(node) {
             net_partial_iperf3_nodes += 1;
         }
     }
-    let net_median_mbps = compute_median_f64(
-        net_res
-            .nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(index, n)| match (n.send_mbps, n.recv_mbps) {
-                (Some(a), Some(b)) => Some((a + b) / 2.0),
-                (None, Some(b)) if n.is_download_only() => Some(b),
-                (Some(a), None) if index == 0 && recovered > 0 => Some(a),
-                (Some(a), None) | (None, Some(a)) => Some(a * 0.5),
-                (None, None) => None,
-            })
-            .collect(),
-    );
+    let usable_rate = |rate: Option<f64>| rate.filter(|rate| rate.is_finite() && *rate > 0.0);
+    let tested = || issue_nodes.iter().copied().filter(|node| node.reachable);
+    let net_best_path_mbps = tested()
+        .filter_map(|node| Some(usable_rate(node.send_mbps)? / 2.0 + usable_rate(node.recv_mbps)? / 2.0))
+        .reduce(f64::max)
+        .or_else(|| {
+            tested()
+                .filter_map(|node| {
+                    let rate = usable_rate(node.send_mbps).or_else(|| usable_rate(node.recv_mbps))?;
+                    Some(if node.is_download_only() { rate } else { rate * 0.5 })
+                })
+                .reduce(f64::max)
+        });
+    let regional = || issue_nodes.iter().copied().filter(|node| is_regional(node));
+    let net_failed_regions = regional().filter(|node| !node.reachable).count();
+    let net_slow_regions = regional()
+        .filter(|node| {
+            node.reachable && [node.send_mbps, node.recv_mbps].into_iter().flatten()
+                .any(|rate| (0.0..NET_SLOW_REGIONAL_MBPS).contains(&rate))
+        })
+        .count();
+    let net_http_only = (saw_http && net_best_path_mbps.is_some() && !net_res.used_iperf3())
+        .then(|| {
+            let only_cloudflare = tested()
+                .filter(|node| usable_rate(node.send_mbps).or_else(|| usable_rate(node.recv_mbps)).is_some())
+                .all(|node| node.used_http() && node.host.eq_ignore_ascii_case("speed.cloudflare.com"));
+            if only_cloudflare {
+                HttpOnlyCoverage::Cloudflare
+            } else {
+                HttpOnlyCoverage::Other
+            }
+        });
     let net_median_rtt_ms = compute_median_f64(
         net_res
             .nodes
@@ -93,17 +124,24 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
             .filter_map(|n| if n.reachable { n.rtt_ms } else { None })
             .collect(),
     );
-    let net_peak_mbps = net_res
-        .nodes
-        .iter()
-        .filter_map(|n| match (n.send_mbps, n.recv_mbps) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (Some(a), None) | (None, Some(a)) => Some(a),
-            (None, None) => None,
-        })
-        .reduce(f64::max);
-    let mem_ok = mem_res.as_ref().filter(|m| m.skipped_reason.is_none());
+    let mem_ok = mem_res.as_ref().filter(|m| {
+        m.skipped_reason.is_none() && m.seq_copy_gbps.is_finite() && m.seq_copy_gbps > 0.0
+    });
     let mem_comparable = mem_ok.filter(|mem| mem.l3_bypassed == Some(true));
+    let mem_ungraded = mem_res.as_ref().filter(|_| mem_comparable.is_none()).map(|mem| {
+        if mem_ok.is_none() {
+            MemoryUngraded::IncompleteWorkload
+        } else if let Some(method) = mem.method.as_ref()
+            .filter(|method| method.allocation_budget_bytes < method.dram_target_bytes)
+        {
+            MemoryUngraded::BudgetBelowDram {
+                budget_bytes: method.allocation_budget_bytes,
+                target_bytes: method.dram_target_bytes,
+            }
+        } else {
+            MemoryUngraded::CacheCoverage
+        }
+    });
     let host_observed = fp
         .virt
         .layers
@@ -143,10 +181,16 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         mem_threads: mem_ok.map(|m| m.threads_used).unwrap_or(1),
         mem_copy_gbps: mem_comparable.map(|m| m.seq_copy_gbps),
         mem_dram_lat_ns: comparable_dram,
-        mem_measurement_incomplete: mem_res.is_some() && mem_comparable.is_none(),
+        mem_ungraded,
         total_disk_gib: fp.storage.total_local_disk_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
         disk_4k_iops: disk_4k.map(|b| b.read_iops + b.write_iops),
+        disk_4k_p99_ms: disk_4k.map(|b| b.latency_p99_ms),
+        disk_qd1_p99_ms: disk_res.latency_4k.iter().find(|probe| probe.iodepth == 1).map(|probe| probe.p99_ms),
         disk_low_queue_p99_ms,
+        disk_large_block_tail,
+        disk_low_ram_mib: disk_res.adaptive_profile.as_ref()
+            .filter(|profile| profile.low_ram_scaled_from_mib.is_some_and(|size| size > profile.actual_mib))
+            .map(|profile| profile.actual_mib),
         disk_1m_bw_mbps,
         disk_effective_iodepth: disk_res.effective_iodepth,
         disk_direct_io_effective: disk_res.direct_io_effective,
@@ -157,11 +201,13 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         net_throughput_used: net_res.has_throughput(),
         net_unverified: net_res.unverified == Some(true) && (net_busy_pools == 0 || net_failed_nodes > 0),
         net_handshake_observed: net_res.nodes.iter().any(NetworkNodeProbe::has_tcp_rtt),
-        net_peak_mbps,
-        net_median_mbps,
+        net_best_path_mbps,
+        net_http_only,
         net_median_rtt_ms,
         net_max_retransmits,
         net_failed_nodes,
+        net_failed_regions,
+        net_slow_regions,
         net_busy_pools,
         net_unavailable_public_pools,
         net_endpoint_failures: issue_nodes.iter().filter(|node| {

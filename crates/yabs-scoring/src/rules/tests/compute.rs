@@ -219,13 +219,14 @@ fn ion_low_memory_advice_refers_to_the_note_that_exists() {
     ctx.mem_avail_gib = 248.1 / 1024.0;
     ctx.mem_copy_gbps = None;
     ctx.mem_dram_lat_ns = None;
-    ctx.mem_measurement_incomplete = true;
+    ctx.mem_ungraded = Some(MemoryUngraded::BudgetBelowDram { budget_bytes: 67_003_187, target_bytes: 64 << 20 });
     ctx.net_offline = false;
     ctx.net_total_nodes = 1;
     ctx.net_median_rtt_ms = Some(30.0);
     let verdict = evaluate_context(&ctx);
     assert_eq!(verdict.scorecard.memory.health, HealthStatus::Watch);
     assert!(verdict.watches.is_empty() && !verdict.notes.is_empty());
+    assert!(verdict.notes.iter().any(|note| note.contains("63.9 MiB < DRAM target 64.0 MiB")));
     assert!(verdict.recommended_uses.contains("review Notes above for unverified subsystems"));
     assert!(!verdict.recommended_uses.contains("review Watch items above"));
 }

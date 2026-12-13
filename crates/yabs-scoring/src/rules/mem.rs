@@ -1,4 +1,4 @@
-use super::{fmt_opt_pct, pressure_unobservable, Findings, RatingContext};
+use super::{fmt_opt_pct, pressure_unobservable, Findings, MemoryUngraded, RatingContext};
 use crate::thresholds::{
     mem_grade, MEM_DRAM_PRESSURED_LAT_NS, MEM_DRAM_WARN_LAT_NS, MEM_DRAM_WATCH_LAT_NS,
 };
@@ -48,8 +48,16 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
             fmt_opt_pct(mem_psi)
         ));
     }
-    if ctx.mem_measurement_incomplete {
-        notes.push("Memory bandwidth is ungraded because cache bypass could not be verified or the workload did not complete".into());
+    if let Some(reason) = &ctx.mem_ungraded {
+        let detail = match reason {
+            MemoryUngraded::IncompleteWorkload => "the bandwidth workload did not complete".into(),
+            MemoryUngraded::CacheCoverage => "cache bypass could not be verified".into(),
+            MemoryUngraded::BudgetBelowDram { budget_bytes, target_bytes } => {
+                let mib = (1 << 20) as f64;
+                format!("memory budget {:.1} MiB < DRAM target {:.1} MiB", *budget_bytes as f64 / mib, *target_bytes as f64 / mib)
+            }
+        };
+        notes.push(format!("Memory bandwidth is ungraded ({detail})"));
     }
     if psi_missing {
         watches.push("System memory PSI unavailable; pressure verification is limited".into());
@@ -60,7 +68,7 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
             .map_or(Grade::Na, |copy| mem_grade(ctx.mem_threads, copy, dram)),
         health: if mem_warn {
             HealthStatus::Warn
-        } else if mem_watch || psi_missing || ctx.mem_measurement_incomplete {
+        } else if mem_watch || psi_missing || ctx.mem_ungraded.is_some() {
             HealthStatus::Watch
         } else if ctx.mem_copy_gbps.is_some() {
             HealthStatus::Pass
@@ -70,7 +78,7 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
         detail: match (ctx.mem_copy_gbps, dram) {
             (Some(copy), Some(ns)) => format!("{copy:.1} GB/s · {ns:.0} ns"),
             (Some(copy), None) => format!("{copy:.1} GB/s"),
-            (None, _) if ctx.mem_measurement_incomplete => "ungraded".into(),
+            (None, _) if ctx.mem_ungraded.is_some() => "ungraded".into(),
             _ => "skipped".into(),
         },
     }

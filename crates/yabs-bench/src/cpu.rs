@@ -24,7 +24,7 @@ use yabs_core::envelope::IsolationMode;
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 use yabs_core::rating::{CpuPsiBasis, ScoreScale};
-use yabs_telemetry::sampler::{start_isolated_sampler, CpuPsiWindow, SamplerConfig};
+use yabs_telemetry::sampler::{sample_idle_cpu_psi, start_isolated_sampler, CpuPsiWindow, SamplerConfig};
 use yabs_telemetry::stats::{summarize, TelemetryReport};
 
 const IDS: [&str; 6] = [
@@ -445,11 +445,10 @@ pub fn run_cpu_with_updates(
         .then(|| placement.workload_cpus.first().copied())
         .flatten();
     let data = Arc::new(Dataset::new(cfg.seed));
-    let idle = CpuPsiWindow::start();
-    if idle.has_counter() {
-        let _ = crate::cmd::interruptible_sleep(Duration::from_millis(250));
-    }
-    let idle_psi = idle.finish();
+    let idle_psi = sample_idle_cpu_psi(|window| {
+        crate::cmd::worker_time_remaining().is_none_or(|remaining| remaining >= window)
+            && crate::cmd::interruptible_sleep(window)
+    });
     let single_duration = Duration::from_secs(cfg.single_core_secs.max(2));
     let multi_duration = Duration::from_secs(cfg.multi_core_secs.max(2));
     let remaining = crate::cmd::worker_time_remaining().unwrap_or(Duration::MAX);

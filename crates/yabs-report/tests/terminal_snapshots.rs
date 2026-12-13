@@ -1594,9 +1594,9 @@ fn low_ram_notes_and_cache_regions_reflect_observed_geometry() {
     method.cache.llc_bytes = Some(16 * 1024 * 1024);
     let template = method.latency[0].clone();
     method.latency = [
-        (128 * 1024, MemoryRegion::L2, 4.12, None),
-        (2 << 20, MemoryRegion::L2, 21.96, Some(21.96 / 4.12)),
-        (10 << 20, MemoryRegion::Llc, 28.21, None),
+        (128 * 1024, MemoryRegion::L2, 5.82, None),
+        (2 << 20, MemoryRegion::L2, 183.11, None),
+        (10 << 20, MemoryRegion::Llc, 190.0, None),
     ].into_iter().map(|(working_set_bytes, region, latency_ns, transition)| {
             let mut point = template.clone();
             point.working_set_bytes = working_set_bytes;
@@ -1616,12 +1616,17 @@ fn low_ram_notes_and_cache_regions_reflect_observed_geometry() {
     report.verdict.final_title = "Mid-Range · [WATCH] Partial verification (memory ungraded)".into();
     report.verdict.warnings.clear();
     report.verdict.watches.clear();
-    report.verdict.notes = vec!["Memory bandwidth is ungraded because cache bypass could not be verified".into()];
+    report.verdict.notes = vec![
+        "Memory bandwidth is ungraded (memory budget 63.9 MiB < DRAM target 64.0 MiB)".into(),
+        "Disk tested with reduced 256 MiB low-RAM footprint (host cache may contribute)".into(),
+    ];
     report.verdict.recommended_uses = "Web apps (review Notes above for unverified subsystems)".into();
     let audit = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
     assert!(audit.contains("Preflight note") && audit.contains("Low available RAM (248.1 MiB)"), "{audit}");
     assert!(audit.contains("low-ram · 1024 → 256 MiB") && audit.contains("[Full · Low RAM]"), "{audit}");
     assert!(audit.contains("MEM [- · WATCH]") && audit.contains("review Notes above for unverified subsystems"));
+    assert!(audit.contains("Latency step 31.46x") && audit.contains("page backing may differ"));
+    assert!(audit.contains("50/50 randrw"));
     assert!(!audit.contains("Watch 1") && !audit.contains("review Watch items above"));
     for label in ["L2 128 KiB", "LLC 2.0 MiB", "LLC 10.0 MiB"] {
         assert!(audit.contains(label), "{audit}");
@@ -1719,6 +1724,25 @@ fn native_v2_cpu_sections_fit_88_columns() {
             assert_snapshot("native_v2_simple_cpu_88.txt", &cpu_text);
         }
     }
+}
+
+#[test]
+fn single_thread_kernel_table_reports_sustained_results_without_self_scaling() {
+    let mut report = native_v2_report_fixture();
+    report.cpu.threads_used = 1;
+    for kernel in &mut report.cpu.kernels {
+        kernel.multi_score = Some(kernel.single_score * 1.10);
+    }
+    let rendered = render_terminal_with_options(&report, &[], RenderOptions {
+        width: 88, view: TerminalView::Audit, ..RenderOptions::plain_default()
+    });
+    let table = rendered.lines().skip_while(|line| !line.contains("CPU Rounds"))
+        .take_while(|line| !line.is_empty()).collect::<Vec<_>>().join("\n");
+    assert_max_width(&rendered, 88);
+    assert!(table.contains("1T 2") && table.contains("Scaling"));
+    assert!(table.lines().filter(|line| line.ends_with("--")).count() == 6);
+    assert!(!table.contains("1.10x"));
+    assert_snapshot("native_v2_one_thread_kernels_88.txt", &table);
 }
 
 #[test]

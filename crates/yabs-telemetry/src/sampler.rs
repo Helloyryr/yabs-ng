@@ -9,6 +9,7 @@ use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::rating::CpuPsiBasis;
 
 pub const SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
+const IDLE_PSI_WINDOW: Duration = Duration::from_millis(300);
 const MIN_OBSERVER_WINDOW_MS: u64 = 200;
 
 pub struct SamplerConfig {
@@ -184,14 +185,32 @@ impl CpuPsiWindow {
         Self { reader, first, started: Instant::now() }
     }
 
-    pub fn has_counter(&self) -> bool {
-        self.first.value().is_some()
-    }
-
     pub fn finish(mut self) -> Metric<f64> {
         let last = pressure_total(self.reader.sample_cpu_pressure());
         window_pressure_pct(self.first, last, self.started.elapsed())
     }
+}
+
+/// Measure CPU pressure during a full quiet window before benchmark workers start.
+pub fn sample_idle_cpu_psi(wait: impl FnOnce(Duration) -> bool) -> Metric<f64> {
+    let mut reader = HotReaders::open(None, &[]);
+    quiet_pressure_pct(|| reader.sample_cpu_pressure(), |duration| {
+        let started = Instant::now();
+        wait(duration).then(|| started.elapsed())
+    })
+}
+
+fn quiet_pressure_pct(
+    mut read: impl FnMut() -> Metric<CpuPressure>,
+    wait: impl FnOnce(Duration) -> Option<Duration>,
+) -> Metric<f64> {
+    let first = pressure_total(read());
+    first.and_then(|_| {
+        let Some(elapsed) = wait(IDLE_PSI_WINDOW).filter(|&elapsed| elapsed >= IDLE_PSI_WINDOW) else {
+            return Metric::Unavailable(UnavailReason::InsufficientSamples);
+        };
+        window_pressure_pct(first, pressure_total(read()), elapsed)
+    })
 }
 
 fn pressure_pct(
@@ -306,6 +325,22 @@ mod window_tests {
             pressure_pct(sample(Some(10)), sample(Some(1)), second).0,
             Metric::Measured(1.8)
         );
+    }
+
+    #[test]
+    fn idle_psi_excludes_preflight_stalls_and_rejects_an_interrupted_window() {
+        let reading = |total_us| Metric::Measured(CpuPressure { total_us, avg10: Some(85.1) });
+        // The first read already includes 73 ms of stall during an 86 ms preflight.
+        let mut samples = [reading(Some(73_186)), reading(Some(80_086))].into_iter();
+        let measured = quiet_pressure_pct(|| samples.next().unwrap(), |duration| {
+            assert_eq!(duration, Duration::from_millis(300));
+            Some(duration)
+        });
+        assert!((measured.value().unwrap() - 2.3).abs() < 1e-9);
+        assert_eq!(quiet_pressure_pct(|| reading(Some(73_186)), |_| Some(Duration::from_millis(86))),
+            Metric::Unavailable(UnavailReason::InsufficientSamples));
+        assert_eq!(quiet_pressure_pct(|| reading(None), |_| panic!("avg10 is not an idle sample")),
+            Metric::Unavailable(UnavailReason::KernelUnexposed));
     }
 
     #[test]

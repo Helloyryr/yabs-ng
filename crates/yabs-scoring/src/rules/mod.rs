@@ -8,6 +8,17 @@ use yabs_core::bench_model::CpuObservationWindow;
 use yabs_core::rating::{ScoreScale, Scorecard, StabilityTelemetry, Verdict};
 use yabs_core::metric::{Metric, UnavailReason};
 
+pub enum MemoryUngraded {
+    IncompleteWorkload,
+    BudgetBelowDram { budget_bytes: u64, target_bytes: u64 },
+    CacheCoverage,
+}
+
+pub enum HttpOnlyCoverage {
+    Cloudflare,
+    Other,
+}
+
 pub struct RatingContext<'a> {
     pub scale: ScoreScale,
     pub native_v2: bool,
@@ -24,10 +35,14 @@ pub struct RatingContext<'a> {
     pub mem_threads: usize,
     pub mem_copy_gbps: Option<f64>,
     pub mem_dram_lat_ns: Option<f64>,
-    pub mem_measurement_incomplete: bool,
+    pub mem_ungraded: Option<MemoryUngraded>,
     pub total_disk_gib: f64,
     pub disk_4k_iops: Option<f64>,
+    pub disk_4k_p99_ms: Option<f64>,
+    pub disk_qd1_p99_ms: Option<f64>,
     pub disk_low_queue_p99_ms: Option<f64>,
+    pub disk_large_block_tail: Option<(&'a str, f64)>,
+    pub disk_low_ram_mib: Option<u64>,
     pub disk_1m_bw_mbps: Option<f64>,
     pub disk_effective_iodepth: usize,
     pub disk_direct_io_effective: bool,
@@ -38,11 +53,13 @@ pub struct RatingContext<'a> {
     pub net_unverified: bool,
     pub net_handshake_observed: bool,
     pub net_throughput_used: bool,
-    pub net_peak_mbps: Option<f64>,
-    pub net_median_mbps: Option<f64>,
+    pub net_best_path_mbps: Option<f64>,
+    pub net_http_only: Option<HttpOnlyCoverage>,
     pub net_median_rtt_ms: Option<f64>,
     pub net_max_retransmits: Option<u64>,
     pub net_failed_nodes: usize,
+    pub net_failed_regions: usize,
+    pub net_slow_regions: usize,
     pub net_busy_pools: usize,
     pub net_unavailable_public_pools: usize,
     pub net_endpoint_failures: usize,

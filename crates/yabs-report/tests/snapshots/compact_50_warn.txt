@@ -77,9 +77,9 @@ Seeded Deterministic Suite)
 
 ▸ DISK I/O (fio (YABS-compat, incompressible))
   Profile           : QD=32x2 (64, io_uring) ·
-                      2048 MiB · Direct-IO ON ·
-                      System I/O PSI 15.6% (during
-                      disk test)
+                      50/50 randrw · 2048 MiB ·
+                      Direct-IO ON · System I/O
+                      PSI 15.6% (during disk test)
   4K Rand response  : QD1 P99 0.71 ms
   4K Rand / QD8
     R 212.07 MB/s (51.8k)
