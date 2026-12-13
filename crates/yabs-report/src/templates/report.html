@@ -58,6 +58,7 @@
   th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
   td.num, th.num { text-align: right; font-family: var(--mono); }
   .mono { font-family: var(--mono); }
+  .table-scroll { overflow-x: auto; }
   .svg-box { width: 100%; overflow-x: auto; }
   svg { display: block; max-width: 100%; height: auto; }
   details { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px 20px; margin-top: 18px; }
@@ -86,27 +87,22 @@
     {{WARNINGS_HTML}}
   </section>
 
-  {{PREFLIGHT_NOTES}}
-  <section class="card">
+  <section class="card" style="margin-bottom: 18px;">
     <h2>CPU benchmark · {{CPU_WINDOW_TITLE}}</h2>
     {{CPU_RESULT_LINK}}
+    <div class="grid-4">
+      <div class="card">{{SINGLE_KPI}}</div>
+      <div class="card">{{MULTI_KPI}}</div>
+      <div class="card">{{STEAL_KPI}}</div>
+      <div class="card">
+        {{DECAY_KPI}}
+        {{FLOOR_KPI}}
+      </div>
+    </div>
     {{CPU_KERNELS}}
   </section>
-  <section class="grid-4">
-    <div class="card">
-      {{SINGLE_KPI}}
-    </div>
-    <div class="card">
-      {{MULTI_KPI}}
-    </div>
-    <div class="card">
-      {{STEAL_KPI}}
-    </div>
-    <div class="card">
-      {{DECAY_KPI}}
-      {{FLOOR_KPI}}
-    </div>
-  </section>
+
+  {{PREFLIGHT_NOTES}}
 
   <section class="grid-2">
     <div class="card">

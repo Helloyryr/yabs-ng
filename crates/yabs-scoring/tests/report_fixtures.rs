@@ -388,11 +388,13 @@ fn cpu_contention_and_noise_golden_cases() {
         assert!(verdict
             .final_title
             .contains(case["title"].as_str().unwrap()));
-        if case["name"] == "noisy" {
-            assert!(verdict
-                .watches
-                .iter()
-                .any(|finding| finding.contains("±8.2% CV")));
+        if case["name"] == "moderate_variance" {
+            assert!(verdict.notes.iter()
+                .any(|finding| finding == "Moderate measurement variance (±8.2% CV)"));
+            assert!(verdict.watches.iter().all(|finding| !finding.contains("measurement variance")));
+        } else if case["name"] == "noisy" {
+            assert!(verdict.watches.iter()
+                .any(|finding| finding.contains("High measurement variance (±15.0% CV)")));
         }
     }
 }

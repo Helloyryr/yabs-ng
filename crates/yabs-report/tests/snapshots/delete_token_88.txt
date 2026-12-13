@@ -1,0 +1,2 @@
+  Delete token      : private-report-artifacts/MockShare01.delete-token (chmod 600, keep
+                      private)

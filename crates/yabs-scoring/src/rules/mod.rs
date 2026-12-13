@@ -4,7 +4,7 @@ mod mem;
 mod net;
 mod verdict;
 
-use yabs_core::bench_model::CpuObservationWindow;
+use yabs_core::bench_model::{CpuObservationWindow, NetworkIpFamily};
 use yabs_core::rating::{ScoreScale, Scorecard, StabilityTelemetry, Verdict};
 use yabs_core::metric::{Metric, UnavailReason};
 
@@ -55,6 +55,7 @@ pub struct RatingContext<'a> {
     pub net_throughput_used: bool,
     pub net_best_path_mbps: Option<f64>,
     pub net_http_only: Option<HttpOnlyCoverage>,
+    pub net_dual_stack_regional_coverage: Option<(NetworkIpFamily, bool)>,
     pub net_median_rtt_ms: Option<f64>,
     pub net_max_retransmits: Option<u64>,
     pub net_failed_nodes: usize,

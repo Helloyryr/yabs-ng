@@ -2,8 +2,9 @@ use crate::cmd::{is_aborted, run_with_timeout, worker_time_remaining};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::net::{SocketAddr, TcpStream};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
-use yabs_core::bench_model::Iperf3FailureDetail;
+use yabs_core::bench_model::{Iperf3FailureDetail, NetworkIpFamily};
 use yabs_core::bench_model::{NetworkBenchResult, NetworkManifestSource, NetworkNodeProbe, NetworkTransferFailure, TcpRttStats, DOWNLOAD_ONLY_FALLBACK_NOTE, IPERF3_MISSING_NOTE};
 use yabs_core::rating::{UNVERIFIED_NETWORK, UNVERIFIED_NETWORK_TRANSFER};
 
@@ -14,7 +15,7 @@ mod iperf;
 mod region;
 mod remote;
 pub use remote::DEFAULT_REMOTE_MANIFEST_URL;
-use connect::Dialer;
+use connect::{Dialer, ProbeCancellation};
 mod manifest;
 pub use crate::net_mirrors::{default_regional_mirrors, RegionalMirror};
 pub use catalog::builtin_net_manifest;
@@ -34,12 +35,14 @@ pub fn bounded_http_agent(timeout: Duration, family: IpFamily) -> ureq::Agent {
     http::agent(timeout, &Dialer::default().with_family(family))
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct NetBenchConfig {
     pub offline: bool,
     pub reduced: bool,
     pub rtt_only: bool,
     pub ip_family: IpFamily,
+    #[serde(default)]
+    pub dual_stack: bool,
     pub probe_timeout_ms: u64,
     pub iperf_secs: u64,
     pub iperf3_bin: Option<String>,
@@ -50,6 +53,7 @@ pub struct NetBenchConfig {
 
 const NETWORK_CAP: Duration = Duration::from_secs(60);
 const HTTP_CAP: Duration = Duration::from_secs(12);
+const DUAL_STACK_PEER_GRACE: Duration = Duration::from_millis(750);
 const REGION_CAP: Duration = Duration::from_secs(30);
 const LATER_REGION_RESERVE: Duration = Duration::from_secs(9);
 const MIRROR_CAP: Duration = Duration::from_secs(16);
@@ -289,6 +293,17 @@ fn probe_http_sources(
         if is_aborted() || time_left(deadline).is_zero() {
             break;
         }
+        if index == 0 && cfg.dual_stack && cfg.ip_family == IpFamily::Auto && !cfg.rtt_only {
+            let probes = probe_http_dual_stack(node, cfg, dialer, deadline);
+            let sufficient = probes.iter().any(|probe| probe.status == "ok");
+            for probe in probes {
+                publish_probe(result, probe, update);
+            }
+            if sufficient {
+                break;
+            }
+            continue;
+        }
         let mut probe = measure_node(node, cfg, None, dialer, deadline);
         probe.failover_used = index > 0;
         // Only the primary offers upload. A backup keeps its own throughput
@@ -303,6 +318,42 @@ fn probe_http_sources(
             break;
         }
     }
+}
+
+fn probe_http_dual_stack(
+    node: &Node,
+    cfg: &NetBenchConfig,
+    dialer: &Dialer,
+    deadline: Instant,
+) -> [NetworkNodeProbe; 2] {
+    std::thread::scope(|scope| {
+        let cancellation = [Arc::new(ProbeCancellation::default()), Arc::new(ProbeCancellation::default())];
+        let (send, receive) = mpsc::channel();
+        let workers = [
+            (0, IpFamily::Ipv4Only, NetworkIpFamily::Ipv4),
+            (1, IpFamily::Ipv6Only, NetworkIpFamily::Ipv6),
+        ].map(|(index, ip_family, family)| {
+            let dialer = dialer.cancellable(cancellation[index].clone());
+            let cfg = NetBenchConfig { ip_family, ..cfg.clone() };
+            let send = send.clone();
+            scope.spawn(move || {
+                let mut probe = measure_node(node, &cfg, None, &dialer, deadline);
+                // On failure the table still identifies which stack was tried.
+                probe.ip_family = Some(family);
+                let _ = send.send((index, probe.reachable));
+                probe
+            })
+        });
+        drop(send);
+        // A failed path leaves its peer the usual window. Once a path has
+        // measured traffic, bound the extra time before moving on to iperf3.
+        if let Ok((first, true)) = receive.recv() {
+            if receive.recv_timeout(time_left(deadline).min(DUAL_STACK_PEER_GRACE)).is_err() {
+                cancellation[1 - first].cancel();
+            }
+        }
+        workers.map(|worker| worker.join().expect("HTTP stack probe panicked"))
+    })
 }
 
 fn measure_node(
@@ -368,6 +419,7 @@ fn measure_node(
                     result.recv_mbps = Some(value);
                     result.ip_family = family;
                 } else if let Err(error) = download {
+                    let error = if dialer.cancelled() { NodeFailure::Timeout } else { error };
                     result.recv_failure = Some(error.transfer_failure());
                 }
                 if let Some(url) = &node.upload_url {
@@ -380,13 +432,18 @@ fn measure_node(
                                 (receive, send) => receive.or(send),
                             };
                         }
-                        Err(error) => result.send_failure = Some(error.transfer_failure()),
+                        Err(error) => {
+                            let error = if dialer.cancelled() { NodeFailure::Timeout } else { error };
+                            result.send_failure = Some(error.transfer_failure());
+                        }
                     }
                 } else {
                     result.send_failure = Some(NetworkTransferFailure::NotConfigured);
                 }
                 if result.send_mbps.is_none() && result.recv_mbps.is_none() {
-                    return Err(download.err().unwrap_or(NodeFailure::NodeUnreachable));
+                    return Err(if dialer.cancelled() { NodeFailure::Timeout } else {
+                        download.err().unwrap_or(NodeFailure::NodeUnreachable)
+                    });
                 }
                 Ok(())
             }
@@ -434,7 +491,8 @@ fn probe_rtt(
     // the address-family fallback delay.
     let mut samples = vec![first_rtt.as_secs_f64() * 1000.0];
     let mut attempts = 1;
-    while attempts < 5 && !is_aborted() {
+    // The initial handshake is enough for cancellable dual-stack probes.
+    while attempts < 5 && !dialer.has_probe_cancellation() && !is_aborted() {
         let timeout = time_left(deadline).min(Duration::from_millis(550));
         if timeout.is_zero() {
             break;
@@ -695,6 +753,7 @@ mod tests {
             reduced: true,
             rtt_only: false,
             ip_family: IpFamily::Auto,
+            dual_stack: false,
             probe_timeout_ms: 500,
             iperf_secs: 3,
             iperf3_bin: None,
@@ -713,6 +772,7 @@ mod tests {
             reduced: true,
             rtt_only: false,
             ip_family: IpFamily::Ipv4Only,
+            dual_stack: false,
             probe_timeout_ms: 300,
             iperf_secs: 1,
             iperf3_bin: None,

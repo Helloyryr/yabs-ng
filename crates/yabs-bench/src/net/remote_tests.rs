@@ -77,6 +77,7 @@ fn downloads_the_remote_order_and_probes_its_first_mirror() {
         reduced: true,
         rtt_only: true,
         ip_family: IpFamily::Ipv4Only,
+        dual_stack: false,
         probe_timeout_ms: 250,
         iperf_secs: 2,
         iperf3_bin: None,

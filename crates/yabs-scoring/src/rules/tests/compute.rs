@@ -2,6 +2,28 @@ use super::*;
 use yabs_core::rating::{Grade, HealthStatus};
 
 #[test]
+fn cpu_variance_escalates_only_at_the_severe_threshold() {
+    use yabs_core::bench_model::Confidence;
+    let stability = StabilityTelemetry::default();
+    for (cv, confidence) in [
+        (7.9, Confidence::High),
+        (8.0, Confidence::Moderate),
+        (14.9, Confidence::Moderate),
+        (15.0, Confidence::Noisy),
+        (21.0, Confidence::Noisy),
+    ] {
+        let mut ctx = base_ctx(&stability);
+        ctx.cpu_max_cv_pct = Some(cv);
+        let verdict = evaluate_context(&ctx);
+        assert_eq!(Confidence::from_cv(cv), confidence);
+        assert_eq!(verdict.notes.iter().any(|note| note == &format!("Moderate measurement variance (±{cv:.1}% CV)")),
+            confidence == Confidence::Moderate);
+        assert_eq!(verdict.watches.iter().any(|watch| watch.starts_with("High measurement variance")),
+            confidence == Confidence::Noisy);
+    }
+}
+
+#[test]
 fn high_score_with_oversell_must_downgrade_and_warn_against_dbs() {
     let tel = StabilityTelemetry {
         avg_steal_pct: Metric::Measured(9.4),

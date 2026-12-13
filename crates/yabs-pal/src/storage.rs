@@ -43,6 +43,17 @@ impl DiskSpace {
         self.available_bytes.saturating_sub(self.reserve()).min(self.available_bytes / 2) / MIB
     }
 
+    pub fn workload_mib(self, buffered: bool) -> u64 {
+        let safe = self.safe_mib();
+        // Buffered tmpfs never opens a ring or needs a second inode.
+        if buffered || safe < MIN_TEST_MIB {
+            return safe;
+        }
+        // A closed io_uring can still hold an unlinked file during cancellation.
+        // Leave room for its replacement as well as the filesystem reserve.
+        safe.min((self.available_bytes.saturating_sub(self.reserve()) / (2 * MIB)).max(MIN_TEST_MIB))
+    }
+
     pub fn skip_reason(self) -> Option<String> {
         (self.safe_mib() < MIN_TEST_MIB).then(|| format!(
             "insufficient free disk space ({:.1} MiB avail; preserving {:.1} MiB safety headroom)",
@@ -284,8 +295,22 @@ mod tests {
         assert_eq!(space(300, 300).safe_mib(), 150);
         assert!(space(300, 140).skip_reason().is_some());
         assert_eq!(space(640, 640).safe_mib(), 320);
+        assert_eq!(space(640, 640).workload_mib(true), 320);
+        assert_eq!(space(640, 640).workload_mib(false), 256);
         assert_eq!(space(900, 400).reserve(), 180 * MIB);
         assert_eq!(space(1024, 1024).reserve(), 512 * MIB);
+    }
+
+    #[test]
+    fn tight_space_leaves_a_replacement_file_without_touching_the_reserve() {
+        let space = |available_mib| DiskSpace {
+            total_bytes: 20 * 1024 * MIB,
+            available_bytes: available_mib * MIB,
+        };
+        assert_eq!(space(1535).workload_mib(false), 511);
+        assert_eq!(space(1536).workload_mib(false), 512);
+        assert_eq!(space(560).workload_mib(false), 32);
+        assert!(space(543).skip_reason().is_some());
     }
 
     #[test]

@@ -78,7 +78,7 @@ pub fn build_preflight_plan(fp: &SystemFingerprint) -> PreflightPlan {
     }
 }
 
-pub fn apply_disk_space(plan: &mut PreflightPlan, requested_mib: u64, space: DiskSpace) -> Option<String> {
+pub fn apply_disk_space(plan: &mut PreflightPlan, requested_mib: u64, space: DiskSpace, buffered: bool) -> Option<String> {
     if let Some(reason) = space.skip_reason() {
         plan.skip_disk = true;
         plan.disk_test_size_mb = 0;
@@ -86,7 +86,7 @@ pub fn apply_disk_space(plan: &mut PreflightPlan, requested_mib: u64, space: Dis
         return Some(reason);
     }
 
-    plan.disk_test_size_mb = requested_mib.min(space.safe_mib());
+    plan.disk_test_size_mb = requested_mib.min(space.workload_mib(buffered));
     if plan.disk_test_size_mb < requested_mib {
         plan.notes.push(format!(
             "Limited disk space: reduced {requested_mib} MiB to {} MiB (preserving {:.1} MiB safety headroom)",
@@ -223,8 +223,8 @@ mod tests {
         let space = DiskSpace { total_bytes: 4 << 30, available_bytes: 700 << 20 };
         for requested in [1024, 2048] {
             let mut plan = build_preflight_plan(&fp);
-            assert_eq!(apply_disk_space(&mut plan, requested, space), None);
-            assert_eq!(plan.disk_test_size_mb, 188);
+            assert_eq!(apply_disk_space(&mut plan, requested, space, false), None);
+            assert_eq!(plan.disk_test_size_mb, 94);
             assert!(!plan.skip_disk && !plan.degraded);
             assert!(plan.notes.iter().any(|note| note.contains("preserving 512.0 MiB")));
         }
@@ -235,7 +235,7 @@ mod tests {
         let fp = mock_fp("x86_64", 4, 4, 4);
         let mut plan = build_preflight_plan(&fp);
         let space = DiskSpace { total_bytes: 4 << 30, available_bytes: 300 << 20 };
-        let reason = apply_disk_space(&mut plan, 2048, space).unwrap();
+        let reason = apply_disk_space(&mut plan, 2048, space, false).unwrap();
         assert_eq!(reason, "insufficient free disk space (300.0 MiB avail; preserving 512.0 MiB safety headroom)");
         assert!(plan.skip_disk && !plan.degraded);
         assert_eq!(plan.disk_test_size_mb, 0);

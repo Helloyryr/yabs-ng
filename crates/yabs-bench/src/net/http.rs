@@ -70,7 +70,7 @@ pub(super) fn read_manifest_limited(
 }
 
 pub(super) fn download(url: &str, timeout: Duration, dialer: &Dialer) -> Result<(f64, Option<NetworkIpFamily>), NodeFailure> {
-    if timeout.is_zero() || crate::cmd::is_aborted() {
+    if timeout.is_zero() || dialer.cancelled() {
         return Err(NodeFailure::Timeout);
     }
     let start = Instant::now();
@@ -110,7 +110,7 @@ pub(super) fn download(url: &str, timeout: Duration, dialer: &Dialer) -> Result<
 }
 
 pub(super) fn upload(url: &str, timeout: Duration, dialer: &Dialer) -> Result<(f64, Option<NetworkIpFamily>), NodeFailure> {
-    if timeout.is_zero() || crate::cmd::is_aborted() {
+    if timeout.is_zero() || dialer.cancelled() {
         return Err(NodeFailure::Timeout);
     }
     const UPLOAD_BYTES: usize = 8 * 1024 * 1024;

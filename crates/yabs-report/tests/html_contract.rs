@@ -24,6 +24,51 @@ fn linux_report() -> ReportV1 {
 }
 
 #[test]
+fn html_puts_four_kpis_before_six_or_eight_kernel_rows() {
+    use yabs_core::bench_model::{CpuKernelCategory, CpuKernelResult};
+    let mut report = linux_report();
+    for count in [6, 8] {
+        report.cpu.kernels = (1..=count).map(|index| CpuKernelResult {
+            id: format!("kernel_{index}"),
+            category: CpuKernelCategory::Integer,
+            single_ops_per_sec: 250.0,
+            single_score: 2000.0,
+            multi_ops_per_sec: Some(750.0),
+            multi_score: Some(6000.0),
+            checksum: String::new(),
+            single_round_ops_per_sec: vec![],
+            multi_round_ops_per_sec: vec![],
+        }).collect();
+        let html = render_html(&report);
+        let (before, table) = html.split_once("aria-label=\"CPU kernel details\"").unwrap();
+        for kpi in ["Single-Core (", "Multi-Core (", "Avg / P95 CPU %Steal", "Burst → Sustained Decay", "Throughput floor below P50"] {
+            assert!(before.contains(kpi), "missing {kpi} before kernel details");
+        }
+        let table = table.split_once("</table>").unwrap().0;
+        assert_eq!(table.matches("<tr><td>kernel_").count(), count);
+    }
+}
+
+#[test]
+fn skipped_disk_and_unavailable_steal_keep_their_headings_compact() {
+    let mut report: ReportV1 =
+        serde_json::from_str(include_str!("../../../schema/fixtures/macos-arm64.json")).unwrap();
+    report.telemetry_series = vec![yabs_core::bench_model::TelemetryPoint {
+        elapsed_ms: 250, interval_us: 250_000,
+        ops_score: Metric::Measured(1400.0),
+        steal_pct: Metric::Unavailable(UnavailReason::UnsupportedPlatform),
+        ..Default::default()
+    }];
+    let html = render_html(&report);
+    assert!(html.contains("Disk I/O · SKIPPED"));
+    assert!(!html.contains("System I/O PSI"));
+    assert!(html.contains("Telemetry Chart") && html.contains("%Steal N/A"));
+    assert!(!html.contains("5% Steal Threshold") && !html.contains("stroke-dasharray=\"4 3\""));
+    report.telemetry_series[0].steal_pct = Metric::Measured(0.0);
+    assert!(render_html(&report).contains("5% Steal Threshold"));
+}
+
+#[test]
 fn html_reports_disk_totals_and_observed_network_family() {
     let mut report = linux_report();
     let first = &mut report.disk.blocks[0];

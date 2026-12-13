@@ -54,6 +54,27 @@ class WriterContractTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, key):
                     check_declared_fields(report, self.schema)
 
+    def test_dual_stack_http_rows_fit_schema_1_4(self):
+        report = read_json(ROOT / "crates/yabs-core/tests/compat_fixtures/v092-http-no-iperf.json")
+        network = report["network"]
+        primary = network["nodes"][0]
+        network["nodes"] = [
+            dict(primary, ip_family="ipv4", reachable=False, rtt_ms=None, send_mbps=None,
+                 recv_mbps=None, status="Timeout"),
+            dict(primary, ip_family="ipv6", reachable=True, rtt_ms=12, send_mbps=300,
+                 recv_mbps=850, status="ok"),
+        ]
+        network["local_stack"] = {
+            "congestion_control": {"state": "measured", "value": "cubic"},
+            "default_qdisc": {"state": "measured", "value": "fq"},
+            "active_mtu": {"state": "measured", "value": []},
+            "ipv4_route": {"state": "measured", "value": True},
+            "ipv6_route": {"state": "measured", "value": True},
+        }
+        self.assertEqual(report["schema_version"], "1.4.0")
+        Draft7Validator(self.schema).validate(report)
+        check_declared_fields(report, self.schema)
+
     def test_native_v2_fields_and_complete_rounds(self):
         from calibrate_cpu_v2 import KERNEL_IDS
         from verify_report_contract import native_cpu_contract

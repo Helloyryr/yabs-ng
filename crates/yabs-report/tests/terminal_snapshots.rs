@@ -13,7 +13,7 @@ use yabs_core::rating::{
     Grade, HealthStatus, Scorecard, StabilityTelemetry, SubScore, Tier, Verdict,
 };
 use yabs_report::style::visible_width;
-use yabs_report::terminal::{render_terminal_with_options, RenderOptions, TerminalView};
+use yabs_report::terminal::{render_share_status, render_terminal_with_options, RenderOptions, TerminalView};
 
 // A snapshot renders a fixed report, including the version used to produce it.
 // Banner text and padding depend on the width of this value.
@@ -62,6 +62,22 @@ fn assert_snapshot(name: &str, actual: &str) {
             }
         }
         panic!("snapshot mismatch for {name}\n{first_diff}");
+    }
+}
+
+#[test]
+fn delete_token_path_hanging_indent() {
+    let path = "private-report-artifacts/MockShare01.delete-token (chmod 600, keep private)";
+    for width in [50, 88] {
+        let output = render_share_status("Delete token", path, RenderOptions {
+            width, view: TerminalView::Audit, ..RenderOptions::plain_default()
+        });
+        let lines: Vec<_> = output.lines().collect();
+        let indent = lines[0].find(':').unwrap() + 2;
+        assert!(lines.len() > 1);
+        assert!(lines[1..].iter().all(|line| line.starts_with(&" ".repeat(indent))));
+        assert!(lines.iter().all(|line| visible_width(line) <= width));
+        assert_snapshot(&format!("delete_token_{width}.txt"), &output);
     }
 }
 
@@ -825,6 +841,10 @@ fn snapshot_full_88_warn() {
         },
     );
     assert_max_width(&out, 88);
+    let row = out.lines().find(|line| line.contains("4K Rand/QD8")).unwrap();
+    let cells: Vec<_> = row.split('│').collect();
+    assert_eq!(cells.len(), 5);
+    assert!(cells.windows(2).all(|pair| pair[0].ends_with(' ') && pair[1].starts_with(' ')));
     assert_snapshot("full_88_warn.txt", &out);
 }
 
@@ -925,12 +945,13 @@ fn simple_fixed_columns_for_short_and_long_cpu_models() {
     ] {
         report.system.cpu.model_name = model.into();
         report.cpu.sc_cv_pct = Some(8.2);
-        report.cpu.confidence = Some(yabs_core::bench_model::Confidence::Noisy);
+        report.cpu.confidence = Some(yabs_core::bench_model::Confidence::from_cv(8.2));
         let text = render_terminal_with_options(&report, &[], RenderOptions {
             width, view: TerminalView::Simple, ..RenderOptions::plain_default()
         });
         assert!(text.contains(model) || width == 50);
         assert!(text.contains("±8.2%"));
+        assert!(text.contains("Moderate measurement variance") && !text.contains("Jitter observed — ±8.2%"));
         assert!(text.contains("                Single "));
         assert_max_width(&text, width);
         for label in ["System", "CPU", "Contention", "Profile", "Best For", "Tip"] {
@@ -962,7 +983,7 @@ fn audit_reports_sample_noise_and_psi_basis() {
     use yabs_core::rating::CpuPsiBasis;
     let mut report = quick_pass_fixture();
     report.cpu.sc_cv_pct = Some(8.2);
-    report.cpu.confidence = Some(yabs_core::bench_model::Confidence::Noisy);
+    report.cpu.confidence = Some(yabs_core::bench_model::Confidence::from_cv(8.2));
     report.cpu.method = Some(CpuMethod {
         native_kernel: None,
         optimization_level: None,
@@ -974,7 +995,7 @@ fn audit_reports_sample_noise_and_psi_basis() {
     let audit = render_terminal_with_options(&report, &[], RenderOptions {
         view: TerminalView::Audit, ..RenderOptions::plain_default()
     });
-    assert!(audit.contains("Single CV 8.2%") && audit.contains("Confidence Noisy"));
+    assert!(audit.contains("Single CV 8.2%") && audit.contains("Confidence Moderate"));
     assert!(!audit.contains("CPU Noise"));
     assert!(audit.contains("avg10 fallback"));
 }
@@ -1043,7 +1064,7 @@ fn audit_explains_phased_psi_quota_and_engine_selection() {
         let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(unwrapped.contains("Fallback: native-direct-mt") && unwrapped.contains(fallback));
         assert!(text.contains("(during disk test)"));
-        for key in ["Kernel mitigation", "Not affected", "Report JSON", "Throttling", "Cgroup periods", "KSM sharing pages"] {
+        for key in ["Kernel mitigation", "Not affected", "Report JSON", "Throttling", "Cgroup periods", "KSM sharing pages", "Engine note"] {
             let prefix = format!("  {key:18}:");
             assert!(text.lines().any(|line| line.starts_with(&prefix)), "missing aligned {key}");
         }
@@ -1487,6 +1508,26 @@ fn seven_second_run_displays_capped_cpu_without_zero_scores() {
 }
 
 #[test]
+fn wide_native_disk_readings_keep_totals_at_88_columns() {
+    let mut report = quick_pass_fixture();
+    for block in &mut report.disk.blocks {
+        block.effective_iodepth = Some(32);
+        block.read_bw_mbps = 512.0;
+        block.write_bw_mbps = 512.0;
+        block.read_iops = 125_000.0;
+        block.write_iops = 125_000.0;
+        block.latency_p50_ms = 12.34;
+        block.latency_p99_ms = 1234.0;
+    }
+    let audit = render_terminal_with_options(&report, &[], RenderOptions {
+        width: 88, view: TerminalView::Audit, ..RenderOptions::plain_default()
+    });
+    assert_max_width(&audit, 88);
+    assert!(audit.contains("Total (IOPS)") && audit.contains("P50 / P99"), "{audit}");
+    assert!(audit.contains("1.0GB/s(250.0k)") && audit.contains("12.34ms/1.23s"), "{audit}");
+}
+
+#[test]
 fn audit_custom_disk_size_keeps_the_view_badge() {
     let mut report = v084_full_fixture();
     report.envelope.run_profile = "Custom".into();
@@ -1531,6 +1572,14 @@ fn audit_network_keeps_one_line_per_node_at_88_columns() {
     let audit = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
     assert!(audit.contains("Mode: Net-HTTP(S)"), "{audit}");
     assert_snapshot("full_http_network_88.txt", audit_network_table(&audit, 1));
+    report.network.nodes.push(NetworkNodeProbe {
+        ip_family: Some(NetworkIpFamily::Ipv6), status: "ok".into(), rtt_ms: Some(18.0),
+        send_mbps: Some(700.0), recv_mbps: Some(900.0), ..report.network.nodes[0].clone()
+    });
+    let audit = render_terminal_with_options(&report, &[], RenderOptions::plain_default());
+    let table = audit_network_table(&audit, 2);
+    assert_snapshot("full_http_dual_stack_88.txt", &format!("{}\n", table.trim_end()));
+    report.network.nodes.pop();
     report.network.nodes.extend([
         ("EU-West", "Clouvider", "partial/v4", Some(87.0), None, Some(530.0), Some(Failed), None),
         ("US-East", "Leaseweb", "Busy", Some(32.0), None, None, Some(Busy), Some(Busy)),
@@ -1634,7 +1683,7 @@ fn low_ram_notes_and_cache_regions_reflect_observed_geometry() {
     assert!(audit.contains("Preflight note") && audit.contains("Low available RAM (248.1 MiB)"), "{audit}");
     assert!(audit.contains("low-ram · 1024 → 256 MiB") && audit.contains("[Full · Low RAM]"), "{audit}");
     assert!(audit.contains("MEM [- · WATCH]") && audit.contains("review Notes above for unverified subsystems"));
-    assert!(audit.contains("Latency step 31.46x") && audit.contains("page backing may differ"));
+    assert!(audit.contains("Latency step 31.46x") && !audit.contains("page backing may differ"));
     assert!(audit.contains("50/50 randrw"));
     assert!(!audit.contains("Watch 1") && !audit.contains("review Watch items above"));
     for label in ["L2 128 KiB", "LLC 2.0 MiB", "LLC 10.0 MiB"] {
@@ -1738,6 +1787,14 @@ fn native_v3_renders_ai_and_all_eight_kernels() {
     let html = yabs_report::html_svg::render_html(&report);
     assert!(html.contains("Int 1510 · FP 1425 · AI 1530"));
     assert!(html.contains("AI 5120") && html.contains("<th>Category</th>"));
+    assert_eq!(html.matches("aria-label=\"CPU kernel details\"").count(), 1);
+    let (summary, details) = html.split_once("aria-label=\"CPU kernel details\"").unwrap();
+    assert!(summary.find("Throughput floor below P50").unwrap() < summary.find("AI 1530").unwrap());
+    let table = details.split_once("</table>").unwrap().0;
+    assert_eq!(table.matches("<td>AI</td>").count(), 2);
+    for heading in ["SC score", "MC score", "Scaling", "SC ops/s", "MC ops/s"] {
+        assert!(table.contains(heading), "missing {heading}");
+    }
     for kernel in &report.cpu.kernels {
         assert!(html.contains(&format!(">{}</td>", kernel.id)));
     }

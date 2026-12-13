@@ -1,7 +1,7 @@
 use crate::rules::{evaluate_context, HttpOnlyCoverage, MemoryUngraded, RatingContext};
 use crate::thresholds::NET_SLOW_REGIONAL_MBPS;
 use yabs_core::bench_model::{
-    MemoryRegion, NetworkManifestSource, NetworkNodeProbe, NetworkTransferFailure, ReportV1,
+    MemoryRegion, NetworkIpFamily, NetworkManifestSource, NetworkNodeProbe, NetworkTransferFailure, ReportV1,
 };
 use yabs_core::model::HypervisorKind;
 use yabs_core::rating::Verdict;
@@ -38,12 +38,12 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
     // The built-in HTTP chain precedes the regional probes. A successful backup
     // replaces failed attempts in that chain and covers a missing download,
     // while an observed upload failure still counts as a transfer issue.
-    let recovered = match net_res.nodes.split_first() {
-        Some((primary, alternatives)) if primary.is_default_http_primary() => alternatives.iter()
+    let primaries = net_res.nodes.iter().take_while(|node| node.is_default_http_primary()).count();
+    let recovered = if primaries == 0 { 0 } else {
+        net_res.nodes[primaries..].iter()
             .take_while(|node| node.failover_used)
             .position(NetworkNodeProbe::is_download_only_fallback)
-            .map_or(0, |offset| offset + 1),
-        _ => 0,
+            .map_or(0, |offset| offset + primaries)
     };
     let net_busy_pools = net_res.nodes.iter().filter(|node| node.is_busy_iperf3_pool()).count();
     let public_egress_healthy = net_res.manifest_source != Some(NetworkManifestSource::Custom)
@@ -65,6 +65,7 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
     let issue_nodes: Vec<_> = net_res.nodes.iter().enumerate()
         .filter(|(index, node)| {
             *index >= recovered || (node.reachable && node.recv_mbps.is_some())
+                || (primaries > 1 && *index < primaries)
         })
         .map(|(_, node)| node)
         .filter(|node| !node.is_busy_iperf3_pool() && !public_pool_unavailable(node))
@@ -203,6 +204,7 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         net_handshake_observed: net_res.nodes.iter().any(NetworkNodeProbe::has_tcp_rtt),
         net_best_path_mbps,
         net_http_only,
+        net_dual_stack_regional_coverage: dual_stack_regional_coverage(net_res),
         net_median_rtt_ms,
         net_max_retransmits,
         net_failed_nodes,
@@ -220,6 +222,30 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         net_partial_iperf3_nodes,
         net_total_nodes: issue_nodes.len(),
     })
+}
+
+fn dual_stack_regional_coverage(
+    network: &yabs_core::bench_model::NetworkBenchResult,
+) -> Option<(NetworkIpFamily, bool)> {
+    if !network.local_stack.as_ref().is_some_and(|stack| stack.has_dual_stack()) {
+        return None;
+    }
+    let mut regional = network.nodes.iter().filter(|node| {
+        node.engine.as_deref() == Some("iperf3") && node.reachable
+            && (node.send_mbps.is_some_and(|rate| rate > 0.0) || node.recv_mbps.is_some_and(|rate| rate > 0.0))
+    });
+    let family = regional.next()?.ip_family?;
+    if !regional.all(|node| node.ip_family == Some(family)) {
+        return None;
+    }
+    let global_dual = [NetworkIpFamily::Ipv4, NetworkIpFamily::Ipv6].into_iter().all(|family| {
+        network.nodes.iter().any(|node| {
+            node.is_default_http_primary() && node.used_http() && node.reachable
+                && node.ip_family == Some(family)
+                && node.send_mbps.is_some_and(|rate| rate > 0.0) && node.recv_mbps.is_some_and(|rate| rate > 0.0)
+        })
+    });
+    Some((family, global_dual))
 }
 
 fn compute_median_f64(mut vals: Vec<f64>) -> Option<f64> {
@@ -257,6 +283,44 @@ fn count_net_node_issues<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yabs_core::bench_model::LocalNetworkStack;
+    use yabs_core::metric::Metric;
+
+    #[test]
+    fn verdict_discloses_single_stack_regional_coverage_on_dual_stack_hosts() {
+        let mut report: ReportV1 =
+            serde_json::from_str(include_str!("../../../schema/fixtures/linux-kvm.json")).unwrap();
+        let primary = |family| NetworkNodeProbe {
+            region: "Global".into(), provider: "Cloudflare (anycast)".into(),
+            host: "speed.cloudflare.com".into(), engine: Some("https".into()), reachable: true,
+            status: "ok".into(), send_mbps: Some(300.0), recv_mbps: Some(350.0), ip_family: Some(family),
+            ..Default::default()
+        };
+        report.network.offline_skipped = false;
+        report.network.local_stack = Some(LocalNetworkStack {
+            congestion_control: Metric::default(), default_qdisc: Metric::default(),
+            active_mtu: Metric::default(), ipv4_route: Metric::Measured(true),
+            ipv6_route: Metric::Measured(true),
+        });
+        report.network.nodes = vec![
+            primary(NetworkIpFamily::Ipv4),
+            primary(NetworkIpFamily::Ipv6),
+            NetworkNodeProbe {
+                region: "EU-West".into(), host: "mirror.example.test".into(),
+                engine: Some("iperf3".into()), ..primary(NetworkIpFamily::Ipv6)
+            },
+        ];
+        let prefix = "Dual-stack host: regional iperf3 verified over IPv6 only";
+        assert!(evaluate(&report).notes.contains(&format!("{prefix} (Cloudflare verified both v4 and v6)")));
+        let failed = &mut report.network.nodes[0];
+        failed.reachable = false;
+        failed.status = "Timeout".into();
+        failed.send_mbps = None;
+        failed.recv_mbps = None;
+        assert!(evaluate(&report).notes.contains(&prefix.into()));
+        report.network.nodes.last_mut().unwrap().ip_family = None;
+        assert!(!evaluate(&report).notes.iter().any(|note| note.starts_with("Dual-stack host")));
+    }
 
     #[test]
     fn counts_net_node_issues_correctly_for_rtt_only_and_iperf3() {

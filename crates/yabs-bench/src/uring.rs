@@ -1,10 +1,36 @@
 #![allow(dead_code)]
 
 use yabs_core::bench_model::DiskBlockResult;
+use std::time::Duration;
+
+pub(crate) const MIN_DRAIN_GRACE: Duration = Duration::from_secs(6);
+pub(crate) const MAX_DRAIN_GRACE: Duration = Duration::from_secs(10);
+
+pub(crate) fn fallback_reserve(workload: Duration) -> Duration {
+    // Leave room for a new file and the two base synchronous workloads.
+    workload * 2 + Duration::from_secs(4)
+}
+
+fn drain_grace(tail: Duration, remaining: Option<Duration>, reserve: Duration) -> Duration {
+    let grace = (tail * 4).clamp(MIN_DRAIN_GRACE, MAX_DRAIN_GRACE);
+    remaining.map_or(grace, |left| grace.min(left.saturating_sub(reserve)))
+}
+
+fn drain_until(
+    mut outstanding: usize,
+    deadline: std::time::Instant,
+    mut now: impl FnMut() -> std::time::Instant,
+    mut complete: impl FnMut(&mut usize) -> bool,
+) -> usize {
+    while outstanding > 0 && now() < deadline && complete(&mut outstanding) {}
+    outstanding
+}
 
 pub enum UringOutcome {
     Completed(DiskBlockResult),
     Failed(UringFailure),
+    /// The ring has been closed, but the kernel may still hold the old file
+    /// and request buffers. Any fallback must use a fresh inode.
     TeardownPending,
 }
 
@@ -300,17 +326,35 @@ mod linux_impl {
             }
         }
 
-        fn wait_for_completion(&self) -> io::Result<()> {
+        fn wait_for_completion(&self, deadline: Instant) -> io::Result<()> {
             let mut descriptor = libc::pollfd {
                 fd: self.fd,
                 events: libc::POLLIN,
                 revents: 0,
             };
-            // SAFETY: poll reads and updates one initialized pollfd.
-            if unsafe { libc::poll(&mut descriptor, 1, 50) } < 0 {
-                return Err(io::Error::last_os_error());
+            while !crate::cmd::is_aborted() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Ok(());
+                }
+                // Check cancellation periodically without busy-polling slow I/O.
+                let ms = remaining.as_millis().clamp(1, 250) as libc::c_int;
+                // SAFETY: poll reads and updates one initialized pollfd.
+                match unsafe { libc::poll(&mut descriptor, 1, ms) } {
+                    0 => continue,
+                    n if n > 0 && descriptor.revents & libc::POLLIN != 0 => {
+                        return self.enter(0, 0, IORING_ENTER_GETEVENTS).map(|_| ());
+                    }
+                    n if n > 0 => return Err(io::Error::other("io_uring completion poll failed")),
+                    _ => {
+                        let error = io::Error::last_os_error();
+                        if error.kind() != io::ErrorKind::Interrupted {
+                            return Err(error);
+                        }
+                    }
+                }
             }
-            self.enter(0, 0, IORING_ENTER_GETEVENTS).map(|_| ())
+            Err(io::ErrorKind::Interrupted.into())
         }
     }
 
@@ -488,7 +532,7 @@ mod linux_impl {
                         break;
                     }
                 }
-            } else if in_flight > 0 && ring.wait_for_completion().is_err() {
+            } else if in_flight > 0 && ring.wait_for_completion(deadline).is_err() {
                 submission_failed = true;
                 break;
             }
@@ -511,23 +555,34 @@ mod linux_impl {
         }
 
         // 退出前必须排空所有在途请求，确保内核不再引用 bufs / iovecs
-        let drain_deadline = Instant::now() + Duration::from_secs(1);
-        while !submission_failed
-            && in_flight > 0
-            && !crate::cmd::is_aborted()
-            && Instant::now() < drain_deadline
-        {
+        let now = Instant::now();
+        let outstanding_age = slots.iter().enumerate()
+            .filter(|(index, _)| !free_slots.contains(index))
+            .map(|(_, slot)| now - slot.start)
+            .max().unwrap_or_default();
+        let observed_tail = Duration::from_micros(hist.percentile_us(1.0) as u64)
+            .max(outstanding_age);
+        let reserve = if matches!(label, "4K" | "64K") {
+            super::fallback_reserve(duration)
+        } else {
+            Duration::from_secs(2)
+        };
+        let drain_deadline = now + super::drain_grace(observed_tail, crate::cmd::worker_time_remaining(), reserve);
+        in_flight = super::drain_until(in_flight, drain_deadline, Instant::now, |outstanding| {
+            if submission_failed || crate::cmd::is_aborted() {
+                return false;
+            }
             if pending > 0 {
                 match ring.enter(pending, 0, 0) {
                     Ok(submitted) if submitted > 0 && submitted <= pending => pending -= submitted,
-                    _ => break,
+                    _ => return false,
                 }
-            } else if ring.wait_for_completion().is_err() {
-                break;
+            } else if ring.wait_for_completion(drain_deadline).is_err() {
+                return false;
             }
             drain_cqes(
                 &mut cq_head,
-                &mut in_flight,
+                outstanding,
                 &mut free_slots,
                 &mut reads,
                 &mut writes,
@@ -535,7 +590,8 @@ mod linux_impl {
                 &mut hist,
                 &slots,
             );
-        }
+            true
+        });
 
         if in_flight > 0 {
             // Ring close can cancel requests asynchronously. Keep the bounded
@@ -624,5 +680,39 @@ mod tests {
         assert!(!should_skip_uring_probe(Some("0\n"), false, Some("Seccomp:\t2\n")));
         assert!(should_skip_uring_probe(Some("0\n"), true, Some("Seccomp:\t2\n")));
         assert!(!should_skip_uring_probe(None, true, Some("Seccomp:\t0\n")));
+    }
+}
+
+#[cfg(test)]
+mod drain_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_slow_completions_and_reserves_time_for_fallback() {
+        let tail = Duration::from_millis(1800);
+        let reserve = fallback_reserve(Duration::from_secs(2));
+        assert_eq!(drain_grace(Duration::from_millis(375), None, reserve), MIN_DRAIN_GRACE);
+        assert_eq!(drain_grace(tail, None, reserve), Duration::from_millis(7200));
+        assert_eq!(drain_grace(Duration::from_secs(4), None, reserve), MAX_DRAIN_GRACE);
+        assert_eq!(drain_grace(tail, Some(Duration::from_secs(14)), reserve), Duration::from_secs(6));
+        assert_eq!(drain_grace(tail, Some(reserve), reserve), Duration::ZERO);
+    }
+
+    #[test]
+    fn delayed_completions_drain_within_one_deadline() {
+        use std::cell::Cell;
+        use std::time::Instant;
+
+        let start = Instant::now();
+        let step = Duration::from_secs(2);
+        let now = Cell::new(start);
+        let mut complete = |outstanding: &mut usize| {
+            now.set(now.get() + step);
+            *outstanding -= 1;
+            true
+        };
+        assert_eq!(drain_until(3, start + MIN_DRAIN_GRACE, || now.get(), &mut complete), 0);
+        now.set(start);
+        assert_eq!(drain_until(4, start + MIN_DRAIN_GRACE, || now.get(), complete), 1);
     }
 }

@@ -2,9 +2,9 @@ use crate::cmd::is_aborted;
 use socket2::{Domain, Socket, Type};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::os::fd::AsRawFd;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use ureq::config::Config;
 use ureq::http::Uri;
@@ -18,6 +18,34 @@ use super::{time_left, IpFamily};
 
 const FALLBACK_DELAY: Duration = Duration::from_millis(250);
 const CANCEL_INTERVAL: Duration = Duration::from_millis(50);
+
+#[derive(Debug, Default)]
+pub(super) struct ProbeCancellation(Mutex<CancellationState>);
+
+#[derive(Debug, Default)]
+struct CancellationState {
+    cancelled: bool,
+    active: Weak<TcpStream>,
+}
+
+impl ProbeCancellation {
+    pub(super) fn cancel(&self) {
+        let mut state = self.0.lock().unwrap();
+        state.cancelled = true;
+        if let Some(stream) = state.active.upgrade() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn track(&self, stream: &Arc<TcpStream>) -> io::Result<()> {
+        let mut state = self.0.lock().unwrap();
+        if state.cancelled {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        state.active = Arc::downgrade(stream);
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct Endpoint {
@@ -41,6 +69,7 @@ pub(super) struct Dialer {
     endpoints: Arc<Mutex<HashMap<Endpoint, Resolved>>>,
     start: fn(SocketAddr) -> io::Result<(Socket, bool)>,
     peer_family: Option<Arc<Mutex<Option<NetworkIpFamily>>>>,
+    cancellation: Option<Arc<ProbeCancellation>>,
 }
 
 impl Default for Dialer {
@@ -51,11 +80,24 @@ impl Default for Dialer {
             endpoints: Default::default(),
             start: start_socket,
             peer_family: None,
+            cancellation: None,
         }
     }
 }
 
 impl Dialer {
+    pub(super) fn cancellable(&self, cancellation: Arc<ProbeCancellation>) -> Self {
+        Self { cancellation: Some(cancellation), ..self.clone() }
+    }
+
+    pub(super) fn has_probe_cancellation(&self) -> bool {
+        self.cancellation.is_some()
+    }
+
+    pub(super) fn cancelled(&self) -> bool {
+        is_aborted() || self.cancellation.as_ref().is_some_and(|state| state.0.lock().unwrap().cancelled)
+    }
+
     pub(super) fn recording_peer(&self, observed: Arc<Mutex<Option<NetworkIpFamily>>>) -> Self {
         Self { peer_family: Some(observed), ..self.clone() }
     }
@@ -91,7 +133,7 @@ impl Dialer {
     }
 
     fn resolve(&self, endpoint: &Endpoint, deadline: Instant) -> io::Result<Resolved> {
-        if is_aborted() || time_left(deadline).is_zero() {
+        if self.cancelled() || time_left(deadline).is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
         if let Some(resolved) = self.endpoints.lock().unwrap().get(endpoint).cloned() {
@@ -122,7 +164,7 @@ impl Dialer {
         })?;
         let addresses = loop {
             let remaining = time_left(deadline);
-            if is_aborted() || remaining.is_zero() {
+            if self.cancelled() || remaining.is_zero() {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             match receive.recv_timeout(remaining.min(CANCEL_INTERVAL)) {
@@ -163,7 +205,7 @@ impl Dialer {
     ) -> io::Result<(TcpStream, Duration)> {
         let endpoint = self.endpoint(host, port);
         let resolved = self.resolve(&endpoint, deadline)?;
-        let (stream, address, elapsed) = race(&resolved, deadline, self.start)?;
+        let (stream, address, elapsed) = race(&resolved, deadline, self.start, || self.cancelled())?;
         let prefer_ipv4 = address.is_ipv4();
         if prefer_ipv4 != resolved.prefer_ipv4
             && resolved
@@ -218,6 +260,10 @@ impl Connector for Dialer {
     ) -> Result<Option<Self::Out>, ureq::Error> {
         let endpoint = self.uri_endpoint(details.uri)?;
         let (stream, _) = self.dial(&endpoint.host, endpoint.port, deadline(details.timeout))?;
+        let stream = Arc::new(stream);
+        if let Some(probe) = &self.cancellation {
+            probe.track(&stream)?;
+        }
         stream.set_nodelay(details.config.no_delay())?;
         if let Some(peer) = &self.peer_family {
             *peer.lock().unwrap() = stream.peer_addr().ok().map(|addr| addr.ip().into());
@@ -248,6 +294,7 @@ fn race(
     resolved: &Resolved,
     deadline: Instant,
     start: impl Fn(SocketAddr) -> io::Result<(Socket, bool)>,
+    cancelled: impl Fn() -> bool,
 ) -> io::Result<(TcpStream, SocketAddr, Duration)> {
     let (mut v4, mut v6): (VecDeque<_>, VecDeque<_>) = resolved
         .addresses
@@ -260,7 +307,7 @@ fn race(
     let mut last_error = io::ErrorKind::AddrNotAvailable;
     loop {
         let now = Instant::now();
-        if is_aborted() || now >= deadline {
+        if cancelled() || now >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
         if pending.is_empty() || now >= next_start {
@@ -322,7 +369,7 @@ fn race(
             }
             return Err(error);
         }
-        if is_aborted() || time_left(deadline).is_zero() {
+        if cancelled() || time_left(deadline).is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
         let mut failed = Vec::new();
@@ -366,7 +413,7 @@ fn connected(attempt: Pending) -> io::Result<(TcpStream, SocketAddr, Duration)> 
 
 #[derive(Debug)]
 pub(super) struct HttpTransport {
-    stream: TcpStream,
+    stream: Arc<TcpStream>,
     buffers: LazyBuffers,
     read_timeout: Option<Duration>,
     write_timeout: Option<Duration>,
@@ -383,7 +430,7 @@ impl Transport for HttpTransport {
             self.stream.set_write_timeout(next)?;
             self.write_timeout = next;
         }
-        self.stream
+        (&*self.stream)
             .write_all(&self.buffers.output()[..amount])
             .map_err(|error| transfer_error(error, timeout))
     }
@@ -394,8 +441,7 @@ impl Transport for HttpTransport {
             self.stream.set_read_timeout(next)?;
             self.read_timeout = next;
         }
-        let count = self
-            .stream
+        let count = (&*self.stream)
             .read(self.buffers.input_append_buf())
             .map_err(|error| transfer_error(error, timeout))?;
         self.buffers.input_appended(count);

@@ -7,6 +7,7 @@
   System      : Ubuntu 26.04 LTS │ x86_64 │ KVM
   CPU         : Intel(R) Xeon(R) CPU E5-2643 v4 (1 vCPU, 1P/1L)
                 Single 426 (±11.6%) │ Sustained 372 (1T, ±26.3%) [Native · AVX2]
+  Confidence  : Noisy
   Contention  : Jitter observed — 60.6% floor drop (1.8% CPU PSI · 0.3% host steal)
   Memory      : Copy 13.12 GB/s │ Cache coverage unverified │ DRAM working set 84.50 ns
   Disk        : 1 MiB read 2.07 GB/s │ write 2.07 GB/s │ 4 KiB QD1 P99 0.71 ms

@@ -70,7 +70,7 @@ curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh 
 yabs-ng run --full --simple
 
 # 手机 SSH / 50 列窄屏 / 无 Unicode 老终端
-YABS_WIDTH=50 yabs-ng run --ascii
+yabs-ng run --width 50 --ascii
 
 # 约 9 秒纯 CPU 体检（跳过内存与磁盘）
 yabs-ng run --skip-mem --skip-disk
@@ -250,7 +250,7 @@ yabs-ng verify --file <path> --sha256 <hex>
 
 ### 发布产物校验（Sigstore Cosign）
 
-报告格式为 Schema `1.4.0`，当前测量套件为 Suite revision `10`。各阶段改动见 [CHANGELOG](CHANGELOG.md)。
+报告格式为 Schema `1.4.0`，当前测量套件为 Suite revision `11`。各阶段改动见 [CHANGELOG](CHANGELOG.md)。
 
 ```bash
 cosign verify-blob \

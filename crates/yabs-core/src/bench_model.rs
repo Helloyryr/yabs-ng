@@ -204,10 +204,18 @@ pub enum Confidence {
 }
 
 impl Confidence {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "High",
+            Self::Moderate => "Moderate",
+            Self::Noisy => "Noisy",
+        }
+    }
+
     pub fn from_cv(cv: f64) -> Self {
-        if cv >= 6.0 {
+        if cv >= 15.0 {
             Self::Noisy
-        } else if cv >= 3.0 {
+        } else if cv >= 8.0 {
             Self::Moderate
         } else {
             Self::High
@@ -731,6 +739,12 @@ pub struct LocalNetworkStack {
     pub active_mtu: Metric<Vec<InterfaceMtu>>,
     pub ipv4_route: Metric<bool>,
     pub ipv6_route: Metric<bool>,
+}
+
+impl LocalNetworkStack {
+    pub fn has_dual_stack(&self) -> bool {
+        self.ipv4_route.value() == Some(true) && self.ipv6_route.value() == Some(true)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

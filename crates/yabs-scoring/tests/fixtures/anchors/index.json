@@ -95,7 +95,7 @@
     "tier": "HighEnd",
     "profile": "High-End",
     "cpu_grade": "A",
-    "cpu_health": "Watch",
+    "cpu_health": "Pass",
     "health": "Warn",
     "source": "Linux ARM64 Docker volume, 1 CPU, 512 MiB, Linux io.max wbps=20971520 riops=200, v0.8.1-dev"
   },

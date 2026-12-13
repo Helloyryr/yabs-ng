@@ -48,7 +48,7 @@
                       PMD THP 32.0 MiB → 96.0 MiB
   Pointer chase     : LLC 2.0 MiB (183.11 ns) │ Range 183.06–183.16 ns
                       THP advice accepted │ PMD THP 32.0 MiB → 96.0 MiB
-                      Latency step 31.46x (page backing may differ)
+                      Latency step 31.46x
   Pointer chase     : LLC 10.0 MiB (190.00 ns) │ Range 189.95–190.05 ns
                       THP advice accepted │ PMD THP 32.0 MiB → 96.0 MiB
 
@@ -59,12 +59,12 @@
   Disk sizing       : low-ram · 1024 → 256 MiB │ Probe write 882.1 MB/s
                       Probe read 1000 IOPS
   4K Rand response  : QD1 P99 0.71 ms
-  Block / QD   │       Read (IOPS)│     Write (IOPS)│      Total (IOPS)│       P50 / P99
-  ─────────────┼──────────────────┼─────────────────┼──────────────────┼────────────────
-  4K Rand/QD8  │ 212.07MB/s(51.8k)│212.26MB/s(51.8k)│424.33MB/s(103.6k)│  0.14 / 0.37 ms
-  64K Rand/QD8 │   1.54GB/s(22.9k)│  1.54GB/s(22.9k)│   3.07GB/s(45.8k)│  0.32 / 0.97 ms
-  512K Rand/QD8│    2.10GB/s(3.9k)│   2.08GB/s(3.9k)│    4.18GB/s(7.8k)│  1.74 / 6.65 ms
-  1M Rand/QD4  │    2.07GB/s(1.9k)│   2.07GB/s(1.9k)│    4.14GB/s(3.8k)│3.57 / 354.42 ms
+  Block / QD    │      Read (IOPS) │     Write (IOPS) │      Total (IOPS) │    P50 / P99
+  ──────────────┼──────────────────┼──────────────────┼───────────────────┼─────────────
+  4K Rand/QD8   │ 212.1MB/s(51.8k) │ 212.3MB/s(51.8k) │ 424.3MB/s(103.6k) │  0.14/0.37ms
+  64K Rand/QD8  │   1.5GB/s(22.9k) │   1.5GB/s(22.9k) │    3.1GB/s(45.8k) │  0.32/0.97ms
+  512K Rand/QD8 │    2.1GB/s(3.9k) │    2.1GB/s(3.9k) │     4.2GB/s(7.8k) │  1.74/6.65ms
+  1M Rand/QD4   │    2.1GB/s(1.9k) │    2.1GB/s(1.9k) │     4.1GB/s(3.8k) │ 3.57/354.4ms
 
 ▸ NETWORK THROUGHPUT (Failover Probe + iperf3 -P 8 Dual-Stack)
   Region  │ Provider     │ IP   │      Send │      Recv │   Retr │       RTT │ Status

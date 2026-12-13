@@ -320,7 +320,7 @@ fn shares_gzip_by_default_and_keeps_unredacted_local_artifacts() {
             .filter(|path| path.extension().is_some_and(|ext| ext == "delete-token"))
             .collect();
         assert_eq!(files.len(), if width == 50 { 1 } else { 2 });
-        assert!(terminal.contains("Delete token file"));
+        assert!(terminal.contains("Delete token"));
         assert!(files.iter().any(|path| terminal.contains(path.file_name().unwrap().to_str().unwrap())), "{terminal}");
         for path in files {
             assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);

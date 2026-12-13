@@ -137,6 +137,17 @@ def full_workload(report):
                 "storage tail latency finding without an elevated 4 KiB low-queue P99")
 
 
+def calibrated_v3_contract(report):
+    """Require the current writer and complete CPU measurements in CI smoke runs."""
+    cpu = report["cpu"]
+    require(report["suite_revision"] == 11 and cpu.get("score_scale") == "native_index"
+            and cpu["score_label"].startswith("Native v3 · 50/30/20 · "),
+            "expected calibrated Native v3 CPU scores")
+    require(cpu["single_core_score"] > 0 and cpu["multi_core_score"] > 0,
+            "CPU benchmark did not complete")
+    native_cpu_contract(report)
+
+
 def native_cpu_contract(report):
     cpu = report["cpu"]
     revision = report["suite_revision"]
