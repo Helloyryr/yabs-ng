@@ -70,7 +70,7 @@ curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh 
 yabs-ng run --full --simple
 
 # 手机 SSH / 50 列窄屏 / 无 Unicode 老终端
-YABS_WIDTH=50 yabs-ng run --ascii
+yabs-ng run --width 50 --ascii
 
 # 约 9 秒纯 CPU 体检（跳过内存与磁盘）
 yabs-ng run --skip-mem --skip-disk

@@ -201,8 +201,18 @@ pub fn render_share_status(label: &str, value: &str, opts: RenderOptions) -> Str
         format!("  {label} : ")
     };
     let mut out = String::new();
-    if visible_width(&prefix) + visible_width(value) <= width {
+    let prefix_width = visible_width(&prefix);
+    if prefix_width + visible_width(value) <= width {
         let _ = writeln!(out, "{prefix}{value}");
+    } else if label == "Delete token" {
+        let available = width - prefix_width;
+        for (index, line) in primitives::wrap_plain_text(value, available, available).iter().enumerate() {
+            if index == 0 {
+                let _ = writeln!(out, "{prefix}{line}");
+            } else {
+                let _ = writeln!(out, "{:prefix_width$}{line}", "");
+            }
+        }
     } else {
         let _ = writeln!(out, "{}", prefix.trim_end());
         if value.contains(char::is_whitespace) {

@@ -62,6 +62,7 @@ fn http_measurement(address: SocketAddr) -> NetworkBenchResult {
         reduced: true,
         rtt_only: false,
         ip_family: IpFamily::Auto,
+        dual_stack: false,
         probe_timeout_ms: 300,
         iperf_secs: 1,
         iperf3_bin: None,
@@ -155,6 +156,10 @@ fn all_busy_endpoints_mark_network_unverified_despite_handshake_success() {
 
 fn mock_source(provider: &str, down: u16, up: Option<u16>) -> (Node, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    mock_source_on(listener, provider, down, up)
+}
+
+fn mock_source_on(listener: TcpListener, provider: &str, down: u16, up: Option<u16>) -> (Node, std::thread::JoinHandle<()>) {
     let address = listener.local_addr().unwrap();
     listener.set_nonblocking(true).unwrap();
     let server = std::thread::spawn(move || {
@@ -200,12 +205,71 @@ fn mock_source(provider: &str, down: u16, up: Option<u16>) -> (Node, std::thread
         protocol: Protocol::Http,
         host: None,
         port: None,
-                port_max: None,
+        port_max: None,
         url: Some(format!("http://{address}/download")),
         upload_url: up.map(|_| format!("http://{address}/upload")),
         ipv4: Some(true),
         ipv6: Some(false),
     }, server)
+}
+
+#[test]
+fn dual_stack_http_probes_keep_both_labels_and_cut_off_a_stalled_peer() {
+    for stall in [false, true] {
+        let ipv6 = match TcpListener::bind(("::1", 0)) {
+            Ok(listener) => listener,
+            Err(error) if matches!(error.raw_os_error(), Some(libc::EAFNOSUPPORT | libc::EADDRNOTAVAIL)) => return,
+            Err(error) => panic!("IPv6 mock listener: {error}"),
+        };
+        let address_v6 = ipv6.local_addr().unwrap();
+        let ipv4 = TcpListener::bind(("127.0.0.1", address_v6.port())).unwrap();
+        let address_v4 = ipv4.local_addr().unwrap();
+        let (mut node, server_v4) = mock_source_on(ipv4, "Cloudflare (anycast)", 200, Some(200));
+        let (server_v6, stalled) = if stall {
+            // A listener that never reads can accept the TCP handshake but
+            // cannot answer HTTP. The dual-stack grace must close that lane.
+            (None, Some(ipv6))
+        } else {
+            (Some(mock_source_on(ipv6, "Cloudflare (anycast)", 200, Some(200)).1), None)
+        };
+        let host = "dual-stack-fixture.test";
+        let base = format!("http://{host}:{}", address_v4.port());
+        node.region = "Global".into();
+        node.url = Some(format!("{base}/download"));
+        node.upload_url = Some(format!("{base}/upload"));
+        node.ipv6 = Some(true);
+        let cfg = NetBenchConfig {
+            offline: false, reduced: false, rtt_only: false, ip_family: IpFamily::Auto, dual_stack: true,
+            probe_timeout_ms: 200, iperf_secs: 1, iperf3_bin: None, manifest: None, remote_manifest_url: None,
+        };
+        let dialer = Dialer::default();
+        dialer.with_family(IpFamily::Ipv4Only).mock_dns(host, address_v4);
+        dialer.with_family(IpFamily::Ipv6Only).mock_dns(host, address_v6);
+        let mut report = NetworkBenchResult::default();
+        let start = Instant::now();
+        probe_http_sources(&[node], &cfg, &dialer, start + Duration::from_secs(5), &mut report, &mut |_| {});
+        let elapsed = start.elapsed();
+        server_v4.join().unwrap();
+        if let Some(server) = server_v6 {
+            server.join().unwrap();
+        }
+        drop(stalled);
+        assert_eq!(report.nodes.len(), 2);
+        let v4 = &report.nodes[0];
+        let v6 = &report.nodes[1];
+        assert_eq!(v4.ip_family, Some(NetworkIpFamily::Ipv4));
+        assert_eq!(v6.ip_family, Some(NetworkIpFamily::Ipv6));
+        assert!(v4.rtt_ms.is_some() && v6.rtt_ms.is_some());
+        assert_eq!(v4.status, "ok");
+        assert_eq!(v6.status, if stall { "Timeout" } else { "ok" });
+        assert_eq!(report.unverified, None);
+        if stall {
+            assert!(v6.recv_mbps.is_none());
+            assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+        } else {
+            assert!(v6.send_mbps.is_some() && v6.recv_mbps.is_some());
+        }
+    }
 }
 
 fn measure_http_sources(sources: &[Node]) -> NetworkBenchResult {
@@ -214,6 +278,7 @@ fn measure_http_sources(sources: &[Node]) -> NetworkBenchResult {
         reduced: true,
         rtt_only: false,
         ip_family: IpFamily::Ipv4Only,
+        dual_stack: false,
         probe_timeout_ms: 300,
         iperf_secs: 1,
         iperf3_bin: None,
@@ -296,6 +361,7 @@ printf '%s\n' '{"end":{"sum_sent":{"bits_per_second":430000000}}}'
         reduced: true,
         rtt_only: false,
         ip_family: IpFamily::Ipv4Only,
+        dual_stack: false,
         probe_timeout_ms: 300,
         iperf_secs: 1,
         iperf3_bin: Some(program.to_string_lossy().into()),
@@ -400,6 +466,7 @@ exit 1
         reduced: true,
         rtt_only: false,
         ip_family: IpFamily::Ipv4Only,
+        dual_stack: false,
         probe_timeout_ms: 300,
         iperf_secs: 1,
         iperf3_bin: None,
@@ -513,7 +580,7 @@ fn iperf_pool_without_an_installed_binary_probes_only_the_configured_port() {
 #[test]
 fn missing_iperf_note_survives_http_success_and_failure_but_not_rtt_only() {
     let cfg = NetBenchConfig {
-        offline: false, reduced: true, rtt_only: false, ip_family: IpFamily::Ipv4Only,
+        offline: false, reduced: true, rtt_only: false, ip_family: IpFamily::Ipv4Only, dual_stack: false,
         probe_timeout_ms: 300, iperf_secs: 1, iperf3_bin: None, remote_manifest_url: None, manifest: None,
     };
     // An exhausted budget prohibits public requests. The built-in planner still
@@ -534,7 +601,7 @@ fn missing_iperf_note_survives_http_success_and_failure_but_not_rtt_only() {
         region.upload_url = None;
         let mut cfg = NetBenchConfig {
             offline: false, reduced: true, rtt_only: false,
-            ip_family: IpFamily::Ipv4Only, probe_timeout_ms: 500, iperf_secs: 1,
+            ip_family: IpFamily::Ipv4Only, dual_stack: false, probe_timeout_ms: 500, iperf_secs: 1,
             iperf3_bin: None, remote_manifest_url: None, manifest: Some(ManifestSource::Inline(manifest::Manifest {
                 version: 1, nodes: vec![http, region],
             })),
@@ -557,7 +624,7 @@ fn http_only_does_not_connect_to_the_automatic_manifest() {
     manifest.set_nonblocking(true).unwrap();
     let (http, server) = mock_source("HTTP-only", 200, Some(200));
     let cfg = NetBenchConfig {
-        offline: false, reduced: true, rtt_only: false, ip_family: IpFamily::Ipv4Only,
+        offline: false, reduced: true, rtt_only: false, ip_family: IpFamily::Ipv4Only, dual_stack: false,
         probe_timeout_ms: 500, iperf_secs: 2, iperf3_bin: None, manifest: None,
         remote_manifest_url: Some(format!("http://{}/mirrors-v1.json", manifest.local_addr().unwrap())),
     };
@@ -634,7 +701,7 @@ esac
         }
     }
     let cfg = NetBenchConfig {
-        offline: false, reduced: false, rtt_only: false, ip_family: IpFamily::Ipv4Only,
+        offline: false, reduced: false, rtt_only: false, ip_family: IpFamily::Ipv4Only, dual_stack: false,
         probe_timeout_ms: 300, iperf_secs: 1, iperf3_bin: None,
         remote_manifest_url: None,
         manifest: Some(ManifestSource::Inline(manifest::Manifest { version: 1, nodes })),
@@ -798,7 +865,7 @@ printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}'
 "#).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut cfg = NetBenchConfig {
-        offline: false, reduced: false, rtt_only: false, ip_family: IpFamily::Auto,
+        offline: false, reduced: false, rtt_only: false, ip_family: IpFamily::Auto, dual_stack: false,
         probe_timeout_ms: 300, iperf_secs: 3, iperf3_bin: None, remote_manifest_url: None, manifest: None,
     };
     for (address, family, flag) in [

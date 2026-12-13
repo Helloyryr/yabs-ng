@@ -4,5 +4,6 @@
   {"name":"psi_warn_boundary","steal":0.0,"psi":15.0,"throttle":0.0,"cv":null,"health":"Warn","title":"Active CPU contention"},
   {"name":"throttle_warn_boundary","steal":2.0,"psi":1.8,"throttle":10.0,"cv":null,"health":"Warn","title":"Active CPU contention"},
   {"name":"high_host_steal_simulation","steal":12.0,"psi":30.0,"throttle":0.0,"cv":0.5,"health":"Warn","title":"Active CPU contention"},
-  {"name":"noisy","steal":0.0,"psi":1.8,"throttle":0.0,"cv":8.2,"health":"Watch","title":"Usable with Caveats"}
+  {"name":"moderate_variance","steal":0.0,"psi":1.8,"throttle":0.0,"cv":8.2,"health":"Pass","title":"No instability observed"},
+  {"name":"noisy","steal":0.0,"psi":1.8,"throttle":0.0,"cv":15.0,"health":"Watch","title":"Usable with Caveats"}
 ]

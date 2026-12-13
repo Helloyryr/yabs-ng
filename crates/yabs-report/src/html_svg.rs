@@ -88,14 +88,22 @@ pub fn render_html(report: &ReportV1) -> String {
     let net_section = render_net_html(report);
     let env_rows = render_envelope_rows(report);
     let pct = |metric| format_metric(metric, true, |v| format!("{v:.1}%"));
-    let psi_io_str = pct(report.disk.psi_io_some_pct);
-    let mut disk_title = format!(
-        "{} · {} · System I/O PSI {} (during disk test)",
-        report.disk.result_engine(), report.disk.queue_depth, psi_io_str,
-    );
-    if let Some(note) = disk_fallback_note(&report.disk) {
-        let _ = write!(disk_title, " · {note}");
-    }
+    let disk_title = if report.disk.blocks.is_empty() && (
+        report.preflight.skip_disk || report.disk.queue_depth == "skipped"
+            || report.timings.stage_state("disk") == Some(StageState::Skipped)
+            || report.disk.skipped_reason.as_deref().is_some_and(|reason| reason.starts_with("skipped"))
+    ) {
+        "SKIPPED".into()
+    } else {
+        let mut title = format!(
+            "{} · {} · System I/O PSI {} (during disk test)",
+            report.disk.result_engine(), report.disk.queue_depth, pct(report.disk.psi_io_some_pct),
+        );
+        if let Some(note) = disk_fallback_note(&report.disk) {
+            let _ = write!(title, " · {note}");
+        }
+        title
+    };
 
     let profile_badge = profile_badge(report, &resolve_run_profile(report), true);
     let multi_capped = report.multi_core_capped();
@@ -128,6 +136,7 @@ pub fn render_html(report: &ReportV1) -> String {
     let result_link = cpu.result_url.as_deref().map_or_else(String::new, |url| {
         format!("<p>Official Geekbench result · {}</p>", official_result_link(url))
     });
+    let cpu_kernels = render_cpu_kernels(report);
     let mut preflight_notes = String::new();
     if !report.preflight.notes.is_empty() {
         preflight_notes.push_str("<section class=\"card\"><h2>Preflight notes</h2><ul>");
@@ -156,6 +165,7 @@ pub fn render_html(report: &ReportV1) -> String {
         ("PREFLIGHT_NOTES", &preflight_notes),
         ("CPU_WINDOW_TITLE", &escape_html(&cpu_window_title(report))),
         ("CPU_RESULT_LINK", &result_link),
+        ("CPU_KERNELS", &cpu_kernels),
         ("SINGLE_KPI", &single_kpi),
         ("MULTI_KPI", &multi_kpi),
         ("STEAL_KPI", &steal_kpi),
@@ -169,6 +179,25 @@ pub fn render_html(report: &ReportV1) -> String {
         ("NET_SECTION", &net_section),
         ("ENVELOPE_ROWS", &env_rows),
     ])
+}
+
+fn render_cpu_kernels(report: &ReportV1) -> String {
+    if report.cpu.kernels.is_empty() {
+        return String::new();
+    }
+    let multi_label = if report.cpu.threads_used == 1 { "1T" } else { "MC" };
+    let mut html = format!("<div class=\"table-scroll\"><table aria-label=\"CPU kernel details\"><thead><tr><th>Kernel</th>\
+        <th class=\"num\">SC score</th><th class=\"num\">{multi_label} score</th>\
+        <th class=\"num\">SC ops/s</th><th class=\"num\">{multi_label} ops/s</th></tr></thead><tbody>");
+    for kernel in &report.cpu.kernels {
+        let reading = |value: Option<f64>| value.map_or_else(|| "—".into(), |value| format!("{value:.1}"));
+        let _ = write!(html, "<tr><td>{}</td><td class=\"num\">{:.1}</td><td class=\"num\">{}</td>\
+            <td class=\"num\">{:.1}</td><td class=\"num\">{}</td></tr>",
+            escape_html(&kernel.id), kernel.single_score, reading(kernel.multi_score),
+            kernel.single_ops_per_sec, reading(kernel.multi_ops_per_sec));
+    }
+    html.push_str("</tbody></table></div>");
+    html
 }
 
 fn render_template(values: &[(&str, &str)]) -> String {
@@ -330,13 +359,20 @@ fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
         || "%Steal N/A".to_string(),
         |v| format!("%Steal (max {v:.0}%)"),
     );
-    let warn_y = y_steal(5.0);
+    let right = pad_l + plot_w;
+    let threshold = peak_steal.map_or_else(String::new, |_| {
+        let y = y_steal(5.0);
+        let label_y = (y - 3.0).max(12.0);
+        format!(
+            "<line x1=\"{pad_l}\" y1=\"{y:.1}\" x2=\"{right}\" y2=\"{y:.1}\" stroke=\"#ef4444\" stroke-dasharray=\"4 3\" stroke-width=\"1\"/>\
+             <text x=\"{right}\" y=\"{label_y:.1}\" text-anchor=\"end\" fill=\"#ef4444\" font-size=\"10\">5% Steal Threshold</text>"
+        )
+    });
     format!(
         "<svg viewBox=\"0 0 {w} {h}\" role=\"img\" aria-label=\"Telemetry Chart\">\
          <line x1=\"{pad_l}\" y1=\"{pad_t}\" x2=\"{pad_l}\" y2=\"{b}\" stroke=\"#334155\" stroke-width=\"1\"/>\
          <line x1=\"{pad_l}\" y1=\"{b}\" x2=\"{r}\" y2=\"{b}\" stroke=\"#334155\" stroke-width=\"1\"/>\
-         <line x1=\"{pad_l}\" y1=\"{warn_y:.1}\" x2=\"{r}\" y2=\"{warn_y:.1}\" stroke=\"#ef4444\" stroke-dasharray=\"4 3\" stroke-width=\"1\"/>\
-         <text x=\"{r}\" y=\"{wl:.1}\" text-anchor=\"end\" fill=\"#ef4444\" font-size=\"10\">5% Steal Threshold</text>\
+         {threshold}\
          {steal_bars}\
          <path fill=\"none\" stroke=\"#60a5fa\" stroke-width=\"2.4\" d=\"{ops_path}\"/>\
          <text x=\"{pad_l}\" y=\"12\" fill=\"#60a5fa\" font-size=\"10\">{ops_label}</text>\
@@ -344,8 +380,7 @@ fn render_telemetry_svg(series: &[TelemetryPoint]) -> String {
          <text x=\"{mid}\" y=\"{lbl_y}\" text-anchor=\"middle\" fill=\"#93a3c8\" font-size=\"10\">Elapsed Seconds (Samples: {raw_count})</text>\
          </svg>",
         b = pad_t + plot_h,
-        r = pad_l + plot_w,
-        wl = (warn_y - 3.0).max(12.0),
+        r = right,
         mid = pad_l + plot_w / 2.0,
         lbl_y = h - 8.0
     )
@@ -599,9 +634,10 @@ fn render_envelope_rows(report: &ReportV1) -> String {
         ("CPU topology", cpu_topology(s)),
         ("Reference frequency", cpu_reference_frequency(&s.cpu).unwrap_or_else(|| "N/A".into())),
         ("Virtualization extensions", if s.cpu.virt_extensions { "reported" } else { "not reported" }.into()),
-        ("CPU variance", format!("Single CV {} · Multi CV {}",
+        ("CPU variance", format!("Single CV {} · Multi CV {} · Confidence: {}",
             format_optional_number(report.cpu.sc_cv_pct, |v| format!("{v:.1}%")),
-            format_optional_number(report.cpu.mc_cv_pct, |v| format!("{v:.1}%")))),
+            format_optional_number(report.cpu.mc_cv_pct, |v| format!("{v:.1}%")),
+            report.cpu.confidence.map_or("N/A", yabs_core::bench_model::Confidence::as_str))),
         ("Effective Avail RAM", crate::format::format_available_memory(s.memory.effective_available_bytes)),
         ("Total RAM", total_ram),
         ("Avail RAM", available_ram),

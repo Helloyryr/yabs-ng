@@ -1,5 +1,6 @@
 use super::{Findings, HttpOnlyCoverage, RatingContext};
 use crate::thresholds::{net_iperf3_grade, NET_RETR_GRADE_LIMIT, NET_RETR_WARN, NET_RETR_WATCH, NET_RTT_WATCH_MS, NET_SLOW_REGIONAL_MBPS};
+use yabs_core::bench_model::NetworkIpFamily;
 use yabs_core::rating::{Grade, HealthStatus, SubScore, UNVERIFIED_NETWORK, UNVERIFIED_NETWORK_TRANSFER};
 
 pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubScore {
@@ -20,6 +21,14 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
             "{} regional public iperf3 pool(s) unavailable; Cloudflare HTTPS confirmed healthy egress",
             ctx.net_unavailable_public_pools
         ));
+    }
+    if let Some((family, global_dual)) = ctx.net_dual_stack_regional_coverage {
+        let family = match family {
+            NetworkIpFamily::Ipv4 => "IPv4",
+            NetworkIpFamily::Ipv6 => "IPv6",
+        };
+        let global = if global_dual { " (Cloudflare verified both v4 and v6)" } else { "" };
+        notes.push(format!("Dual-stack host: regional iperf3 verified over {family} only{global}"));
     }
     if !ctx.net_offline && (ctx.net_unverified || (ctx.net_total_nodes > 0 && ctx.net_failed_nodes == ctx.net_total_nodes)) {
         let detail = if ctx.net_handshake_observed { UNVERIFIED_NETWORK_TRANSFER } else { UNVERIFIED_NETWORK };

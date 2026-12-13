@@ -193,7 +193,7 @@ fn a_short_deadline_does_not_launch_ipv4_and_closes_the_pending_socket() {
     let error = race(&resolved, began + budget, |address| {
         assert_eq!(address, ipv6);
         stalled_connect()
-    })
+    }, is_aborted)
     .unwrap_err();
     let elapsed = began.elapsed();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);

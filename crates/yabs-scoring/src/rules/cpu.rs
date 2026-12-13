@@ -1,5 +1,6 @@
 use super::{fmt_opt_pct, pressure_unobservable, Findings, RatingContext};
 use crate::thresholds::cpu_grade;
+use yabs_core::bench_model::Confidence;
 use yabs_core::rating::{Grade, HealthStatus, SubScore};
 
 pub(super) fn evaluate(
@@ -58,11 +59,15 @@ pub(super) fn evaluate(
             watches.push(format!("Elevated CPU queue contention ({sources})"));
         }
     }
-    if let Some(cv) = ctx.cpu_max_cv_pct.filter(|cv| *cv >= 6.0) {
-        cpu_watch = true;
-        watches.push(format!(
-            "High measurement variance (±{cv:.1}% CV) — noisy host or turbo fluctuation"
-        ));
+    if let Some(cv) = ctx.cpu_max_cv_pct {
+        match Confidence::from_cv(cv) {
+            Confidence::Noisy => {
+                cpu_watch = true;
+                watches.push(format!("High measurement variance (±{cv:.1}% CV) — noisy host or turbo fluctuation"));
+            }
+            Confidence::Moderate => notes.push(format!("Moderate measurement variance (±{cv:.1}% CV)")),
+            Confidence::High => {}
+        }
     }
     let bursty_steal = tel.avg_steal_pct.value().is_some_and(|v| v < 2.0)
         && (tel.p95_steal_pct.value().is_some_and(|v| v >= 5.0)

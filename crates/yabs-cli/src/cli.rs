@@ -1,6 +1,6 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
-use yabs_report::style::ColorMode;
+use yabs_report::style::{ColorMode, MAX_RENDER_WIDTH, NARROW_MIN_WIDTH};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum ColorArg {
@@ -87,6 +87,9 @@ pub struct RunArgs {
     /// Enable network tests (failover probe + iperf3 throughput if available)
     #[arg(long, default_value_t = false, conflicts_with = "offline")]
     pub net: bool,
+    /// Set terminal report width in columns (40–88), overriding YABS_WIDTH
+    #[arg(long, value_parser = clap::value_parser!(u16).range(NARROW_MIN_WIDTH as i64..=MAX_RENDER_WIDTH as i64))]
+    pub width: Option<u16>,
     /// Force strictly offline mode (zero network requests, even with --full or --soak)
     #[arg(long, visible_alias = "skip-net", default_value_t = false, conflicts_with_all = ["net", "upload", "fetch_tools", "gb"])]
     pub offline: bool,
@@ -102,7 +105,7 @@ pub struct RunArgs {
     /// Limit the total benchmark wall clock in seconds
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400))]
     pub max_duration: Option<u64>,
-    /// Versioned network endpoint manifest from a local file or HTTPS URL
+    /// Versioned network endpoint manifest from a local file, HTTPS URL, or loopback HTTP URL
     #[arg(long)]
     pub net_manifest: Option<String>,
     /// Use the built-in public mirrors instead of fetching the automatic manifest
@@ -163,7 +166,7 @@ pub struct RunArgs {
     #[arg(long, conflicts_with = "gb")]
     pub threads: Option<std::num::NonZeroUsize>,
     /// Override multi-core native CPU duration in seconds (default: 6s quick / 24s full / 120s soak, soak maximum 600s)
-    #[arg(long)]
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
     pub cpu_secs: Option<u64>,
     /// Reserve a separate CPU core for the sampler when topology permits
     #[arg(long)]

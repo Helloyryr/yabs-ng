@@ -63,6 +63,7 @@ fn run(args: RunArgs) -> RunOutcome {
         simple,
         audit,
         ascii,
+        width,
         net,
         offline,
         no_auto_install,
@@ -265,7 +266,7 @@ fn run(args: RunArgs) -> RunOutcome {
             total_bytes: disk_capacity_bytes,
             available_bytes: fp.storage.workdir_avail_bytes,
         };
-        disk_reason = yabs_pal::preflight::apply_disk_space(&mut preflight, planned_disk_mib, disk_space);
+        disk_reason = yabs_pal::preflight::apply_disk_space(&mut preflight, planned_disk_mib, disk_space, disk_tmpfs);
         if disk_reason.is_some() {
             if disk_tmpfs {
                 preflight
@@ -606,6 +607,13 @@ fn run(args: RunArgs) -> RunOutcome {
                 result.unavailable_reason = Some(UnavailReason::BudgetExceeded);
             }
             if let Some(profile) = &mut result.adaptive_profile {
+                if profile.space_limited && profile.actual_mib < preflight.disk_test_size_mb {
+                    preflight.notes.push(format!(
+                        "Limited disk space during preparation: reduced {} MiB to {} MiB",
+                        preflight.disk_test_size_mb, profile.actual_mib,
+                    ));
+                    preflight.disk_test_size_mb = profile.actual_mib;
+                }
                 profile.low_ram_scaled_from_mib = low_ram_scaled_from_mib;
                 profile.adaptive_downscaled |= low_ram_scaled_from_mib.is_some();
             }
@@ -636,6 +644,7 @@ fn run(args: RunArgs) -> RunOutcome {
                     reduced: effective_reduce_net,
                     rtt_only,
                     ip_family,
+                    dual_stack: local_stack.as_ref().is_some_and(|stack| stack.has_dual_stack()),
                     probe_timeout_ms: 3000,
                     iperf_secs: effective_iperf_secs,
                     iperf3_bin: resolved_tools.iperf3_bin.clone(),
@@ -726,6 +735,7 @@ fn run(args: RunArgs) -> RunOutcome {
                 TerminalView::Auto
             },
             ascii,
+            width,
             color,
             fail_on_downgrade,
             show_progress,
