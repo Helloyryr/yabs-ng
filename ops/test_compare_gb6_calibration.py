@@ -1,9 +1,13 @@
 import json
+import re
 from pathlib import Path
 import tempfile
 import unittest
 
 from compare_gb6_calibration import KERNELS_BY_REVISION, calibration_row, collect, markdown, read_geekbench
+
+
+STDOUT = (Path(__file__).parent / "fixtures/geekbench-6.7.2.txt").read_text(encoding="utf-8")
 
 
 def fixture(revision, arch, model):
@@ -25,6 +29,29 @@ def fixture(revision, arch, model):
 
 
 class CalibrationTest(unittest.TestCase):
+    def test_release_pins_match_workflow_archives(self):
+        root = Path(__file__).resolve().parents[1]
+        pins = (root / "crates/yabs-bench/src/geekbench6.sha256").read_text().splitlines()
+        workflow = (root / ".github/workflows/benchmark-calibration.yml").read_text()
+        archives = re.findall(r"gb6_archive: (\S+)", workflow)
+        self.assertEqual(len(pins), 3)
+        self.assertCountEqual(archives, [f"Geekbench-6.7.2-{suffix}" for suffix in
+                                         ("Linux.tar.gz", "LinuxARMPreview.tar.gz", "Mac.zip")])
+        self.assertCountEqual([line.split("  ")[1] for line in pins], archives)
+        for line in pins:
+            self.assertRegex(line, r"^[a-f0-9]{64}  \S+$")
+
+    def test_stdout_only(self):
+        url = "https://browser.geekbench.com/v6/cpu/12345678"
+        self.assertEqual(read_geekbench(STDOUT), {"single": 2000, "multi": 6000, "result_url": url})
+        self.assertEqual(read_geekbench("Single-Core Score: 23\r\nMulti-Core Score 42\r\n"),
+                         {"single": 23, "multi": 42})
+        with self.assertRaisesRegex(ValueError, "12345678"):
+            read_geekbench(url)
+        for invalid in ("Single-Core Score 0", "Single-Core Score NaN", "Single-Core Score 1\nSingle-Core Score 2"):
+            with self.assertRaises(ValueError):
+                read_geekbench(invalid + "\nMulti-Core Score 42")
+
     def test_three_platforms_combine_v2_and_v3_with_optional_geekbench(self):
         cases = [
             ("linux-x86_64", 10, "x86_64", "AMD EPYC", True),
@@ -38,11 +65,7 @@ class CalibrationTest(unittest.TestCase):
                 artifact.mkdir()
                 (artifact / "native.json").write_text(json.dumps(fixture(revision, arch, model)))
                 if gb6:
-                    (artifact / "gb6.txt").write_text(
-                        "Geekbench 6.7.1 Tryout\nBenchmark Summary\n"
-                        "  Single-Core Score                2000\n"
-                        "  Multi-Core Score:                6000\n"
-                    )
+                    (artifact / "gb6.txt").write_text(STDOUT)
             rows = collect(root)
         self.assertEqual([row["platform"] for row in rows], sorted(case[0] for case in cases))
         self.assertEqual([len(row["kernels"]) for row in rows], [8, 6, 8])
@@ -50,6 +73,7 @@ class CalibrationTest(unittest.TestCase):
         self.assertIsNone(rows[-1]["native_over_gb6"])
         self.assertIsNone(rows[-1]["geekbench6"])
         text = markdown(rows, ["linux-other"])
+        self.assertIn("https://browser.geekbench.com/v6/cpu/12345678", text)
         self.assertIn("0.750×", text)
         self.assertIn("0.800×", text)
         self.assertIn("Apple &lt;M4&gt; &#124; Pro", text)

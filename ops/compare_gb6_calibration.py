@@ -23,13 +23,20 @@ def positive(value, name):
 
 
 def read_geekbench(text):
+    """Parse CPU stdout locally. Never include the private result claim link."""
     scores = {}
     for label, points in re.findall(
-        r"^\s*(Single|Multi)-Core Score\s*:?\s+([0-9]+)\s*$", text, flags=re.MULTILINE
+        r"^[ \t]*(Single|Multi)-Core Score[ \t]*:?[ \t]+([0-9]+)[ \t\r]*$", text, flags=re.MULTILINE
     ):
+        if label.lower() in scores:
+            raise ValueError(f"Duplicate GB6 {label}-Core score")
         scores[label.lower()] = positive(int(points), f"GB6 {label}-Core")
+    url = re.search(r"(?<!\S)https://browser\.geekbench\.com/v6/cpu/[0-9]+/?(?!\S)", text)
     if set(scores) != {"single", "multi"}:
-        raise ValueError("Geekbench 6 output has no complete CPU score pair")
+        link = f" (result: {url.group()})" if url else ""
+        raise ValueError("Geekbench 6 stdout has no complete CPU score pair" + link)
+    if url:
+        scores["result_url"] = url.group()
     return scores
 
 
@@ -108,6 +115,10 @@ def markdown(rows, missing=()):
             f"{rating['grade']} · {rating['health']}",
         ]
         lines.append("| " + " | ".join(map(cell, values)) + " |")
+    for row in rows:
+        url = (row["geekbench6"] or {}).get("result_url")
+        if url:
+            lines.append(f"\n[{cell(row['platform'])} · Geekbench 6]({url})")
     if rows:
         platforms = [cell(row["platform"]) for row in rows]
         lines += ["", "### Native subscores (SC / MC)", "",

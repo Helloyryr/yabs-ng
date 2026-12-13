@@ -1,0 +1,17 @@
+Geekbench 6.7.2 : https://www.geekbench.com/
+
+Upload succeeded. Visit the following link and view your results online:
+
+  https://browser.geekbench.com/v6/cpu/12345678
+
+Visit the following link and add this result to your profile:
+
+  https://browser.geekbench.com/v6/cpu/12345678/claim/REDACTED
+
+Benchmark Summary
+  Single-Core Score             2000
+    Integer Score                 1900
+    Floating Point Score          2200
+  Multi-Core Score              6000
+    Integer Score                 5700
+    Floating Point Score          6600

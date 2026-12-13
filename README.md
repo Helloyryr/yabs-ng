@@ -60,8 +60,10 @@ yabs-ng run --soak --cpu-secs 180 --offline --skip-disk --skip-mem
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Helloyryr/yabs-ng/main/run.sh | sh -s -- \
-  --gb 6 --upload --net --fetch-tools --allow-unverified-download
+  --gb 6 --upload --net
 ```
+
+`--gb 6`（也可写作 `--geekbench 6`）优先使用 PATH 中的 `geekbench6`。Linux x86_64、Linux ARM64 和 macOS 默认下载官方 6.7.2 包并校验 SHA-256。`--upload` 允许 Tryout 将成绩和系统信息上传至 Geekbench。分数仅从 CLI 标准输出读取，不访问结果网页。若本地版本只打印链接，请更新 CLI。
 
 ### 四、常用快捷微调（已安装 `yabs-ng` 时）
 

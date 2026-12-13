@@ -37,11 +37,25 @@ pub struct ParsedGeekbench {
 }
 
 pub fn geekbench_download_spec(major: u8, arch: &str) -> Result<(&'static str, String), String> {
+    download_spec_for(major, arch, std::env::consts::OS)
+}
+
+fn download_spec_for(major: u8, arch: &str, os: &str) -> Result<(&'static str, String), String> {
     let (ver, bin_name) = match major {
         6 => (GB6_VERSION, "geekbench6"),
         7 => (GB7_VERSION, "geekbench7"),
-        other => return Err(format!("unsupported Geekbench version '{other}' (use 6 or 7)")),
+        other => {
+            return Err(format!(
+                "unsupported Geekbench version '{other}' (use 6 or 7)"
+            ))
+        }
     };
+    if major == 6 && os == "macos" {
+        return Ok((
+            bin_name,
+            format!("https://geekbench-cdn.b-cdn.net/Geekbench-{ver}-Mac.zip"),
+        ));
+    }
     let suffix = match arch {
         "x86_64" => "Linux",
         "aarch64" => "LinuxARMPreview",
@@ -52,42 +66,80 @@ pub fn geekbench_download_spec(major: u8, arch: &str) -> Result<(&'static str, S
             ))
         }
     };
+    let cdn = if major == 6 {
+        "geekbench-cdn.b-cdn.net"
+    } else {
+        "cdn.geekbench.com"
+    };
     Ok((
         bin_name,
-        format!("https://cdn.geekbench.com/Geekbench-{ver}-{suffix}.tar.gz"),
+        format!("https://{cdn}/Geekbench-{ver}-{suffix}.tar.gz"),
     ))
+}
+
+fn official_sha256(url: &str) -> Option<&'static str> {
+    let filename = url.strip_prefix("https://geekbench-cdn.b-cdn.net/")?;
+    include_str!("geekbench6.sha256").lines().find_map(|line| {
+        let (sha, name) = line.split_once("  ")?;
+        (name == filename).then_some(sha)
+    })
+}
+
+// A custom manifest may still point to a tarball on macOS.
+fn is_zip(path: &std::path::Path) -> Result<bool, String> {
+    use std::io::Read;
+    let mut magic = [0; 4];
+    fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .map_err(|e| format!("failed to read Geekbench archive: {e}"))?;
+    Ok(&magic == b"PK\x03\x04")
+}
+
+fn public_cpu_url(token: &str) -> bool {
+    let Some(path) = token.strip_prefix("https://browser.geekbench.com/") else {
+        return false;
+    };
+    let Some(id) = path
+        .strip_prefix("v6/cpu/")
+        .or_else(|| path.strip_prefix("v7/cpu/"))
+    else {
+        return false;
+    };
+    let id = id.strip_suffix('/').unwrap_or(id);
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
 }
 
 pub fn parse_geekbench_stdout(stdout: &str) -> Result<ParsedGeekbench, String> {
     let mut single = None;
     let mut multi = None;
-    let mut url = None;
+    // Tryout also prints a private claim link. Only retain public CPU results.
+    let url = stdout
+        .split_whitespace()
+        .find(|token| public_cpu_url(token))
+        .map(str::to_owned);
 
     for line in stdout.lines() {
         let trimmed = line.trim();
-        if trimmed.contains("Single-Core Score") {
-            if let Some(val) = trimmed
-                .split_whitespace()
-                .last()
-                .and_then(|s| s.parse::<f64>().ok())
-            {
-                single = Some(val);
-            }
-        } else if trimmed.contains("Multi-Core Score") {
-            if let Some(val) = trimmed
-                .split_whitespace()
-                .last()
-                .and_then(|s| s.parse::<f64>().ok())
-            {
-                multi = Some(val);
-            }
-        } else if url.is_none() && trimmed.contains("https://browser.geekbench.com/") {
-            if let Some(tok) = trimmed
-                .split_whitespace()
-                .find(|t| t.starts_with("https://browser.geekbench.com/"))
-            {
-                url = Some(tok.to_string());
-            }
+        let (slot, rest) = if let Some(rest) = trimmed.strip_prefix("Single-Core Score") {
+            (&mut single, rest)
+        } else if let Some(rest) = trimmed.strip_prefix("Multi-Core Score") {
+            (&mut multi, rest)
+        } else {
+            continue;
+        };
+        let rest = rest.trim_start().strip_prefix(':').unwrap_or(rest);
+        let value = rest.trim();
+        if !rest.starts_with(char::is_whitespace)
+            || value.is_empty()
+            || !value.bytes().all(|b| b.is_ascii_digit())
+        {
+            continue;
+        }
+        let points = value
+            .parse::<u64>()
+            .map_err(|_| "invalid Geekbench score")?;
+        if points == 0 || slot.replace(points as f64).is_some() {
+            return Err("invalid or duplicate Geekbench score".into());
         }
     }
 
@@ -97,10 +149,22 @@ pub fn parse_geekbench_stdout(stdout: &str) -> Result<ParsedGeekbench, String> {
             multi_core: mc,
             result_url: url,
         }),
-        _ => Err(
-            "failed to parse Single-Core/Multi-Core scores from Geekbench stdout (check license or --upload output)"
-                .to_string(),
-        ),
+        _ => Err(format!(
+            "missing Single-Core/Multi-Core scores in Geekbench stdout{}",
+            url.map(|link| format!(" (result: {link})"))
+                .unwrap_or_default()
+        )),
+    }
+}
+
+fn benchmark_flag(major: u8, licensed: bool, upload: bool) -> &'static str {
+    if !upload {
+        "--no-upload"
+    } else if major == 6 && !licensed {
+        // 6.7.2 Tryout uploads automatically. Only Pro exposes upload controls.
+        "--cpu"
+    } else {
+        "--upload"
     }
 }
 
@@ -167,32 +231,61 @@ pub fn run_geekbench_with_telemetry(
     } else {
         let guard = TempDirGuard::new("yabs-ng-gb").map_err(|e| e.to_string())?;
         let manifest_entry = cfg.manifest.and_then(|m| m.find(bin_name, &fp.arch));
-        let url = manifest_entry.map(|e| e.url.as_str()).unwrap_or(&default_url);
+        let url = manifest_entry
+            .map(|e| e.url.as_str())
+            .unwrap_or(&default_url);
         let expected_sha = cfg
             .expected_sha256
             .as_deref()
-            .or_else(|| manifest_entry.map(|e| e.sha256.as_str()));
+            .or_else(|| manifest_entry.map(|e| e.sha256.as_str()))
+            .or_else(|| official_sha256(url));
 
         emit_progress(
             cfg.show_progress,
-            &format!("[2/4] Downloading Geekbench {} archive...", cfg.major_version),
+            &format!(
+                "[2/4] Downloading Geekbench {} archive...",
+                cfg.major_version
+            ),
         );
-        let tarball = guard.path().join("geekbench.tar.gz");
-        download_file(url, &tarball, 240)?;
+        let archive = guard.path().join("geekbench.archive");
+        download_file(url, &archive, 240)?;
 
         emit_progress(
             cfg.show_progress,
-            &format!("[2/4] Verifying & extracting Geekbench {}...", cfg.major_version),
+            &format!(
+                "[2/4] Verifying & extracting Geekbench {}...",
+                cfg.major_version
+            ),
         );
-        let (tar_sha, verified) =
-            verify_or_enforce_policy(bin_name, &tarball, expected_sha, cfg.allow_unverified)
+        let (archive_sha, verified) =
+            verify_or_enforce_policy(bin_name, &archive, expected_sha, cfg.allow_unverified)
                 .map_err(|e| e.to_string())?;
 
         let extract_dir = guard.path().join("bin");
         fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
-        extract_tar_gz(&tarball, &extract_dir)?;
-
-        let bin = extract_dir.join(bin_name);
+        let bin = if cfg!(target_os = "macos") && cfg.major_version == 6 && is_zip(&archive)? {
+            let out = run_with_timeout(
+                "/usr/bin/ditto",
+                &[
+                    "-x",
+                    "-k",
+                    &archive.to_string_lossy(),
+                    &extract_dir.to_string_lossy(),
+                ],
+                Duration::from_secs(60),
+            )
+            .map_err(|e| format!("failed to unpack Geekbench zip: {e}"))?;
+            if !out.success {
+                return Err(format!(
+                    "failed to unpack Geekbench zip: {}",
+                    out.stderr.trim()
+                ));
+            }
+            extract_dir.join("Geekbench 6.app/Contents/Resources/geekbench6")
+        } else {
+            extract_tar_gz(&archive, &extract_dir)?;
+            extract_dir.join(bin_name)
+        };
         if !bin.is_file() {
             return Err(format!("extracted archive missing binary '{bin_name}'"));
         }
@@ -202,7 +295,7 @@ pub fn run_geekbench_with_telemetry(
             ToolProvenance {
                 name: bin_name.to_string(),
                 source: "fetched-ephemeral".to_string(),
-                sha256: tar_sha,
+                sha256: archive_sha,
                 verified,
             },
         )
@@ -224,7 +317,10 @@ pub fn run_geekbench_with_telemetry(
         )
         .map_err(|e| format!("failed to invoke geekbench unlock: {e}"))?;
         if !unlock.success {
-            return Err(format!("Geekbench license unlock failed: {}", unlock.stderr.trim()));
+            return Err(format!(
+                "Geekbench license unlock failed: {}",
+                unlock.stderr.trim()
+            ));
         }
     }
 
@@ -252,7 +348,11 @@ pub fn run_geekbench_with_telemetry(
     let start = Instant::now();
     let run_out = run_with_timeout_streaming(
         &bin_str,
-        &[mode_flag],
+        &[benchmark_flag(
+            major,
+            cfg.license_file.is_some(),
+            cfg.allow_upload,
+        )],
         Duration::from_secs(timeout_secs),
         |line, elapsed_s| {
             let mm = elapsed_s / 60;
@@ -278,7 +378,11 @@ pub fn run_geekbench_with_telemetry(
     }
     if !out.success {
         let hint = if out.stderr.trim().is_empty() {
-            out.stdout.lines().last().unwrap_or("unknown error").to_string()
+            out.stdout
+                .lines()
+                .last()
+                .unwrap_or("unknown error")
+                .to_string()
         } else {
             out.stderr.trim().to_string()
         };
@@ -333,6 +437,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn identifies_archive_by_content() {
+        let guard = TempDirGuard::new("gb-archive").unwrap();
+        let path = guard.path().join("download");
+        fs::write(&path, b"PK\x03\x04").unwrap();
+        assert!(is_zip(&path).unwrap());
+        fs::write(&path, b"\x1f\x8b\x08\x00").unwrap();
+        assert!(!is_zip(&path).unwrap());
+    }
+
+    #[test]
+    fn tryout_upload_is_implicit_only_after_consent() {
+        assert_eq!(benchmark_flag(6, false, true), "--cpu");
+        assert_eq!(benchmark_flag(6, true, true), "--upload");
+        assert_eq!(benchmark_flag(6, true, false), "--no-upload");
+        assert_eq!(benchmark_flag(7, false, true), "--upload");
+    }
+
+    #[test]
     fn parses_geekbench6_stdout_scores_and_url() {
         let sample = "\
 Geekbench 6.7.2 Tryout : https://www.geekbench.com/
@@ -358,9 +480,44 @@ Upload succeeded. Visit the following link and view your results online:
     }
 
     #[test]
+    fn parses_shared_tryout_fixture_and_excludes_claim_urls() {
+        let sample = include_str!("../../../ops/fixtures/geekbench-6.7.2.txt");
+        let parsed = parse_geekbench_stdout(sample).unwrap();
+        assert_eq!((parsed.single_core, parsed.multi_core), (2000.0, 6000.0));
+        assert_eq!(
+            parsed.result_url.as_deref(),
+            Some("https://browser.geekbench.com/v6/cpu/12345678")
+        );
+        let private = "https://browser.geekbench.com/v6/cpu/12345678/claim/secret";
+        let pro = format!("{private}\nSingle-Core Score: 2000\r\nMulti-Core Score 6000\r\n");
+        assert!(parse_geekbench_stdout(&pro).unwrap().result_url.is_none());
+        let link = "https://browser.geekbench.com/v6/cpu/12345678";
+        let err = parse_geekbench_stdout(&format!("{private}\n{link}")).unwrap_err();
+        assert!(err.contains(link));
+        assert!(!err.contains("secret"));
+        for bad in ["0", "NaN", "-1", "inf", "23\nSingle-Core Score 42"] {
+            assert!(parse_geekbench_stdout(&format!(
+                "Single-Core Score {bad}\nMulti-Core Score 5"
+            ))
+            .is_err());
+        }
+    }
+
+    #[test]
     fn builds_arch_specific_geekbench_urls() {
-        let (bin, url) = geekbench_download_spec(6, "aarch64").unwrap();
-        assert_eq!(bin, "geekbench6");
-        assert!(url.contains("LinuxARMPreview.tar.gz"));
+        for (os, arch, suffix) in [
+            ("linux", "aarch64", "LinuxARMPreview.tar.gz"),
+            ("linux", "x86_64", "Linux.tar.gz"),
+            ("macos", "aarch64", "Mac.zip"),
+        ] {
+            let (bin, url) = download_spec_for(6, arch, os).unwrap();
+            assert_eq!(bin, "geekbench6");
+            assert_eq!(
+                url,
+                format!("https://geekbench-cdn.b-cdn.net/Geekbench-6.7.2-{suffix}")
+            );
+            assert_eq!(official_sha256(&url).unwrap().len(), 64);
+        }
+        assert!(official_sha256("https://example.org/Geekbench-6.7.2-Mac.zip").is_none());
     }
 }
