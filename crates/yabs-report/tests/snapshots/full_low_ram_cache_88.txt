@@ -40,16 +40,16 @@
   Memory plan       : Budget 1.00 GiB │ Array 64.0 MiB (2 total 128.0 MiB)
                       Array target 64.0 MiB │ DRAM target 128.0 MiB
   Cache scope       : CPU 0 │ Local LLC 16.0 MiB │ Bandwidth LLC 32.0 MiB
-  Pointer chase     : L2 128 KiB (4.12 ns) │ Range 4.07–4.17 ns │ THP advice accepted
+  Pointer chase     : L2 128 KiB (5.82 ns) │ Range 5.77–5.87 ns │ THP advice accepted
                       PMD THP 32.0 MiB → 96.0 MiB
-  Pointer chase     : LLC 2.0 MiB (21.96 ns) │ Range 21.91–22.01 ns
+  Pointer chase     : LLC 2.0 MiB (183.11 ns) │ Range 183.06–183.16 ns
                       THP advice accepted │ PMD THP 32.0 MiB → 96.0 MiB
-                      Latency step 5.33x
-  Pointer chase     : LLC 10.0 MiB (28.21 ns) │ Range 28.16–28.26 ns
+                      Latency step 31.46x (page backing may differ)
+  Pointer chase     : LLC 10.0 MiB (190.00 ns) │ Range 189.95–190.05 ns
                       THP advice accepted │ PMD THP 32.0 MiB → 96.0 MiB
 
 ▸ DISK I/O (fio (YABS-compat, incompressible))
-  Profile           : QD=32x2 (64, io_uring) │ 256 MiB │ Direct-IO ON
+  Profile           : QD=32x2 (64, io_uring) │ 50/50 randrw │ 256 MiB │ Direct-IO ON
                       System I/O PSI 15.6% (during disk test)
   Disk sizing       : low-ram · 1024 → 256 MiB │ Probe write 882.1 MB/s
                       Probe read 1000 IOPS
@@ -72,8 +72,10 @@
   ╭────────────────────────────────────────────────────────────────────────────────────╮
   │ SCORECARD : CPU [A · PASS] │ MEM [- · WATCH] │ DISK [A · PASS] │ NET [B · PASS]    │
   │ PROFILE   : Mid-Range · [WATCH] Partial verification (memory ungraded)             │
-  │ Note 1    : Memory bandwidth is ungraded because cache bypass could not be         │
-  │             verified                                                               │
+  │ Note 1    : Memory bandwidth is ungraded (memory budget 63.9 MiB < DRAM target     │
+  │             64.0 MiB)                                                              │
+  │ Note 2    : Disk tested with reduced 256 MiB low-RAM footprint (host cache may     │
+  │             contribute)                                                            │
   │ Advice    : Web apps (review Notes above for unverified subsystems)                │
   ╰────────────────────────────────────────────────────────────────────────────────────╯
 

@@ -1,5 +1,5 @@
-use super::{Findings, RatingContext};
-use crate::thresholds::{net_iperf3_grade, NET_RETR_WARN, NET_RETR_WATCH, NET_RTT_WATCH_MS};
+use super::{Findings, HttpOnlyCoverage, RatingContext};
+use crate::thresholds::{net_iperf3_grade, NET_RETR_GRADE_LIMIT, NET_RETR_WARN, NET_RETR_WATCH, NET_RTT_WATCH_MS, NET_SLOW_REGIONAL_MBPS};
 use yabs_core::rating::{Grade, HealthStatus, SubScore, UNVERIFIED_NETWORK, UNVERIFIED_NETWORK_TRANSFER};
 
 pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubScore {
@@ -64,20 +64,43 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
             },
         }
     } else {
-        let peak_mbps = ctx.net_peak_mbps.unwrap_or(0.0);
-        let basis_mbps = ctx.net_median_mbps.unwrap_or(peak_mbps);
+        let basis_mbps = ctx.net_best_path_mbps.unwrap_or(0.0);
         let has_incomplete_region = ctx.net_failed_nodes > 0 || ctx.net_partial_nodes > 0;
         let ambiguous_failures = ctx.net_failed_nodes.saturating_sub(ctx.net_endpoint_failures);
 
-        let grade = net_iperf3_grade(
+        let mut grade = net_iperf3_grade(
             basis_mbps,
             ctx.net_total_nodes.saturating_sub(ctx.net_endpoint_failures),
             ambiguous_failures,
             ctx.net_partial_nodes,
         );
+        let severe_retr = ctx.net_max_retransmits.is_some_and(|count| count > NET_RETR_GRADE_LIMIT);
+        let impaired_regional_route = ctx.net_failed_regions + ctx.net_slow_regions > 0;
+        let grade_ceiling = match (severe_retr, impaired_regional_route, ctx.net_http_only.is_some()) {
+            (true, true, _) => Grade::D,
+            (true, _, _) | (_, true, _) => Grade::C,
+            (_, _, true) => Grade::B,
+            _ => Grade::S,
+        };
+        if grade.rank() > grade_ceiling.rank() {
+            grade = grade_ceiling;
+        }
 
         let mut net_warn = false;
-        let mut net_watch = false;
+        let mut net_watch = ctx.net_http_only.is_some() || ctx.net_slow_regions > 0;
+        if let Some(coverage) = &ctx.net_http_only {
+            let measured = match coverage {
+                HttpOnlyCoverage::Cloudflare => "Only the nearby Cloudflare HTTPS path was measured",
+                HttpOnlyCoverage::Other => "Only HTTP(S) throughput was measured",
+            };
+            notes.push(format!("{measured}. Cross-region routes and TCP retransmissions were unverified."));
+        }
+        if ctx.net_slow_regions > 0 {
+            watches.push(format!(
+                "{} regional iperf3 endpoint(s) measured below {NET_SLOW_REGIONAL_MBPS:.0} Mbps in at least one direction",
+                ctx.net_slow_regions,
+            ));
+        }
         if let Some(max_retr) = ctx.net_max_retransmits {
             if max_retr >= NET_RETR_WARN {
                 flags.push("Net Congestion");
@@ -137,7 +160,7 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
             } else {
                 HealthStatus::Pass
             },
-            detail: format!("Median {basis_mbps:.0} Mbps"),
+            detail: format!("Best tested path {basis_mbps:.0} Mbps"),
         }
     }
 }

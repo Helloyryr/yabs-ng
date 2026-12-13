@@ -1,7 +1,7 @@
 use crate::format::{
-    cpu_score_text, cpu_topology, cpu_window_title, disk_fallback_note, escape_html, execution_phases, format_bw_mbps,
+    cpu_score_text, cpu_topology, cpu_window_title, disk_fallback_note, disk_random_mix, escape_html, execution_phases, format_bw_mbps,
     format_bytes, format_duration_ms, format_iops, format_lat_ms, format_metric,
-    format_threads, memory_bandwidth_scope, memory_latency, memory_region, memory_status, net_direction, net_note, net_region,
+    format_threads, memory_bandwidth_scope, memory_latency, memory_latency_step, memory_region, memory_status, net_direction, net_note, net_region,
     net_status, network_mode, official_result_link, profile_badge, resolve_run_profile,
     short_hash, show_network_throughput, thp_backing,
     virt_controls, virt_environment,
@@ -446,9 +446,9 @@ fn render_memory_html(report: &ReportV1) -> String {
             method.bandwidth_target_array_bytes.map_or_else(|| "N/A".into(), format_bytes),
             format_bytes(method.dram_target_bytes));
         body.push_str("<table><thead><tr><th>Region</th><th>Working set</th><th>Median latency (range)</th><th>THP advice</th><th>PMD THP backing</th><th>Latency step</th></tr></thead><tbody>");
-        for sample in &method.latency {
+        for (index, sample) in method.latency.iter().enumerate() {
             let advice = format_metric(sample.thp_advice, true, |applied| if applied { "accepted" } else { "rejected" }.into());
-            let change = sample.transition_ratio.map_or_else(|| "—".into(), |ratio| format!("{ratio:.2}x"));
+            let change = memory_latency_step(method, index).unwrap_or_else(|| "—".into());
             let _ = write!(body, "<tr><td>{}</td><td>{}</td><td>{:.2} ns ({:.2}–{:.2})</td><td>{}</td><td>{}</td><td>{}</td></tr>",
                 memory_region(method.latency_region(sample)), format_bytes(sample.working_set_bytes), sample.latency_ns, sample.min_latency_ns, sample.max_latency_ns, advice, thp_backing(sample), change);
         }
@@ -465,9 +465,11 @@ fn render_disk_html(report: &ReportV1) -> String {
     if let Some(reason) = &report.disk.skipped_reason {
         return format!("<p class=\"mono\">{}</p>", escape_html(reason));
     }
-    let mut s = String::from(
-        "<table><thead><tr><th>Block/QD</th><th class=\"num\">Read BW (IOPS)</th><th class=\"num\">Write BW (IOPS)</th><th class=\"num\">P50 Lat</th><th class=\"num\">P99 Lat</th></tr></thead><tbody>",
-    );
+    let mut s = String::new();
+    if let Some(mix) = disk_random_mix(&report.disk) {
+        let _ = write!(s, "<p>Profile · {mix}</p>");
+    }
+    s.push_str("<table><thead><tr><th>Block/QD</th><th class=\"num\">Read BW (IOPS)</th><th class=\"num\">Write BW (IOPS)</th><th class=\"num\">P50 Lat</th><th class=\"num\">P99 Lat</th></tr></thead><tbody>");
     for b in &report.disk.blocks {
         let _ = write!(
             s,

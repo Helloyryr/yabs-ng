@@ -1,0 +1,15 @@
+  CPU Rounds        : SC 1 │ 1T 2 │ 12 slices per round
+  Kernel         │ Category                │           SC │          1T │        Scaling
+  ───────────────┼─────────────────────────┼──────────────┼─────────────┼───────────────
+  int_compress   │ Int                     │         1500 │        1650 │             --
+  int_parse      │ Int                     │         1500 │        1650 │             --
+  int_graph      │ Int                     │         1500 │        1650 │             --
+  int_query      │ Int                     │         1500 │        1650 │             --
+  fp_gemm_filter │ FP                      │         1500 │        1650 │             --
+  fp_raytrace    │ FP                      │         1500 │        1650 │             --
+  Sustained         : P50 1304.3 │ P95 floor 1297.7
+  CPU Windows       : Single warm-up 0ms / measured 3.0s
+                      Multi warm-up 0ms / measured 6.0s
+  Host steal        : ▁▁▁▁▁▁▁▁ │ Avg 0.0% │ P95 0.0% │ Peak 0.0% │ 8 samples
+  Throttling        : cgroup 0.0% │ System CPU PSI 0.2% │ System Mem PSI 0.0%
+                      Freq drop 0.0%

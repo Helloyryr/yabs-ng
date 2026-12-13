@@ -1,6 +1,6 @@
 use crate::format::{
     format_bw_mbps, format_iops, format_lat_ms, format_metric, format_net_mbps,
-    disk_fallback_note, format_retransmits, net_note, net_region, net_status, show_network_throughput,
+    disk_fallback_note, disk_random_mix, format_retransmits, net_note, net_region, net_status, show_network_throughput,
 };
 use crate::terminal::primitives::{
     color_net_status, wrap_ansi_text, write_kv_plain, write_kv_segments, write_section_header,
@@ -61,6 +61,9 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
             format!("{} MiB", report.disk.test_file_size_mb),
             direct_label,
         ];
+        if let Some(mix) = disk_random_mix(&report.disk) {
+            profile.insert(1, mix.into());
+        }
         if report.system.os.as_deref() != Some("macos") {
             profile.push(format!("System I/O PSI {psi_io_styled} (during disk test)"));
         }

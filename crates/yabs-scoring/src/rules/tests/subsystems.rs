@@ -11,7 +11,7 @@ fn racknerd_cpu_and_network_advice_leaves_healthy_disk_out() {
     ctx.net_offline = false;
     ctx.net_throughput_used = true;
     ctx.net_total_nodes = 6;
-    ctx.net_median_mbps = Some(450.0);
+    ctx.net_best_path_mbps = Some(450.0);
     ctx.net_max_retransmits = Some(45_075);
     let verdict = evaluate_context(&ctx);
     assert_eq!(verdict.scorecard.cpu.health, HealthStatus::Warn);
@@ -46,7 +46,7 @@ fn busy_endpoints_only_limit_coverage_when_another_endpoint_measures_throughput(
     let mut ctx = base_ctx(&tel);
     ctx.net_offline = false;
     ctx.net_throughput_used = true;
-    ctx.net_median_mbps = Some(900.0);
+    ctx.net_best_path_mbps = Some(900.0);
     ctx.net_total_nodes = 3;
     ctx.net_failed_nodes = 2;
     ctx.net_endpoint_failures = 2;
@@ -151,8 +151,7 @@ fn partial_and_busy_iperf3_nodes_cap_grade_and_surface_watch() {
     let mut ctx = base_ctx(&tel);
     ctx.net_offline = false;
     ctx.net_throughput_used = true;
-    ctx.net_peak_mbps = Some(826.0);
-    ctx.net_median_mbps = Some(284.0);
+    ctx.net_best_path_mbps = Some(826.0);
     ctx.net_max_retransmits = Some(420);
     ctx.net_failed_nodes = 1;
     ctx.net_partial_nodes = 1;
@@ -169,13 +168,12 @@ fn heavy_network_retransmits_surface_in_verdict_and_net_scorecard() {
     let mut ctx = base_ctx(&tel);
     ctx.net_offline = false;
     ctx.net_throughput_used = true;
-    ctx.net_peak_mbps = Some(667.0);
-    ctx.net_median_mbps = Some(420.0);
+    ctx.net_best_path_mbps = Some(667.0);
     ctx.net_max_retransmits = Some(31_131);
     ctx.net_total_nodes = 3;
     let v = evaluate_context(&ctx);
     assert!(v.downgraded);
-    assert_eq!(v.scorecard.network.grade, Grade::B);
+    assert_eq!(v.scorecard.network.grade, Grade::C);
     assert_eq!(v.scorecard.network.health, HealthStatus::Warn);
     assert!(v.final_title.contains("Net Congestion"));
     assert!(v.recommended_uses.contains("verify WAN peering"));

@@ -7,6 +7,102 @@ const MACOS: &str = include_str!("../../../schema/fixtures/macos-arm64.json");
 const LEGACY: &str = include_str!("../../../schema/fixtures/legacy-v1-1.json");
 
 #[test]
+fn network_grades_distinguish_egress_quality_and_coverage() {
+    use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe};
+
+    for (name, rates, retransmits, grade, health) in [
+        ("3.4 Gbps clean", &[3400., 640., 530., 360., 300.][..], 0, "S", HealthStatus::Pass),
+        ("500 Mbps with heavy retransmits", &[500., 480., 440., 380., 300.], 31_131, "C", HealthStatus::Warn),
+        ("76k retransmits with lost and slow routes", &[650., 410., 400., 30., 0.], 76_000, "D", HealthStatus::Warn),
+        ("Cloudflare HTTPS only", &[520.], 0, "B", HealthStatus::Watch),
+    ] {
+        let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+        let nodes = rates.iter().enumerate().map(|(index, &rate)| {
+            let regional = index > 0;
+            let measured = rate > 0.0;
+            NetworkNodeProbe {
+                region: if regional { format!("Region {index}") } else { "Global".into() },
+                provider: if regional { "Fixture" } else { "Cloudflare (anycast)" }.into(),
+                host: if regional { "iperf.example.test" } else { "speed.cloudflare.com" }.into(),
+                engine: Some(if regional { "iperf3" } else { "https" }.into()),
+                status: if measured { "ok" } else { "timeout" }.into(),
+                reachable: measured,
+                rtt_ms: measured.then_some(if regional { 180.0 } else { 6.0 }),
+                send_mbps: measured.then_some(rate),
+                recv_mbps: measured.then_some(rate),
+                retransmits: (index == 1).then_some(retransmits),
+                ..Default::default()
+            }
+        }).collect();
+        report.network = NetworkBenchResult { iperf3_used: rates.len() > 1, nodes, ..Default::default() };
+        let verdict = evaluate(&report);
+        assert_eq!(verdict.scorecard.network.grade.as_str(), grade, "{name}");
+        assert_eq!(verdict.scorecard.network.health, health, "{name}");
+        assert_eq!(verdict.notes.iter().any(|note| note.contains("Cloudflare HTTPS path was measured")
+            && note.contains("Cross-region routes and TCP retransmissions")), rates.len() == 1, "{name}");
+        if rates.contains(&30.0) {
+            assert!(verdict.watches.iter().any(|finding| finding.contains("below 50 Mbps")));
+        }
+    }
+}
+
+#[test]
+fn rendered_disk_verdict_rates_low_iops_tail_and_discloses_small_high_grade_footprint() {
+    use yabs_core::{bench_model::DiskAdaptiveProfile, metric::Metric};
+
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    report.disk.effective_iodepth = 32;
+    let block = report.disk.blocks.iter_mut().find(|block| block.block_size == "4K").unwrap();
+    block.read_iops = 950.0;
+    block.write_iops = 950.0;
+    block.latency_p99_ms = 205.0;
+    let qd1 = report.disk.latency_4k.iter_mut().find(|sample| sample.iodepth == 1).unwrap();
+    qd1.p99_ms = 8.5;
+    for (p99, qd1, expected) in [(205.0, 2.0, "D"), (40.0, 8.5, "D"), (40.0, 2.0, "C")] {
+        report.disk.blocks.iter_mut().find(|block| block.block_size == "4K").unwrap().latency_p99_ms = p99;
+        report.disk.latency_4k.iter_mut().find(|sample| sample.iodepth == 1).unwrap().p99_ms = qd1;
+        assert_eq!(evaluate(&report).scorecard.disk.grade.as_str(), expected);
+    }
+
+    // Isolate the 512K tail from the historical sample's larger 1M tail.
+    let one_mib = report.disk.blocks.iter_mut().find(|block| block.block_size == "1M").unwrap();
+    one_mib.latency_p99_ms = 50.0;
+    let block = report.disk.blocks.iter_mut().find(|block| block.block_size == "4K").unwrap();
+    block.read_iops = 30_000.0;
+    block.write_iops = 30_000.0;
+    let large = report.disk.blocks.iter_mut().find(|block| block.block_size == "512K").unwrap();
+    large.latency_p99_ms = 62.0;
+    large.effective_iodepth = Some(32);
+    report.disk.test_file_size_mb = 256;
+    report.disk.adaptive_profile = Some(DiskAdaptiveProfile {
+        requested_mib: 256, low_ram_scaled_from_mib: Some(1024), actual_mib: 256,
+        estimated_write_mbps: Metric::default(), estimated_read_iops: Metric::default(),
+        speed_class: "fast".into(), adaptive_downscaled: true, space_limited: false,
+    });
+    let verdict = evaluate(&report);
+    assert!(matches!(verdict.scorecard.disk.grade.as_str(), "A" | "S"));
+    assert!(verdict.notes.iter().any(|note| note.contains("High-queue 512K disk P99 reached 62.0 ms")));
+    assert!(verdict.notes.iter().any(|note| note == "Disk tested with reduced 256 MiB low-RAM footprint (host cache may contribute)"));
+}
+
+#[test]
+fn memory_note_distinguishes_below_target_from_incomplete_workload() {
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    let memory = report.memory.as_mut().unwrap();
+    memory.l3_bypassed = Some(false);
+    let method = memory.method.as_mut().unwrap();
+    method.allocation_budget_bytes = 639 * (1 << 20) / 10;
+    method.dram_target_bytes = 64 << 20;
+    let notes = evaluate(&report).notes;
+    assert!(notes.iter().any(|note| note.contains("63.9 MiB < DRAM target 64.0 MiB")));
+    assert!(!notes.iter().any(|note| note.contains("workload did not complete")));
+    report.memory.as_mut().unwrap().skipped_reason = Some("Memory bandwidth did not complete".into());
+    let notes = evaluate(&report).notes;
+    assert!(notes.iter().any(|note| note.contains("bandwidth workload did not complete")));
+    assert!(!notes.iter().any(|note| note.contains("DRAM target")));
+}
+
+#[test]
 fn verified_cloud_dram_keeps_bandwidth_grade_and_reports_pressure() {
     use yabs_core::metric::Metric;
 
@@ -79,7 +175,7 @@ fn staged_cpu_psi_distinguishes_saturation_from_contention() {
 
 #[test]
 fn replays_golden_verdicts_from_the_measurements() {
-    // Historical JSON stays byte-for-byte unchanged while the CPU policy advances.
+    // Replay saved measurements with the current scoring policy without rewriting the fixtures.
     for (file, fixture) in [("linux-kvm", LINUX), ("macos-arm64", MACOS)] {
         let mut report: ReportV1 = serde_json::from_str(fixture).unwrap();
         let expected = std::mem::take(&mut report.verdict);
@@ -90,10 +186,13 @@ fn replays_golden_verdicts_from_the_measurements() {
         );
         assert_eq!(actual.scorecard.memory, expected.scorecard.memory, "{file}");
         assert_eq!(actual.scorecard.disk, expected.scorecard.disk, "{file}");
-        assert_eq!(
-            actual.scorecard.network, expected.scorecard.network,
-            "{file}"
-        );
+        if file == "linux-kvm" {
+            assert_eq!(actual.scorecard.network.grade.as_str(), "D");
+            assert_eq!(actual.scorecard.network.health, HealthStatus::Warn);
+            assert_eq!(actual.scorecard.network.detail, "Best tested path 526 Mbps");
+        } else {
+            assert_eq!(actual.scorecard.network, expected.scorecard.network, "{file}");
+        }
     }
 }
 
@@ -209,10 +308,10 @@ fn successful_download_only_failover_recovers_missing_download_without_faking_up
         reachable: true, recv_mbps: Some(500.0), send_failure: Some(NetworkTransferFailure::NotConfigured),
         status: "ok (download-only)".into(), failover_used: true, ..Default::default()
     };
-    for (send, recv, health, detail) in [
-        (None, None, HealthStatus::Pass, "Median 500 Mbps"),
-        (Some(200.0), None, HealthStatus::Pass, "Median 350 Mbps"),
-        (None, Some(300.0), HealthStatus::Watch, "Median 325 Mbps"),
+    for (send, recv, partial) in [
+        (None, None, false),
+        (Some(200.0), None, false),
+        (None, Some(300.0), true),
     ] {
         let primary = NetworkNodeProbe {
             region: "Global".into(), provider: "Cloudflare (anycast)".into(),
@@ -225,9 +324,9 @@ fn successful_download_only_failover_recovers_missing_download_without_faking_up
         };
         report.network = NetworkBenchResult { nodes: vec![primary, backup.clone()], ..Default::default() };
         let verdict = evaluate(&report);
-        assert_eq!(verdict.scorecard.network.health, health, "{verdict:?}");
-        assert_eq!(verdict.scorecard.network.detail, detail);
-        assert_eq!(verdict.watches.iter().any(|watch| watch.contains("single-direction HTTP(S)")), health == HealthStatus::Watch);
+        assert_eq!(verdict.scorecard.network.health, HealthStatus::Watch, "{verdict:?}");
+        assert_eq!(verdict.scorecard.network.detail, "Best tested path 500 Mbps");
+        assert_eq!(verdict.watches.iter().any(|watch| watch.contains("single-direction HTTP(S)")), partial);
     }
 }
 
@@ -469,6 +568,7 @@ fn confirmed_unreachable_public_pool_with_healthy_cloudflare_is_a_note() {
         ..Default::default()
     };
     report.network = NetworkBenchResult {
+        iperf3_used: true,
         manifest_source: Some(NetworkManifestSource::Remote),
         nodes: vec![primary.clone()], ..Default::default()
     };

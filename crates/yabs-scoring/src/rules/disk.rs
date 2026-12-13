@@ -7,7 +7,7 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
         flags,
         warnings,
         watches,
-        ..
+        notes,
     } = findings;
     if ctx.disk_skipped {
         SubScore {
@@ -41,7 +41,19 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
     } else {
         let iops = ctx.disk_4k_iops.unwrap_or(0.0);
         let bw1m = ctx.disk_1m_bw_mbps.unwrap_or(0.0);
-        let grade = disk_grade(ctx.disk_effective_iodepth, iops, bw1m);
+        let severe_loaded_tail = ctx.disk_4k_p99_ms.is_some_and(|ms| ms > 200.0);
+        let slow_qd1_tail = ctx.disk_qd1_p99_ms.is_some_and(|ms| ms > 8.0);
+        let grade = if iops < 2_000.0 && (severe_loaded_tail || slow_qd1_tail) {
+            Grade::D
+        } else {
+            disk_grade(ctx.disk_effective_iodepth, iops, bw1m)
+        };
+        if let Some((block, p99)) = ctx.disk_large_block_tail.filter(|(_, p99)| *p99 > 60.0) {
+            notes.push(format!("High-queue {block} disk P99 reached {p99:.1} ms under load"));
+        }
+        if let Some(mib) = ctx.disk_low_ram_mib.filter(|&mib| mib == 256 && grade.rank() >= Grade::A.rank()) {
+            notes.push(format!("Disk tested with reduced {mib} MiB low-RAM footprint (host cache may contribute)"));
+        }
 
         let mut disk_warn = false;
         let mut disk_watch = false;
