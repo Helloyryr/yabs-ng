@@ -1,9 +1,13 @@
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use yabs_core::bench_model::NetworkIpFamily;
 
 fn mock_server(status: u16, stall: bool) -> (SocketAddr, std::thread::JoinHandle<()>) {
-    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    mock_server_on(TcpListener::bind(("127.0.0.1", 0)).unwrap(), status, stall)
+}
+
+fn mock_server_on(server: TcpListener, status: u16, stall: bool) -> (SocketAddr, std::thread::JoinHandle<()>) {
     let address = server.local_addr().unwrap();
     server.set_nonblocking(true).unwrap();
     let handle = std::thread::spawn(move || {
@@ -57,7 +61,7 @@ fn http_measurement(address: SocketAddr) -> NetworkBenchResult {
         offline: false,
         reduced: true,
         rtt_only: false,
-        ip_family: IpFamily::Ipv4Only,
+        ip_family: IpFamily::Auto,
         probe_timeout_ms: 300,
         iperf_secs: 1,
         iperf3_bin: None,
@@ -73,8 +77,8 @@ fn http_measurement(address: SocketAddr) -> NetworkBenchResult {
                 port_max: None,
                 url: Some(format!("http://{address}/download")),
                 upload_url: None,
-                ipv4: Some(true),
-                ipv6: Some(false),
+                ipv4: None,
+                ipv6: None,
             }],
         })),
     })
@@ -99,10 +103,26 @@ fn built_in_http_records_five_connects_and_measured_download() {
     let node = &report.nodes[0];
     assert!(node.reachable && !report.iperf3_used, "{node:?}");
     assert!(node.recv_mbps.is_some_and(|mbps| mbps > 0.0));
+    assert_eq!(node.ip_family, Some(NetworkIpFamily::Ipv4));
     let rtt = node.rtt.as_ref().unwrap();
     assert_eq!((rtt.attempts, rtt.failures), (5, 0));
     assert!(rtt.min_ms <= rtt.p50_ms && rtt.p50_ms <= rtt.p95_ms);
     assert!(rtt.jitter_ms >= 0.0);
+}
+
+#[test]
+fn http_transfer_records_the_connected_ipv6_family() {
+    let listener = match TcpListener::bind(("::1", 0)) {
+        Err(error) if error.kind() == std::io::ErrorKind::AddrNotAvailable
+            || matches!(error.raw_os_error(), Some(libc::EAFNOSUPPORT | libc::EPROTONOSUPPORT)) => return,
+        result => result.unwrap(),
+    };
+    let (address, server) = mock_server_on(listener, 200, false);
+    let report = http_measurement(address);
+    server.join().unwrap();
+    let node = &report.nodes[0];
+    assert!(node.recv_mbps.is_some_and(|mbps| mbps > 0.0));
+    assert_eq!(node.ip_family, Some(NetworkIpFamily::Ipv6));
 }
 
 #[test]
@@ -743,6 +763,7 @@ printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}'
         assert_eq!(measured.status, "ok");
         assert_eq!(measured.host, "localhost");
         assert!(measured.rtt_ms.is_some());
+        assert_eq!(measured.ip_family, Some(NetworkIpFamily::from(address.parse::<std::net::IpAddr>().unwrap())));
         let args = std::fs::read_to_string(program.with_extension("args")).unwrap();
         let expected = format!("{flag} {address} {port} 3");
         assert_eq!(args.lines().collect::<Vec<_>>(), [&expected, &expected]);

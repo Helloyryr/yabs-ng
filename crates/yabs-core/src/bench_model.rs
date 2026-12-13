@@ -500,6 +500,8 @@ pub struct DiskBenchResult {
     pub test_file_size_mb: u64,
     pub direct_io_requested: bool,
     pub direct_io_effective: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_io_psi_pct: Option<Metric<f64>>,
     #[serde(default, deserialize_with = "deserialize_legacy_metric")]
     pub psi_io_some_pct: Metric<f64>,
     pub skipped_reason: Option<String>,
@@ -550,6 +552,8 @@ pub struct NetworkNodeProbe {
     pub provider: String,
     pub host: String,
     pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip_family: Option<NetworkIpFamily>,
     pub reachable: bool,
     pub rtt_ms: Option<f64>,
     pub send_mbps: Option<f64>,
@@ -584,6 +588,19 @@ pub struct NetworkNodeProbe {
     pub rtt: Option<TcpRttStats>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NetworkIpFamily {
+    Ipv4,
+    Ipv6,
+}
+
+impl From<std::net::IpAddr> for NetworkIpFamily {
+    fn from(ip: std::net::IpAddr) -> Self {
+        if ip.to_canonical().is_ipv4() { Self::Ipv4 } else { Self::Ipv6 }
+    }
 }
 
 impl NetworkNodeProbe {

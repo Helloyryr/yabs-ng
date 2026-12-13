@@ -8,18 +8,17 @@ use super::*;
 use yabs_core::rating::{Grade, Scorecard, Tier};
 
 #[test]
-fn narrow_share_status_keeps_url_and_delete_token_intact() {
+fn narrow_share_status_keeps_url_intact_and_wraps_the_token_file_hint() {
     let options = RenderOptions { width: 40, ..RenderOptions::plain_default() };
     let url = "https://yabs-ng.vps-craft.com/s/MockShare01";
-    let token = "0123456789012345678901234567890123456789012";
     assert_eq!(
         render_share_status("Share URL", url, options),
         format!("  Share URL   :\n  {url}\n")
     );
-    assert_eq!(
-        render_share_status("Delete token (keep private)", token, options),
-        format!("  Delete token (keep private) :\n  {token}\n")
-    );
+    let filename = "yabs-ng-20261213-123.delete-token";
+    let hint = render_share_status("Delete token file", &format!("{filename} (chmod 600, keep private)"), options);
+    assert!(hint.lines().any(|line| line.contains(filename)));
+    assert!(hint.lines().all(|line| visible_width(line) <= 40));
     let unavailable = render_share_status(
         "Share URL",
         "unavailable (the share server took too long to respond)",
@@ -156,7 +155,7 @@ fn dynamic_table_keeps_vertical_bars_aligned_with_cjk_and_colors() {
             st.dim("12"),
         ],
     ];
-    render_table(
+    assert!(render_table_if_fits(
         &mut out,
         st,
         &[
@@ -166,8 +165,8 @@ fn dynamic_table_keeps_vertical_bars_aligned_with_cjk_and_colors() {
             ("Retr", Align::Right, 5),
         ],
         &rows,
-        Some(88),
-    );
+        88,
+    ));
     let widths: Vec<usize> = out.lines().map(visible_width).collect();
     assert_eq!(widths.len(), 4);
     assert!(

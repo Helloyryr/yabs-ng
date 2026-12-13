@@ -73,6 +73,10 @@
         "kernel_release": { "type": "string" },
         "arch": { "type": "string" },
         "uptime_secs": { "$ref": "#/definitions/count" },
+        "load_avg": {
+          "type": "array", "minItems": 3, "maxItems": 3,
+          "items": { "type": "number", "minimum": 0 }
+        },
         "clocksource": {
           "allOf": [
             { "$ref": "#/definitions/observation" },
@@ -112,6 +116,7 @@
               }
             },
             "max_freq_mhz": { "$ref": "#/definitions/optional_count" },
+            "initial_freq_mhz": { "type": "integer", "minimum": 1 },
             "scaling_governor": { "type": "string" },
             "aes_supported": { "type": "boolean" },
             "virt_extensions": { "type": "boolean" },
@@ -144,7 +149,9 @@
           "type": "object",
           "properties": {
             "total_local_disk_bytes": { "$ref": "#/definitions/count" },
+            "workdir_total_bytes": { "$ref": "#/definitions/count" },
             "workdir_avail_bytes": { "$ref": "#/definitions/count" },
+            "workdir_fs_type": { "type": "string", "minLength": 1 },
             "zfs_detected": { "type": "boolean" },
             "zfs_recommended_min_gb": { "$ref": "#/definitions/optional_count" }
           }
@@ -436,6 +443,13 @@
         "direct_io_requested": { "type": "boolean" },
         "direct_io_effective": { "type": "boolean" },
         "skipped_reason": { "$ref": "#/definitions/optional_string" },
+        "idle_io_psi_pct": {
+          "allOf": [
+            { "$ref": "#/definitions/metric" },
+            { "if": { "properties": { "state": { "const": "measured" } } },
+              "then": { "properties": { "value": { "maximum": 100 } } } }
+          ]
+        },
         "psi_io_some_pct": { "$ref": "#/definitions/metric" },
         "blocks": {
           "type": "array",
@@ -517,6 +531,7 @@
               "provider": { "type": "string" },
               "host": { "type": "string" },
               "port": { "type": "integer", "minimum": 0, "maximum": 65535 },
+              "ip_family": { "enum": ["ipv4", "ipv6"] },
               "reachable": { "type": "boolean" },
               "rtt_ms": { "$ref": "#/definitions/optional_nonnegative" },
               "send_mbps": { "$ref": "#/definitions/optional_nonnegative" },

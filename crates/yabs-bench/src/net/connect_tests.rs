@@ -129,12 +129,14 @@ fn ipv6_black_hole_falls_back_with_verified_tls_and_remembers_ipv4() {
                 .build(),
         )
         .build();
-    let agent = dialer.agent(config);
+    let peer = Arc::new(Mutex::new(None));
+    let agent = dialer.recording_peer(peer.clone()).agent(config);
     let url = format!("https://{TEST_HOST}:{}/download", addr_v4.port());
 
     let begin = Instant::now();
     let mut response = agent.get(&url).call().unwrap();
     assert_eq!(response.body_mut().read_to_string().unwrap(), "yabs");
+    assert_eq!(*peer.lock().unwrap(), Some(NetworkIpFamily::Ipv4));
     let elapsed = begin.elapsed();
     assert!(
         (FALLBACK_DELAY..Duration::from_secs(1)).contains(&elapsed),

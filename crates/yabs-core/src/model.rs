@@ -24,6 +24,8 @@ pub struct CpuInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topology: Option<CpuTopology>,
     pub max_freq_mhz: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_freq_mhz: Option<u32>,
     pub scaling_governor: String,
     pub aes_supported: bool,
     pub virt_extensions: bool,
@@ -71,7 +73,11 @@ pub struct MemoryInfo {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StorageInfo {
     pub total_local_disk_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workdir_total_bytes: Option<u64>,
     pub workdir_avail_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workdir_fs_type: Option<String>,
     pub zfs_detected: bool,
     pub zfs_recommended_min_gb: Option<u64>,
 }
@@ -206,6 +212,8 @@ pub struct SystemFingerprint {
     pub clocksource: Metric<String>,
     pub arch: String,
     pub uptime_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_avg: Option<[f64; 3]>,
     pub cpu: CpuInfo,
     pub memory: MemoryInfo,
     pub storage: StorageInfo,

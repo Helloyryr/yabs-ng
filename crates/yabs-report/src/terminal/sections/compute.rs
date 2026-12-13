@@ -1,4 +1,4 @@
-use crate::format::{cpu_score_text, cpu_window_title, format_bytes, format_duration_ms, format_metric, format_threads, memory_bandwidth_scope, memory_latency, memory_region, memory_status, thp_backing};
+use crate::format::{cpu_reference_frequency, cpu_score_text, cpu_window_title, format_bytes, format_duration_ms, format_metric, format_threads, memory_bandwidth_scope, memory_latency, memory_region, memory_status, thp_backing};
 use crate::terminal::primitives::{
     color_metric, compact_spaces, render_colored_sparkline, write_kv_plain, write_kv_segments,
     write_section_header,
@@ -62,10 +62,11 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
         )
     } else {
         format!(
-            "AES {}{dot}AVX2 {}{dot}AVX-512 {}",
+            "AES {}{dot}AVX2 {}{dot}AVX-512 {}{dot}Virt {}",
             flag_mark(sys.cpu.aes_supported),
             flag_mark(sys.cpu.avx2_supported),
             flag_mark(sys.cpu.avx512_supported),
+            flag_mark(sys.cpu.virt_extensions),
         )
     };
     let available = sys.cpu.available_cpus.len();
@@ -73,16 +74,16 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
         || format!("{available} logical available"),
         |physical| format!("{physical}P/{available}L available"),
     ) };
+    let mut processor = vec![format!("{} ({topology})", st.bold(&clean_model))];
+    processor.extend(cpu_reference_frequency(&sys.cpu));
+    processor.push(flags_group);
     write_kv_segments(
         out,
         width,
         compact,
         st,
         "Processor    ",
-        &[
-            format!("{} ({topology})", st.bold(&clean_model)),
-            flags_group,
-        ],
+        &processor,
         sep,
     );
 

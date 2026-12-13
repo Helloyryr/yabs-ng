@@ -12,6 +12,7 @@ use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{
     Buffers, ConnectionDetails, Connector, LazyBuffers, NextTimeout, RustlsConnector, Transport,
 };
+use yabs_core::bench_model::NetworkIpFamily;
 
 use super::{time_left, IpFamily};
 
@@ -39,6 +40,7 @@ pub(super) struct Dialer {
     public_only: bool,
     endpoints: Arc<Mutex<HashMap<Endpoint, Resolved>>>,
     start: fn(SocketAddr) -> io::Result<(Socket, bool)>,
+    peer_family: Option<Arc<Mutex<Option<NetworkIpFamily>>>>,
 }
 
 impl Default for Dialer {
@@ -48,11 +50,16 @@ impl Default for Dialer {
             public_only: false,
             endpoints: Default::default(),
             start: start_socket,
+            peer_family: None,
         }
     }
 }
 
 impl Dialer {
+    pub(super) fn recording_peer(&self, observed: Arc<Mutex<Option<NetworkIpFamily>>>) -> Self {
+        Self { peer_family: Some(observed), ..self.clone() }
+    }
+
     pub(super) fn with_family(&self, family: IpFamily) -> Self {
         Self {
             family,
@@ -212,6 +219,9 @@ impl Connector for Dialer {
         let endpoint = self.uri_endpoint(details.uri)?;
         let (stream, _) = self.dial(&endpoint.host, endpoint.port, deadline(details.timeout))?;
         stream.set_nodelay(details.config.no_delay())?;
+        if let Some(peer) = &self.peer_family {
+            *peer.lock().unwrap() = stream.peer_addr().ok().map(|addr| addr.ip().into());
+        }
         Ok(Some(HttpTransport {
             stream,
             buffers: LazyBuffers::new(

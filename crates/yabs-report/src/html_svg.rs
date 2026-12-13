@@ -465,18 +465,24 @@ fn render_disk_html(report: &ReportV1) -> String {
     if let Some(reason) = &report.disk.skipped_reason {
         return format!("<p class=\"mono\">{}</p>", escape_html(reason));
     }
-    let mut s = String::from(
-        "<table><thead><tr><th>Block/QD</th><th class=\"num\">Read BW (IOPS)</th><th class=\"num\">Write BW (IOPS)</th><th class=\"num\">P50 Lat</th><th class=\"num\">P99 Lat</th></tr></thead><tbody>",
-    );
+    let mut s = String::new();
+    if let Some(idle) = report.disk.idle_io_psi_pct {
+        let baseline = format_metric(idle, true, |pct| format!("{pct:.1}%"));
+        let during = format_metric(report.disk.psi_io_some_pct, true, |pct| format!("{pct:.1}%"));
+        let _ = write!(s, "<p>Idle I/O PSI {} · During disk test {}</p>", escape_html(&baseline), escape_html(&during));
+    }
+    s.push_str("<table><thead><tr><th>Block/QD</th><th class=\"num\">Read BW (IOPS)</th><th class=\"num\">Write BW (IOPS)</th><th class=\"num\">Total (IOPS)</th><th class=\"num\">P50 Lat</th><th class=\"num\">P99 Lat</th></tr></thead><tbody>");
     for b in &report.disk.blocks {
         let _ = write!(
             s,
-            "<tr><td class=\"mono\">{}</td><td class=\"num\">{} ({})</td><td class=\"num\">{} ({})</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
+            "<tr><td class=\"mono\">{}</td><td class=\"num\">{} ({})</td><td class=\"num\">{} ({})</td><td class=\"num\">{} ({})</td><td class=\"num\">{}</td><td class=\"num\">{}</td></tr>",
             escape_html(&crate::format::disk_workload(b)),
             format_bw_mbps(b.read_bw_mbps),
             format_iops(b.read_iops),
             format_bw_mbps(b.write_bw_mbps),
             format_iops(b.write_iops),
+            format_bw_mbps(b.read_bw_mbps + b.write_bw_mbps),
+            format_iops(b.read_iops + b.write_iops),
             format_lat_ms(b.latency_p50_ms),
             format_lat_ms(b.latency_p99_ms)
         );
@@ -510,11 +516,11 @@ fn render_net_html(report: &ReportV1) -> String {
     let throughput = show_network_throughput(&report.network);
     let mut s = if throughput {
         String::from(
-            "<table><thead><tr><th>Region</th><th>Provider</th><th class=\"num\">Send</th><th class=\"num\">Recv</th><th class=\"num\">Retr</th><th class=\"num\">RTT</th><th>Status</th></tr></thead><tbody>",
+            "<table><thead><tr><th>Region</th><th>Provider</th><th>IP</th><th class=\"num\">Send</th><th class=\"num\">Recv</th><th class=\"num\">Retr</th><th class=\"num\">RTT</th><th>Status</th></tr></thead><tbody>",
         )
     } else {
         String::from(
-            "<table><thead><tr><th>Region</th><th>Provider</th><th>Endpoint</th><th class=\"num\">TCP RTT</th><th>Status</th></tr></thead><tbody>",
+            "<table><thead><tr><th>Region</th><th>Provider</th><th>Endpoint</th><th>IP</th><th class=\"num\">TCP RTT</th><th>Status</th></tr></thead><tbody>",
         )
     };
     for n in &report.network.nodes {
@@ -529,9 +535,10 @@ fn render_net_html(report: &ReportV1) -> String {
                 .unwrap_or_else(|| "--".to_string());
             let _ = write!(
                 s,
-                "<tr><td>{}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
                 escape_html(net_region(n)),
                 escape_html(&n.provider),
+                crate::format::net_ip_label(n),
                 net_direction(n, n.send_mbps, n.send_failure),
                 net_direction(n, n.recv_mbps, n.recv_failure),
                 retr,
@@ -541,10 +548,11 @@ fn render_net_html(report: &ReportV1) -> String {
         } else {
             let _ = write!(
                 s,
-                "<tr><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
+                "<tr><td>{}</td><td>{}</td><td class=\"mono\">{}</td><td>{}</td><td class=\"num\">{}</td><td>{}</td></tr>",
                 escape_html(net_region(n)),
                 escape_html(&n.provider),
                 escape_html(&n.host),
+                crate::format::net_ip_label(n),
                 rtt,
                 escape_html(net_status(n))
             );
@@ -558,6 +566,7 @@ fn render_net_html(report: &ReportV1) -> String {
 }
 
 fn render_envelope_rows(report: &ReportV1) -> String {
+    use crate::format::{cpu_reference_frequency, load_average, ram_capacity, uptime, workdir_capacity};
     let e = &report.envelope;
     let s = &report.system;
     let t = &report.timings;
@@ -571,6 +580,8 @@ fn render_envelope_rows(report: &ReportV1) -> String {
         "unavailable".to_string()
     };
 
+    let [total_ram, available_ram, swap] = ram_capacity(s);
+    let [disk_total, disk_free, filesystem] = workdir_capacity(s);
     let mut rows: Vec<(&str, String)> = vec![
         ("Binary SHA256", e.binary_sha256.clone()),
         ("PRNG Seed", format!("{:#010x}", e.prng_seed)),
@@ -583,10 +594,18 @@ fn render_envelope_rows(report: &ReportV1) -> String {
             None => "N/A".into(),
         }),
         ("CPU topology", cpu_topology(s)),
+        ("Reference frequency", cpu_reference_frequency(&s.cpu).unwrap_or_else(|| "N/A".into())),
+        ("Virtualization extensions", if s.cpu.virt_extensions { "reported" } else { "not reported" }.into()),
         ("CPU variance", format!("Single CV {} · Multi CV {}",
             format_optional_number(report.cpu.sc_cv_pct, |v| format!("{v:.1}%")),
             format_optional_number(report.cpu.mc_cv_pct, |v| format!("{v:.1}%")))),
         ("Effective Avail RAM", crate::format::format_available_memory(s.memory.effective_available_bytes)),
+        ("Total RAM", total_ram),
+        ("Avail RAM", available_ram),
+        ("Swap", swap),
+        ("Disk workdir", format!("Total {disk_total} · Avail {disk_free} · FS {filesystem}")),
+        ("Uptime", uptime(s)),
+        ("Load (1/5/15m)", load_average(s)),
         ("Effective CPUset", e.cpuset_effective.clone()),
         ("Scaling Governor", e.scaling_governor.clone()),
         ("Mitigations Summary", s.cpu.mitigations_summary.clone()),

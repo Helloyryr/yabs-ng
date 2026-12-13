@@ -314,7 +314,18 @@ fn shares_gzip_by_default_and_keeps_unredacted_local_artifacts() {
         assert!(terminal.contains("Shared copy redacted"));
         assert!(terminal.contains("Unredacted"));
         assert_frame(terminal, width);
-        assert_eq!(text(&output.stderr).matches(TOKEN).count(), 1);
+        assert!(!terminal.contains(TOKEN) && !text(&output.stderr).contains(TOKEN));
+        let files: Vec<_> = fs::read_dir(run.directory.path()).unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "delete-token"))
+            .collect();
+        assert_eq!(files.len(), if width == 50 { 1 } else { 2 });
+        assert!(terminal.contains("Delete token file"));
+        assert!(files.iter().any(|path| terminal.contains(path.file_name().unwrap().to_str().unwrap())), "{terminal}");
+        for path in files {
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(fs::read_to_string(&path).unwrap(), format!("{TOKEN}\n"));
+        }
         let local = run.report();
         assert_eq!(local["envelope"]["redacted"], false);
         let Exchange { payload, .. } = mock.finish();

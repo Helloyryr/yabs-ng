@@ -1,5 +1,5 @@
 use std::fmt::Write;
-use crate::format::{format_bw_mbps, format_iops, format_lat_ms, format_retransmits, net_direction, net_region, net_status};
+use crate::format::{format_bw_mbps, format_iops, format_lat_ms, format_retransmits, net_direction, net_ip_label, net_region, net_status};
 use crate::style::{visible_width, Styler};
 use crate::terminal::primitives::{color_net_status, format_subscore_badge, wrap_ansi_text};
 use yabs_core::bench_model::{DiskBlockResult, NetworkNodeProbe};
@@ -31,10 +31,6 @@ fn column_widths(
     col_w
 }
 
-pub(crate) fn table_fits(headers: &[(&str, Align, usize)], rows: &[Vec<String>], width: usize) -> bool {
-    required_width(headers, rows, " │ ") <= width
-}
-
 fn required_width(headers: &[(&str, Align, usize)], rows: &[Vec<String>], separator: &str) -> usize {
     2 + column_widths(headers, rows).iter().sum::<usize>()
         + headers.len().saturating_sub(1) * visible_width(separator)
@@ -54,16 +50,6 @@ pub(crate) fn render_table_if_fits(
         }
     }
     false
-}
-
-pub(crate) fn render_table(
-    out: &mut String,
-    st: Styler,
-    headers: &[(&str, Align, usize)],
-    rows: &[Vec<String>],
-    target_width: Option<usize>,
-) {
-    render_table_with_separators(out, st, headers, rows, target_width, (" │ ", "─┼─"));
 }
 
 fn render_table_with_separators(
@@ -173,6 +159,10 @@ pub(crate) fn render_disk_compact_cards(out: &mut String, width: usize, st: Styl
             st.dim(&format!("({})", format_iops(b.write_iops)))
         );
         let p99 = format_lat_ms(b.latency_p99_ms);
+        let total = format!(
+            "Total {} ({})", st.cyan(&format_bw_mbps(b.read_bw_mbps + b.write_bw_mbps)),
+            format_iops(b.read_iops + b.write_iops),
+        );
         let lat_line = format!(
             "Lat P50 {} {} P99 {}",
             format_lat_ms(b.latency_p50_ms),
@@ -181,7 +171,7 @@ pub(crate) fn render_disk_compact_cards(out: &mut String, width: usize, st: Styl
         );
         let block = crate::format::disk_workload(b);
         let _ = writeln!(out, "  {}", st.bold(&block));
-        for body in [r_line, w_line, lat_line] {
+        for body in [r_line, w_line, total, lat_line] {
             for wrapped in wrap_ansi_text(&body, avail, avail) {
                 let _ = writeln!(out, "    {wrapped}");
             }
@@ -199,10 +189,11 @@ pub(crate) fn render_net_compact_cards(
     let avail = width.saturating_sub(4).max(16);
     for n in nodes {
         let hdr = format!(
-            "{} {} {} [{}]",
+            "{} {} {} [{}] [{}]",
             st.bold(net_region(n)),
             st.dim("·"),
             n.provider,
+            net_ip_label(n),
             color_net_status(st, net_status(n))
         );
         for wrapped in wrap_ansi_text(&hdr, width.saturating_sub(2).max(16), avail) {

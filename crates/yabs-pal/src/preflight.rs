@@ -115,6 +115,7 @@ mod tests {
             clocksource: Default::default(),
             arch: arch.to_string(),
             uptime_secs: 3600,
+            load_avg: None,
             cpu: CpuInfo {
                 model_name: "Test CPU".to_string(),
                 logical_cores: cores,
@@ -122,6 +123,7 @@ mod tests {
                 physical_cores: None,
                 topology: None,
                 max_freq_mhz: Some(3000),
+                initial_freq_mhz: None,
                 scaling_governor: "performance".to_string(),
                 aes_supported: true,
                 virt_extensions: false,
@@ -148,6 +150,7 @@ mod tests {
                 workdir_avail_bytes: free_disk_gib * 1024 * 1024 * 1024,
                 zfs_detected: false,
                 zfs_recommended_min_gb: None,
+                ..Default::default()
             },
             virt: VirtInfo {
                 hypervisor: "KVM".to_string(),

@@ -334,11 +334,12 @@ fn measure_node(
             );
         }
         let node_deadline = budget.end.min(Instant::now() + HTTP_NODE_CAP);
-        let (rtt, _) = probe_rtt(&result.host, port, &dialer, probe_deadline(cfg, node_deadline))
+        let (rtt, peer) = probe_rtt(&result.host, port, &dialer, probe_deadline(cfg, node_deadline))
             .map_err(|error| tcp_failure(&error))?;
         result.rtt_ms = Some(rtt.p50_ms);
         result.rtt = Some(rtt);
         if engine == "tcp_rtt" {
+            result.ip_family = Some(peer.ip().into());
             return Ok(());
         }
         match node.protocol {
@@ -349,14 +350,22 @@ fn measure_node(
                     cap(),
                     &dialer,
                 );
-                if let Ok(value) = download {
+                if let Ok((value, family)) = download {
                     result.recv_mbps = Some(value);
+                    result.ip_family = family;
                 } else if let Err(error) = download {
                     result.recv_failure = Some(error.transfer_failure());
                 }
                 if let Some(url) = &node.upload_url {
                     match http::upload(url, cap(), &dialer) {
-                        Ok(value) => result.send_mbps = Some(value),
+                        Ok((value, family)) => {
+                            result.send_mbps = Some(value);
+                            // A node that used both families has no single family label.
+                            result.ip_family = match (result.ip_family, family) {
+                                (Some(receive), Some(send)) if receive != send => None,
+                                (receive, send) => receive.or(send),
+                            };
+                        }
                         Err(error) => result.send_failure = Some(error.transfer_failure()),
                     }
                 } else {

@@ -114,7 +114,7 @@ yabs-ng run --max-duration 45 --disk-size 128
 
 ## 在线报告分享
 
-`--net` 和联网的 `--full` 默认把脱敏 JSON 和 88 列终端快照上传到 `https://yabs-ng.vps-craft.com`。终端会显示 `Share URL`，例如 `https://yabs-ng.vps-craft.com/s/<id>`。持有链接的人可以读取报告。删除令牌只显示在 stderr，保留令牌即可向 `/api/v1/reports/<id>` 发送带 `Authorization: Bearer <token>` 的 DELETE 请求。
+`--net` 和联网的 `--full` 默认把脱敏 JSON 和 88 列终端快照上传到 `https://yabs-ng.vps-craft.com`。终端会显示 `Share URL`，例如 `https://yabs-ng.vps-craft.com/s/<id>`。持有链接的人可以读取报告。删除令牌单独保存在 JSON 报告同目录的 `.delete-token` 文件中（权限 `0600`）。直接输出到 stdout 时，密钥文件保存在当前目录。终端只显示文件路径，请妥善保管文件。删除报告时，读取令牌并向 `/api/v1/reports/<id>` 发送带 `Authorization: Bearer <token>` 的 DELETE 请求。
 
 - `--offline` / `--skip-net` 优先关闭联网和分享。未显式启用网络时，默认 Quick 与单独 `--audit` 同样保持离线。
 - `--no-upload`、`YABS_NO_UPLOAD=1` 或 `YABS_SHARE=0` 关闭报告分享，保留已启用的网络测速。Geekbench 的 `--upload` 控制独立的官方上传。

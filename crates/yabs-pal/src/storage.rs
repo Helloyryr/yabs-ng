@@ -77,6 +77,18 @@ pub fn detect_non_local_fs(path: &Path) -> Option<&'static str> {
 
 #[cfg(target_os = "macos")]
 pub fn detect_non_local_fs(path: &Path) -> Option<&'static str> {
+    let (name, flags) = macos_mount_info(path)?;
+    match name.as_str() {
+        "nfs" => Some("NFS (network)"),
+        "smbfs" => Some("SMB (network)"),
+        "webdav" | "afpfs" => Some("network filesystem"),
+        _ if flags & libc::MNT_LOCAL as u32 == 0 => Some("nonlocal filesystem"),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_mount_info(path: &Path) -> Option<(String, u32)> {
     use std::ffi::CStr;
     use std::os::unix::ffi::OsStrExt;
     let path = CString::new(path.as_os_str().as_bytes()).ok()?;
@@ -87,14 +99,8 @@ pub fn detect_non_local_fs(path: &Path) -> Option<&'static str> {
     }
     // SAFETY: the fixed array is fully initialized. Bounded slicing handles a missing NUL.
     let name = unsafe { std::slice::from_raw_parts(stats.f_fstypename.as_ptr().cast(), stats.f_fstypename.len()) };
-    let name = CStr::from_bytes_until_nul(name).ok()?.to_bytes();
-    match name {
-        b"nfs" => Some("NFS (network)"),
-        b"smbfs" => Some("SMB (network)"),
-        b"webdav" | b"afpfs" => Some("network filesystem"),
-        _ if stats.f_flags & libc::MNT_LOCAL as u32 == 0 => Some("nonlocal filesystem"),
-        _ => None,
-    }
+    let name = CStr::from_bytes_until_nul(name).ok()?.to_str().ok()?.to_owned();
+    Some((name, stats.f_flags))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -183,6 +189,15 @@ pub fn extract_unique_local_mounts(proc_mounts: &str) -> Vec<(String, String)> {
     mounts
 }
 
+fn mount_type<'a>(path: &Path, mounts: &'a str) -> Option<&'a str> {
+    mounts.lines().filter_map(|line| {
+        let mut fields = line.split_whitespace().skip(1);
+        let mount = PathBuf::from(unescape_mount_path(fields.next()?));
+        let name = fields.next()?;
+        path.starts_with(&mount).then(|| (mount.components().count(), name))
+    }).max_by_key(|&(depth, _)| depth).map(|(_, name)| name)
+}
+
 #[cfg(unix)]
 pub fn statvfs_bytes(path: &str) -> Option<(u64, u64)> {
     let cpath = CString::new(path).ok()?;
@@ -210,24 +225,36 @@ pub fn statvfs_bytes(_path: &str) -> Option<(u64, u64)> {
 
 pub fn collect_storage_info(workdir: &Path) -> StorageInfo {
     let workdir_str = workdir.to_string_lossy();
-    let (workdir_bytes, workdir_avail_bytes) = statvfs_bytes(&workdir_str).unwrap_or_default();
+    let capacity = statvfs_bytes(&workdir_str);
+    let (workdir_bytes, workdir_avail_bytes) = capacity.unwrap_or_default();
+    let workdir_total_bytes = capacity.map(|(total, _)| total);
 
     if !cfg!(target_os = "linux") {
+        #[cfg(target_os = "macos")]
+        let workdir_fs_type = macos_mount_info(workdir).map(|(name, _)| name);
+        #[cfg(not(target_os = "macos"))]
+        let workdir_fs_type = None;
         return StorageInfo {
             total_local_disk_bytes: if detect_non_local_fs(workdir).is_none() { workdir_bytes } else { 0 },
+            workdir_total_bytes,
             workdir_avail_bytes,
+            workdir_fs_type,
             zfs_detected: false,
             zfs_recommended_min_gb: None,
         };
     }
-    let total_local_disk_bytes = fs::read_to_string("/proc/mounts")
+    let mounts = fs::read_to_string("/proc/mounts");
+    let total_local_disk_bytes = mounts.as_ref()
         .map(|content| {
-            extract_unique_local_mounts(&content)
+            extract_unique_local_mounts(content)
                 .into_iter()
                 .filter_map(|(_, mnt)| statvfs_bytes(&mnt).map(|(total, _)| total))
                 .sum()
         })
         .unwrap_or(workdir_bytes);
+    let workdir_fs_type = mounts.ok().and_then(|mounts| {
+        mount_type(&workdir.canonicalize().ok()?, &mounts).map(str::to_owned)
+    });
 
     let zfs_recommended_min_gb = fs::read_to_string("/sys/module/zfs/parameters/spa_asize_inflation")
         .ok()
@@ -236,7 +263,9 @@ pub fn collect_storage_info(workdir: &Path) -> StorageInfo {
 
     StorageInfo {
         total_local_disk_bytes,
+        workdir_total_bytes,
         workdir_avail_bytes,
+        workdir_fs_type,
         zfs_detected: zfs_recommended_min_gb.is_some(),
         zfs_recommended_min_gb,
     }
@@ -272,6 +301,14 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].1, "/");
         assert_eq!(parsed[1].1, "/data vol");
+    }
+
+    #[test]
+    fn workdir_filesystem_matches_the_longest_mount_path() {
+        let mounts = "overlay / overlay rw 0 0\n/dev/a /data xfs rw 0 0\n/dev/b /data/my\\040disk ext4 rw 0 0\n";
+        assert_eq!(mount_type(Path::new("/data/my disk/work"), mounts), Some("ext4"));
+        assert_eq!(mount_type(Path::new("/data/my disks"), mounts), Some("xfs"));
+        assert_eq!(mount_type(Path::new("/database"), mounts), Some("overlay"));
     }
 
     #[test]
