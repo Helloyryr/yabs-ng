@@ -53,6 +53,21 @@ class Matrix:
         print(f"{cwd.name}: exit {result.returncode}", flush=True)
         return result
 
+    def export_reports(self, out):
+        for case in self.out.iterdir():
+            if case.is_symlink() or not case.is_dir() or not (case / "stdout.txt").exists():
+                continue
+            destination = out / case.name
+            destination.mkdir()
+            for name in ("stdout.txt", "stderr.txt", "report.json"):
+                source = case / name
+                if name == "report.json" and not source.exists():
+                    continue
+                require(source.is_file() and not source.is_symlink(), f"invalid artifact: {source}")
+                data = source.read_bytes()
+                require(DELETE_TOKEN.encode() not in data, f"token leaked into {source}")
+                (destination / name).write_bytes(data)
+
     def validate(self, report):
         self.validator.validate(report)
         check_declared_fields(report, self.schema)
@@ -118,6 +133,7 @@ def group_a(matrix):
             and disk["engine"].startswith("native-"), "native disk did not measure all blocks")
     require(len(list(cwd.glob("yabs-ng-*.html"))) == 1 and len(list(cwd.glob("yabs-ng-*.md"))) == 1,
             "Full did not generate HTML and Markdown")
+    require("Total (IOPS)" in next(cwd.glob("yabs-ng-*.html")).read_text(), "HTML disk totals missing")
     require(not any(p.is_dir() for p in cwd.iterdir()), "disk workload files were left behind")
 
     report, result, _ = matrix.run(
@@ -268,7 +284,8 @@ def group_b(matrix):
         tokens = list(cwd.glob("*.delete-token"))
         require(len(tokens) == 1 and tokens[0].read_text() == DELETE_TOKEN + "\n"
                 and tokens[0].stat().st_mode & 0o777 == 0o600, "token missing or not private")
-        require("Share URL" in result.stdout and tokens[0].name in result.stdout, "share status missing")
+        require("Share URL" in result.stdout and "Delete token" in result.stdout
+                and tokens[0].name in result.stdout, "share status missing")
 
         for name, path, flags, extra, count, source in (
             ("accepted", "/remote", (), {}, 1, "remote"),
@@ -386,8 +403,15 @@ def main():
             }
         require(up == {"lo"},
                 "run this group in an isolated Linux network namespace (loopback only)")
-    matrix = Matrix(args.binary.resolve(), args.out.resolve())
-    {"a": group_a, "b": group_b, "c": group_c}[args.group](matrix)
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    # Keep tools, bootstrap files and private delete tokens outside the artifact tree.
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix="cli-private-") as work:
+        matrix = Matrix(args.binary.resolve(), Path(work))
+        try:
+            {"a": group_a, "b": group_b, "c": group_c}[args.group](matrix)
+        finally:
+            matrix.export_reports(out)
 
 
 if __name__ == "__main__":

@@ -93,6 +93,8 @@ def legacy_command(package, dist, out):
     binary = "yabs-ng-x86_64-unknown-linux-musl"
     with (dist / binary).open("rb") as executable:
         digest = file_digest(executable, "sha256").hexdigest()
+    # download-artifact restores files as 0644. The container mounts /dist read-only.
+    (dist / binary).chmod(0o755)
     seccomp = out / "seccomp.json"
     seccomp.write_text(json.dumps({
         "defaultAction": "SCMP_ACT_ALLOW",

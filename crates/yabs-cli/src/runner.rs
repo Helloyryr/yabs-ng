@@ -266,7 +266,7 @@ fn run(args: RunArgs) -> RunOutcome {
             total_bytes: disk_capacity_bytes,
             available_bytes: fp.storage.workdir_avail_bytes,
         };
-        disk_reason = yabs_pal::preflight::apply_disk_space(&mut preflight, planned_disk_mib, disk_space);
+        disk_reason = yabs_pal::preflight::apply_disk_space(&mut preflight, planned_disk_mib, disk_space, disk_tmpfs);
         if disk_reason.is_some() {
             if disk_tmpfs {
                 preflight

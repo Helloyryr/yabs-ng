@@ -164,11 +164,11 @@ pub fn run_disk_with_updates(
         result.unavailable_reason = Some(UnavailReason::InsufficientDiskSpace);
         return result;
     }
-    let limit = space.workload_mib().min(cfg.max_size_mib.unwrap_or(u64::MAX));
+    let buffered = is_tmpfs(workdir);
+    let limit = space.workload_mib(buffered).min(cfg.max_size_mib.unwrap_or(u64::MAX));
     let profile = adaptive::select_profile(estimate, cfg.file_size_mb, cfg.explicit_size, cfg.audit, limit);
     let mut run_cfg = cfg.clone();
     run_cfg.file_size_mb = profile.actual_mib;
-    let buffered = is_tmpfs(workdir);
     run_cfg.force_native |= buffered;
     let slow = matches!(profile.speed_class.as_str(), "slow" | "unverified");
     if slow {
@@ -1323,7 +1323,16 @@ mod tests {
             if limit.is_some() || !report.latency_4k.is_empty() {
                 assert!(base_pair_checkpointed);
             }
-            if limit == Some(2500) {
+            // QD1/QD4 have their own guards. Each optional workload uses
+            // the active engine after the preceding throughput checkpoint.
+            if let Some(ms) = limit.filter(|ms| !matches!(ms, 3000 | 2000)) {
+                assert_eq!(report.blocks.len(), 2 + optional_guards);
+                let tier = report.blocks.last().unwrap().engine_tier;
+                match tier {
+                    Some(DiskEngineTier::NativeUring) => assert_eq!(ms, 13_000),
+                    Some(DiskEngineTier::NativeMt) => assert_eq!(ms, 2500),
+                    _ => panic!("unexpected native engine: {tier:?}"),
+                }
                 optional_guards += 1;
             }
             if limit.is_none() && report.blocks.len() == 2 {

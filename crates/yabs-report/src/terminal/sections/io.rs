@@ -108,7 +108,7 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
         } else if compact {
             render_disk_compact_cards(out, width, st, &report.disk.blocks);
         } else {
-            let rows: Vec<Vec<String>> = report
+            let mut rows: Vec<Vec<String>> = report
                 .disk
                 .blocks
                 .iter()
@@ -145,7 +145,7 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
                     ]
                 })
                 .collect();
-            let columns = [
+            let mut columns = [
                 ("Block / QD", Align::Left, 0),
                 ("Read (IOPS)", Align::Right, 0),
                 ("Write (IOPS)", Align::Right, 0),
@@ -153,7 +153,19 @@ pub(crate) fn render_disk(out: &mut String, report: &ReportV1, ctx: &RenderCtx) 
                 ("P50 / P99", Align::Right, 0),
             ];
             if !render_spaced_table_if_fits(out, st, &columns, &rows, width) {
-                render_disk_compact_cards(out, width, st, &report.disk.blocks);
+                // Wide rates and mixed latency units can consume the last
+                // few columns. Move the common pattern into the header.
+                if report.disk.blocks.iter().all(|b| {
+                    b.access_pattern == Some(yabs_core::bench_model::DiskAccessPattern::Random)
+                }) {
+                    columns[0].0 = "Rand/QD";
+                    for row in &mut rows {
+                        row[0] = row[0].replace(" Rand", "");
+                    }
+                }
+                if !render_table_if_fits(out, st, &columns, &rows, width) {
+                    render_disk_compact_cards(out, width, st, &report.disk.blocks);
+                }
             }
         }
     }

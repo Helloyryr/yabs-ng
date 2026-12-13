@@ -24,9 +24,12 @@ class DistroSmokeTest(unittest.TestCase):
     def test_legacy_uses_offline_packages_posix_bootstrap_and_blocks_uring(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "yabs-ng-x86_64-unknown-linux-musl").write_bytes(b"fixture")
+            binary = root / "yabs-ng-x86_64-unknown-linux-musl"
+            binary.write_bytes(b"fixture")
             for package, install in (("rpm", "rpm -ivh --nodeps"), ("deb", "dpkg -i")):
+                binary.chmod(0o644)
                 options, script = legacy_command(package, root, root)
+                self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
                 self.assertIn(install, script)
                 self.assertIn('/bin/sh /run.sh --offline-bin "$STATIC_BINARY" --sha256', script)
                 self.assertIn('test "${installed%% *}" = "$STATIC_SHA256"', script)

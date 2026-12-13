@@ -1508,6 +1508,26 @@ fn seven_second_run_displays_capped_cpu_without_zero_scores() {
 }
 
 #[test]
+fn wide_native_disk_readings_keep_totals_at_88_columns() {
+    let mut report = quick_pass_fixture();
+    for block in &mut report.disk.blocks {
+        block.effective_iodepth = Some(32);
+        block.read_bw_mbps = 512.0;
+        block.write_bw_mbps = 512.0;
+        block.read_iops = 125_000.0;
+        block.write_iops = 125_000.0;
+        block.latency_p50_ms = 12.34;
+        block.latency_p99_ms = 1234.0;
+    }
+    let audit = render_terminal_with_options(&report, &[], RenderOptions {
+        width: 88, view: TerminalView::Audit, ..RenderOptions::plain_default()
+    });
+    assert_max_width(&audit, 88);
+    assert!(audit.contains("Total (IOPS)") && audit.contains("P50 / P99"), "{audit}");
+    assert!(audit.contains("1.0GB/s(250.0k)") && audit.contains("12.34ms/1.23s"), "{audit}");
+}
+
+#[test]
 fn audit_custom_disk_size_keeps_the_view_badge() {
     let mut report = v084_full_fixture();
     report.envelope.run_profile = "Custom".into();

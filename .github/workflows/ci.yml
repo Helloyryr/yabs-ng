@@ -531,7 +531,8 @@ jobs:
               export PATH="$3:$PATH"
             fi
             shift 3
-            exec /usr/bin/python3 "$@"
+            # Only namespace setup needs root. Keep private reports runner-owned.
+            exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups /usr/bin/python3 "$@"
           ' _ "$RUNNER_TEMP/cli-resolv.conf" "$CLI_GROUP" "$RUNNER_TEMP/cli-tools" \
             ops/test_cli_flag_matrix.py --group "$CLI_GROUP" \
             --binary dist/yabs-ng-x86_64-unknown-linux-musl --out "$RUNNER_TEMP/cli-flags"
@@ -540,8 +541,9 @@ jobs:
         with:
           name: cli-flag-matrix-${{ matrix.group }}
           path: |
-            ${{ runner.temp }}/cli-flags/*/*.json
-            ${{ runner.temp }}/cli-flags/*/*.txt
+            ${{ runner.temp }}/cli-flags/*/report.json
+            ${{ runner.temp }}/cli-flags/*/stdout.txt
+            ${{ runner.temp }}/cli-flags/*/stderr.txt
           retention-days: 7
 
   linux-e2e-full:
