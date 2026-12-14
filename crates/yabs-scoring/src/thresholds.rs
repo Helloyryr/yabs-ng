@@ -8,6 +8,10 @@ pub const DISK_LOW_QUEUE_P99_WATCH_MS: f64 = 5.0;
 pub const DISK_LOW_QUEUE_P99_WARN_MS: f64 = 20.0;
 
 pub const NET_RTT_WATCH_MS: f64 = 220.0;
+pub const NET_RETR_WATCH_PCT: f64 = 1.0;
+pub const NET_RETR_WARN_PCT: f64 = 15.0;
+pub const NET_RETR_HEALTHY_MBPS: f64 = 100.0;
+// Count-only historical reports do not record per-direction transfer duration.
 pub const NET_RETR_WATCH: u64 = 2_000;
 pub const NET_RETR_WARN: u64 = 15_000;
 pub const NET_RETR_GRADE_LIMIT: u64 = 20_000;

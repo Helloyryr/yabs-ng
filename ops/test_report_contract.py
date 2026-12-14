@@ -173,6 +173,9 @@ class WriterContractTest(unittest.TestCase):
         node.update(status="partial", reachable=True, send_mbps=440.0, port_used=5202,
                     recv_failure="failed")
         node.pop("send_failure")
+        node["retransmit_pct"] = -1
+        self.assertFalse(validator.is_valid(self.report))
+        node["retransmit_pct"] = 10.2
         validator.validate(self.report)
         check_declared_fields(self.report, self.schema)
         node.update(status="unreachable", reachable=False, send_mbps=None, all_mirrors_unreachable=True)

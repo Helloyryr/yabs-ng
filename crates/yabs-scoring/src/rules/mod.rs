@@ -31,6 +31,7 @@ pub struct RatingContext<'a> {
     pub has_avx2: bool,
     pub is_shared_low_core: bool,
     pub cpu_cores: usize,
+    pub load_per_core: Option<f64>,
     pub mem_avail_gib: f64,
     pub mem_threads: usize,
     pub mem_copy_gbps: Option<f64>,
@@ -42,7 +43,7 @@ pub struct RatingContext<'a> {
     pub disk_qd1_p99_ms: Option<f64>,
     pub disk_low_queue_p99_ms: Option<f64>,
     pub disk_large_block_tail: Option<(&'a str, f64)>,
-    pub disk_low_ram_mib: Option<u64>,
+    pub reduced_disk: Option<(u64, String)>,
     pub disk_1m_bw_mbps: Option<f64>,
     pub disk_effective_iodepth: usize,
     pub disk_direct_io_effective: bool,
@@ -57,7 +58,9 @@ pub struct RatingContext<'a> {
     pub net_http_only: Option<HttpOnlyCoverage>,
     pub net_dual_stack_regional_coverage: Option<(NetworkIpFamily, bool)>,
     pub net_median_rtt_ms: Option<f64>,
+    /// Count-only legacy reports without a measurable transfer window.
     pub net_max_retransmits: Option<u64>,
+    pub net_retransmission: Option<Retransmission>,
     pub net_failed_nodes: usize,
     pub net_failed_regions: usize,
     pub net_slow_regions: usize,
@@ -68,6 +71,40 @@ pub struct RatingContext<'a> {
     pub net_partial_http_nodes: usize,
     pub net_partial_iperf3_nodes: usize,
     pub net_total_nodes: usize,
+}
+
+pub struct Retransmission {
+    pub pct: f64,
+    pub impaired: bool,
+}
+
+impl Retransmission {
+    pub fn elevated(&self) -> bool {
+        self.pct >= crate::thresholds::NET_RETR_WATCH_PCT
+    }
+
+    pub fn severe(&self) -> bool {
+        self.pct >= crate::thresholds::NET_RETR_WARN_PCT || (self.elevated() && self.impaired)
+    }
+}
+
+impl RatingContext<'_> {
+    fn local_load(&self) -> bool {
+        let tel = self.telemetry;
+        let high_load = self.load_per_core.is_some_and(|load| load >= 0.5);
+        // The one-minute average can outlive the workload that caused it.
+        let busy = match tel.idle_cpu_psi_pct.and_then(Metric::value) {
+            None => high_load,
+            Some(idle) => {
+                let pressure = idle >= 2.0
+                    || tel.single_core_cpu_psi_pct.and_then(Metric::value).is_some_and(|v| v >= 5.0)
+                    || tel.multi_core_cpu_psi_pct.and_then(Metric::value).is_some_and(|v| v >= 5.0);
+                idle >= 10.0 || (high_load && pressure)
+            }
+        };
+        busy && tel.avg_steal_pct.value().is_some_and(|steal| steal < 3.0)
+            && tel.cgroup_throttled_pct.value().is_none_or(|pct| pct < 2.0)
+    }
 }
 
 #[derive(Default)]

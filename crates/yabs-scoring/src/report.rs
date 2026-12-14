@@ -34,7 +34,17 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         .map(|block| (block.block_size.as_str(), block.latency_p99_ms))
         .filter(|(_, p99)| p99.is_finite())
         .max_by(|a, b| a.1.total_cmp(&b.1));
-    let net_max_retransmits = net_res.nodes.iter().filter_map(|n| n.retransmits).max();
+    let net_max_retransmits = net_res.nodes.iter()
+        .filter(|node| node.retransmit_pct.is_none())
+        .filter_map(|node| node.retransmits).max();
+    // Rank severity before rate: a failed direction can matter more than a
+    // higher percentage on another, healthy path.
+    let net_retransmission = net_res.nodes.iter().filter_map(|node| {
+        let pct = node.retransmit_pct?;
+        let impaired = [node.send_mbps, node.recv_mbps].into_iter()
+            .any(|rate| rate.is_none_or(|mbps| mbps < crate::thresholds::NET_RETR_HEALTHY_MBPS));
+        Some(crate::rules::Retransmission { pct, impaired })
+    }).max_by(|a, b| a.severe().cmp(&b.severe()).then_with(|| a.pct.total_cmp(&b.pct)));
     // The built-in HTTP chain precedes the regional probes. A successful backup
     // replaces failed attempts in that chain and covers a missing download,
     // while an observed upload failure still counts as a transfer issue.
@@ -47,6 +57,7 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
     };
     let net_busy_pools = net_res.nodes.iter().filter(|node| node.is_busy_iperf3_pool()).count();
     let public_egress_healthy = net_res.manifest_source != Some(NetworkManifestSource::Custom)
+        && net_retransmission.as_ref().is_none_or(|r| !r.elevated())
         && net_max_retransmits.is_none_or(|count| count < crate::thresholds::NET_RETR_WATCH)
         && net_res.nodes.iter().any(|node| {
             node.is_default_http_primary()
@@ -174,6 +185,8 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         cpu_max_cv_pct: report.cpu.max_cv_pct(),
         cpu_observation_window: report.cpu.observation_window(),
         telemetry: &report.stability,
+        load_per_core: fp.load_avg.filter(|_| fp.cpu.logical_cores > 0)
+            .map(|load| load[0] / fp.cpu.logical_cores as f64),
         has_avx2: fp.arch != "x86_64" || fp.cpu.avx2_supported,
         is_shared_low_core: report.is_shared_low_core(),
         cpu_cores: fp.cpu.available_cpus.len().max(1),
@@ -189,9 +202,22 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         disk_qd1_p99_ms: disk_res.latency_4k.iter().find(|probe| probe.iodepth == 1).map(|probe| probe.p99_ms),
         disk_low_queue_p99_ms,
         disk_large_block_tail,
-        disk_low_ram_mib: disk_res.adaptive_profile.as_ref()
-            .filter(|profile| profile.low_ram_scaled_from_mib.is_some_and(|size| size > profile.actual_mib))
-            .map(|profile| profile.actual_mib),
+        reduced_disk: disk_res.adaptive_profile.as_ref().and_then(|profile| {
+            let mib = disk_res.test_file_size_mb;
+            let mut causes = Vec::new();
+            if profile.low_ram_scaled_from_mib.is_some_and(|size| size > mib) {
+                causes.push("low-RAM");
+            }
+            if profile.requested_mib > mib {
+                if profile.adaptive_downscaled && profile.speed_class == "slow" {
+                    causes.push("slow-storage");
+                }
+                if profile.space_limited {
+                    causes.push("low-disk");
+                }
+            }
+            (!causes.is_empty() && (1..=256).contains(&mib)).then(|| (mib, causes.join(" + ")))
+        }),
         disk_1m_bw_mbps,
         disk_effective_iodepth: disk_res.effective_iodepth,
         disk_direct_io_effective: disk_res.direct_io_effective,
@@ -207,6 +233,7 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         net_dual_stack_regional_coverage: dual_stack_regional_coverage(net_res),
         net_median_rtt_ms,
         net_max_retransmits,
+        net_retransmission,
         net_failed_nodes,
         net_failed_regions,
         net_slow_regions,

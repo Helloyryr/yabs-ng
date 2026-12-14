@@ -602,3 +602,161 @@ fn confirmed_unreachable_public_pool_with_healthy_cloudflare_is_a_note() {
         }
     }
 }
+
+#[test]
+fn cache_disclosure_tracks_actual_reduction_even_on_low_grades() {
+    use yabs_core::{bench_model::DiskAdaptiveProfile, metric::Metric};
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    let block = report.disk.blocks.iter_mut().find(|b| b.block_size == "4K").unwrap();
+    block.read_iops = 900.0;
+    block.write_iops = 900.0;
+    for (requested, actual, slow, space, ram, reason) in [
+        (1024, 32, true, false, None, Some("slow-storage")),
+        (1024, 256, false, true, None, Some("low-disk")),
+        (256, 256, false, false, Some(1024), Some("low-RAM")),
+        (256, 32, true, true, Some(1024), Some("low-RAM + slow-storage + low-disk")),
+        (32, 32, true, false, None, None),
+        (1024, 257, false, true, None, None),
+    ] {
+        report.disk.test_file_size_mb = actual;
+        report.disk.adaptive_profile = Some(DiskAdaptiveProfile {
+            requested_mib: requested, actual_mib: actual, low_ram_scaled_from_mib: ram,
+            estimated_write_mbps: Metric::default(), estimated_read_iops: Metric::default(),
+            speed_class: if slow { "slow" } else { "standard" }.into(),
+            adaptive_downscaled: slow || ram.is_some(), space_limited: space,
+        });
+        let verdict = evaluate(&report);
+        let note = verdict.notes.iter().find(|s| s.contains("host cache"));
+        if let Some(reason) = reason {
+            assert!(note.unwrap().contains(&format!("{actual} MiB {reason}")));
+        } else {
+            assert!(note.is_none());
+        }
+    }
+}
+
+#[test]
+fn local_load_never_overrides_steal_or_cgroup_evidence() {
+    use yabs_core::{metric::Metric, rating::StabilityTelemetry};
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    report.system.cpu.logical_cores = 4;
+    for (idle, load, steal, throttle, local) in [
+        (10.0, 0.0, 0.1, 0.0, true),
+        (0.0, 2.0, 2.9, 1.9, false),
+        (2.0, 2.0, 2.9, 1.9, true),
+        (18.0, 3.0, 0.0, 0.0, true),
+        (9.9, 1.99, 0.0, 0.0, false),
+        (0.0, 0.0, 5.0, 0.0, false),
+        (20.0, 4.0, 7.0, 0.0, false),
+        (10.0, 4.0, 3.0, 0.0, false),
+        (10.0, 4.0, 0.0, 2.0, false),
+    ] {
+        report.system.load_avg = Some([load, 0.0, 0.0]);
+        report.stability = StabilityTelemetry {
+            idle_cpu_psi_pct: Some(Metric::Measured(idle)),
+            avg_steal_pct: Metric::Measured(steal),
+            cgroup_throttled_pct: Metric::Measured(throttle),
+            ..Default::default()
+        };
+        let v = evaluate(&report);
+        assert_eq!(v.watches.iter().any(|s| s.contains("Local background load")), local);
+        assert_eq!(v.final_title.contains("Local background load"), local);
+        assert_eq!(v.recommended_uses.contains("retest when idle"), local);
+        if local {
+            assert!(!v.recommended_uses.contains("active host"));
+        }
+        if steal >= 5.0 {
+            assert_eq!(v.scorecard.cpu.health, HealthStatus::Warn);
+            assert!(v.final_title.contains("Active CPU contention"));
+        }
+    }
+}
+
+#[test]
+fn local_load_requires_current_pressure_when_idle_psi_was_measured() {
+    use yabs_core::{metric::{Metric, UnavailReason}, rating::StabilityTelemetry};
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    report.system.cpu.logical_cores = 4;
+    let idle = |pct| Some(Metric::Measured(pct));
+    let unavailable = Some(Metric::Unavailable(UnavailReason::KernelUnexposed));
+    for (load, baseline, sc, mc, expected) in [
+        // CI #105: a previous container left the one-minute average elevated.
+        (2.71, idle(0.0), 0.1, 2.2, false),
+        (3.57, idle(0.0), 0.1, 4.4, false),
+        (2.40, idle(0.5), 0.1, 12.0, true),
+        (2.00, idle(1.9), 4.9, 4.9, false),
+        (2.00, idle(2.0), 0.0, 0.0, true),
+        (2.00, idle(0.0), 5.0, 0.0, true),
+        (2.00, idle(0.0), 0.0, 5.0, true),
+        (1.99, idle(0.0), 5.0, 5.0, false),
+        (2.00, unavailable, 0.0, 0.0, true),
+        (1.99, unavailable, 0.0, 0.0, false),
+        (2.00, None, 0.0, 0.0, true),
+    ] {
+        report.system.load_avg = Some([load, 0.0, 0.0]);
+        report.stability = StabilityTelemetry {
+            idle_cpu_psi_pct: baseline,
+            single_core_cpu_psi_pct: idle(sc),
+            multi_core_cpu_psi_pct: idle(mc),
+            avg_steal_pct: Metric::Measured(0.0),
+            cgroup_throttled_pct: Metric::Measured(0.0),
+            ..Default::default()
+        };
+        let v = evaluate(&report);
+        let case = format!("load={load}, idle={baseline:?}, sc={sc}, mc={mc}");
+        assert_eq!(v.watches.iter().any(|s| s.contains("Local background load")), expected, "{case}");
+        assert_eq!(v.final_title.contains("Local background load"), expected, "{case}");
+        assert_eq!(v.recommended_uses.contains("retest when idle"), expected, "{case}");
+    }
+}
+
+#[test]
+fn estimates_keep_policing_distinct_from_loss_on_each_route() {
+    use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe};
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    let node = |rate, pct, count| NetworkNodeProbe {
+        engine: Some("iperf3".into()), reachable: true, status: "ok".into(),
+        send_mbps: Some(rate), recv_mbps: Some(rate), retransmits: Some(count),
+        retransmit_pct: Some(pct), ..Default::default()
+    };
+    report.network = NetworkBenchResult {
+        iperf3_used: true,
+        nodes: [377., 480., 600., 716.].map(|rate| node(rate, 10.0, 31_000)).to_vec(),
+        ..Default::default()
+    };
+    let v = evaluate(&report);
+    assert_eq!(v.scorecard.network.health, HealthStatus::Watch);
+    assert_eq!(v.scorecard.network.grade.as_str(), "A");
+    assert!(v.watches.iter().any(|s| s.contains("10.0%") && s.contains("policing")));
+    assert!(!v.final_title.contains("Net Congestion"));
+
+    for (rate, pct, partial, grade) in [
+        (44., 8., false, "D"), (400., 9., true, "C"), (716., 20., false, "C"),
+        (420., 18.5, false, "C"), (716., 15., false, "C"),
+    ] {
+        let mut bad = node(rate, pct, 130_000);
+        if partial {
+            bad.recv_mbps = None;
+            bad.status = "partial".into();
+        }
+        report.network.nodes[0] = bad;
+        let v = evaluate(&report);
+        assert_eq!(v.scorecard.network.health, HealthStatus::Warn);
+        assert_eq!(v.scorecard.network.grade.as_str(), grade);
+        assert!(v.warnings.iter().any(|s| s.contains(&format!("{pct:.1}%"))));
+        assert!(v.final_title.contains("Net Congestion"));
+    }
+    for (rate, pct, health) in [
+        (100., 0.99, HealthStatus::Pass),
+        (100., 1., HealthStatus::Watch),
+        (99.9, 1., HealthStatus::Warn),
+        (716., 14.9, HealthStatus::Watch),
+    ] {
+        report.network.nodes = vec![node(rate, pct, 200)];
+        assert_eq!(evaluate(&report).scorecard.network.health, health);
+    }
+    report.network.nodes = vec![node(3400., 0., 0), node(1600., 0.01, 54)];
+    let v = evaluate(&report);
+    assert_eq!(v.scorecard.network.health, HealthStatus::Pass);
+    assert_eq!(v.scorecard.network.grade.as_str(), "S");
+}

@@ -39,6 +39,8 @@ pub(super) fn assemble(
     .any(|subscore| subscore.health == HealthStatus::Watch);
     let outcome = if downgraded {
         format!("[WARN] {} (Stability Downgraded)", flags.join(" + "))
+    } else if ctx.local_load() {
+        "[WATCH] Local background load".into()
     } else if contention == HealthStatus::Watch {
         "[WATCH] Elevated CPU queue contention".into()
     } else if ctx.unoptimized_cpu {
@@ -55,7 +57,10 @@ pub(super) fn assemble(
             |window| format!("[PASS] No instability observed ({})", window.label()),
         )
     };
-    let final_title = format!("{short_label} · {outcome}");
+    let mut final_title = format!("{short_label} · {outcome}");
+    if downgraded && ctx.local_load() && !flags.contains(&"Local background load") {
+        final_title.push_str(" · Local background load");
+    }
 
     let mut reasons = Vec::new();
     match (
@@ -63,6 +68,8 @@ pub(super) fn assemble(
         scorecard.disk.health == HealthStatus::Warn,
         scorecard.memory.health == HealthStatus::Warn,
     ) {
+        (true, true, _) if ctx.local_load() => reasons.push("local background load and storage stalls"),
+        (true, false, _) if ctx.local_load() => reasons.push("local background load or CPU jitter"),
         (true, true, _) => reasons.push("active host and storage contention"),
         (true, false, _) => reasons.push("active host contention or CPU jitter"),
         (false, true, _) => reasons.push("active storage contention / I/O stalls"),
@@ -95,7 +102,7 @@ pub(super) fn assemble(
         }
     };
 
-    let recommended_uses = build_advice(
+    let mut recommended_uses = build_advice(
         &archetype,
         tier,
         downgrade_reason.as_deref(),
@@ -104,6 +111,10 @@ pub(super) fn assemble(
         ctx.has_avx2,
         review,
     );
+
+    if ctx.local_load() {
+        recommended_uses.push_str(". Pause local background workloads and retest when idle.");
+    }
 
     Verdict {
         tier,

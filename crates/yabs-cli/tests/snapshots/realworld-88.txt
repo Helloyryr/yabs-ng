@@ -1,0 +1,16 @@
+▸ FINAL VERDICT
+  ╭────────────────────────────────────────────────────────────────────────────────────╮
+  │ SCORECARD : CPU [B · WATCH] │ MEM [B · PASS] │ DISK [S · PASS] │ NET [A · WATCH]   │
+  │ PROFILE   : Upper Mid-Range · [WATCH] Local background load                        │
+  │ Watch 1   : Local background load may affect CPU results. Retest when idle.        │
+  │ Watch 2   : Elevated CPU queue contention (10.0% idle CPU PSI)                     │
+  │ Watch 3   : Estimated TCP retransmission rate 10.0% with healthy throughput.       │
+  │             Possible rate shaping (policing).                                      │
+  │ Note 1    : Disk tested with reduced 32 MiB slow-storage footprint (host cache may │
+  │             inflate large-block throughput)                                        │
+  │ Note 2    : High-queue 1M disk P99 reached 354.4 ms under load                     │
+  │ Advice    : Web apps (WordPress/Node/Go), small-to-medium databases, Docker        │
+  │             microservices, staging (review Watch items above before deploying      │
+  │             latency-critical production workloads). Pause local background         │
+  │             workloads and retest when idle.                                        │
+  ╰────────────────────────────────────────────────────────────────────────────────────╯

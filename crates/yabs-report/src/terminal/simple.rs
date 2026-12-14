@@ -194,6 +194,13 @@ pub(super) fn render_verdict(out: &mut String, report: &ReportV1, ctx: &RenderCt
     for warning in verdict.warnings.iter().chain(&verdict.watches).take(2) {
         write_row(out, ctx, "Finding", std::slice::from_ref(warning));
     }
+    // Keep the rate visible even if other findings occupied both summary rows.
+    let mut shown = verdict.warnings.iter().chain(&verdict.watches).take(2);
+    if !shown.any(|line| line.contains("TCP retransmission rate")) {
+        if let Some(pct) = report.network.nodes.iter().filter_map(|n| n.retransmit_pct).reduce(f64::max) {
+            write_row(out, ctx, "TCP retr", &[format!("Estimated peak {pct:.3}%")]);
+        }
+    }
     if verdict.warnings.len() + verdict.watches.len() > 2 {
         write_row(out, ctx, "Details", &["See --audit for all findings".into()]);
     }

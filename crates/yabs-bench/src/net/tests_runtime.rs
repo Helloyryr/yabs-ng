@@ -515,6 +515,7 @@ fn iperf_busy_switches_twice_and_records_successful_port() {
     assert_eq!(report.status, "ok");
     assert_eq!((report.send_mbps, report.recv_mbps), (Some(420.0), Some(420.0)));
     assert_eq!(report.retransmits, Some(4));
+    assert!(report.retransmit_pct.is_some_and(|pct| pct > 0.0 && pct < 1.0));
 }
 
 #[test]
@@ -556,6 +557,7 @@ fn iperf_reverse_busy_retries_without_mixing_measurements_from_different_ports()
     assert_eq!(report.status, "ok");
     assert_eq!((report.send_mbps, report.recv_mbps), (Some(230.0), Some(310.0)));
     assert_eq!(report.retransmits, Some(4));
+    assert!(report.retransmit_pct.is_some_and(|pct| pct > 0.0 && pct < 1.0));
 
     let (report, ports, _) = iperf_pool_case("reverse_exhausted", Duration::from_secs(10));
     assert_eq!(ports.len(), 4);
@@ -566,6 +568,7 @@ fn iperf_reverse_busy_retries_without_mixing_measurements_from_different_ports()
     assert_eq!((report.send_mbps, report.recv_mbps), (Some(90.0), None));
     assert_eq!(report.recv_failure, Some(NetworkTransferFailure::Busy));
     assert_eq!(report.retransmits, Some(5));
+    assert!(report.retransmit_pct.is_some_and(|pct| pct > 0.0));
 }
 
 #[test]
