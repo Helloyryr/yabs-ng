@@ -7,6 +7,32 @@ const MACOS: &str = include_str!("../../../schema/fixtures/macos-arm64.json");
 const LEGACY: &str = include_str!("../../../schema/fixtures/legacy-v1-1.json");
 
 #[test]
+fn small_ports_require_two_healthy_directions() {
+    use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe};
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    for engine in ["https", "iperf3"] {
+        for (send, recv, loss, grade) in [
+            (85., Some(54.), None, "C"), (50., Some(50.), None, "C"),
+            (100., Some(100.), None, "C"), (85., Some(49.9), None, "D"),
+            (85., None, None, "D"), (85., Some(54.), Some(20.), "D"),
+        ] {
+            report.network = NetworkBenchResult {
+                iperf3_used: engine == "iperf3",
+                nodes: vec![NetworkNodeProbe {
+                    engine: Some(engine.into()), reachable: true,
+                    status: if recv.is_some() { "ok" } else { "partial" }.into(),
+                    send_mbps: Some(send), recv_mbps: recv, retransmit_pct: loss,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let v = evaluate(&report);
+            assert_eq!(v.scorecard.network.grade.as_str(), grade, "{engine} {send}/{recv:?} {loss:?}");
+        }
+    }
+}
+
+#[test]
 fn network_grades_distinguish_egress_quality_and_coverage() {
     use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe};
 
@@ -659,7 +685,9 @@ fn local_load_never_overrides_steal_or_cgroup_evidence() {
             ..Default::default()
         };
         let v = evaluate(&report);
-        assert_eq!(v.watches.iter().any(|s| s.contains("Local background load")), local);
+        let warned = v.warnings.iter().any(|s| s.contains("local background load"));
+        assert_eq!(warned, local && idle >= 15.0);
+        assert_eq!(v.watches.iter().any(|s| s.contains("Local background load")), local && !warned);
         assert_eq!(v.final_title.contains("Local background load"), local);
         assert_eq!(v.recommended_uses.contains("retest when idle"), local);
         if local {

@@ -76,8 +76,6 @@ STATUS_RANK = {"ok": 0, "partial": 1, "busy": 2}
 
 def healthy_manifest(catalog, assessment):
     """Reorder the canonical endpoints without copying observations into the manifest."""
-    from jsonschema import Draft7Validator, FormatChecker
-
     groups = {}
     for node, result in zip(catalog, assessment["mirrors"], strict=True):
         groups.setdefault(node["region"], []).append((node, result["status"]))
@@ -93,16 +91,27 @@ def healthy_manifest(catalog, assessment):
             selected.extend(node for node, _ in group)
             degraded.append(region)
     manifest = {"version": 1, "nodes": selected}
+    validate_public_manifest(manifest)
+    return manifest, degraded
+
+
+def validate_public_manifest(manifest, *, allow_other_protocols=False):
+    from jsonschema import Draft7Validator, FormatChecker
+
     schema = Path(__file__).resolve().parents[1] / "schema/net-manifest-v1.schema.json"
     Draft7Validator(json.loads(schema.read_text(encoding="utf-8")),
                     format_checker=FormatChecker()).validate(manifest)
     seen = set()
-    for node in selected:
+    for node in manifest["nodes"]:
+        if node["protocol"] != "iperf3":
+            if allow_other_protocols:
+                continue
+            raise ValueError("expected a public iperf3 pool")
         host = node["host"].removesuffix(".").lower()
         labels = host.split(".")
         port = node.get("port", 5201)
         key = (node["region"], host, port)
-        if (node["protocol"] != "iperf3" or "url" in node or "upload_url" in node
+        if ("url" in node or "upload_url" in node
                 or len(labels) < 2 or not any(c.isalpha() for c in labels[-1])
                 or labels[-1] in {"localhost", "local", "internal", "lan"}
                 or host.endswith(".home.arpa")
@@ -111,7 +120,6 @@ def healthy_manifest(catalog, assessment):
                 or (node.get("ipv4") is False and node.get("ipv6") is False)):
             raise ValueError("invalid public iperf3 pool in net-catalog")
         seen.add(key)
-    return manifest, degraded
 
 
 def manifest_changed(previous, current):

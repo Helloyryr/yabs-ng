@@ -1,12 +1,13 @@
 """Check the additional workload and artifact guarantees of Linux CI."""
 import argparse
+import math
 from html.parser import HTMLParser
 from pathlib import Path
 import re
 import subprocess
 import sys
 
-from verify_report_contract import read_json, require
+from verify_report_contract import calibrated_v3_contract, read_json, require
 
 
 class OfflineHtml(HTMLParser):
@@ -60,6 +61,17 @@ def verify_full(out):
     require((out / "full.md").read_text(encoding="utf-8").strip(), "Markdown report is empty")
 
 
+def verify_constrained_memory(memory):
+    require(memory and (memory.get("method") or memory.get("skipped_reason")), "missing low-RAM outcome")
+    if method := memory.get("method"):
+        require(method["allocation_budget_bytes"] <= 32 * 1024**2
+                and 2 * method["bytes_per_bandwidth_array"] <= method["allocation_budget_bytes"]
+                and not method.get("pmd_alignment_bytes")
+                and all(sample["working_set_bytes"] <= method["allocation_budget_bytes"]
+                        and sample["thp_advice"].get("value") is not True for sample in method["latency"]),
+                "low-RAM memory benchmark exceeded its working set or requested huge pages")
+
+
 def verify_constrained(out):
     data = report_contract(out, "lowram")
     events = dict(line.split() for line in (out / "lowram.memory-events").read_text().splitlines())
@@ -80,9 +92,26 @@ def verify_constrained(out):
     scaled = profile and profile.get("low_ram_scaled_from_mib") == 1024 and 0 < profile["actual_mib"] <= 256
     skipped = preflight["skip_disk"] and not disk["blocks"] and disk["skipped_reason"]
     require(scaled or skipped, "low-RAM disk workload was neither reduced nor safely skipped")
+    verify_constrained_memory(data["memory"])
     require(data["system"]["cgroup_cpu_quota"] == 1.0, "expected a measured one-CPU quota")
     require(data["stability"]["cgroup_throttled_pct"]["state"] == "measured",
             "quota throttling should be measured, including a real zero")
+
+
+def verify_arm64_cpu(data):
+    calibrated_v3_contract(data)
+    cpu = data["cpu"]
+    require(cpu["method"]["native_kernel"] == "neon" and
+            cpu["score_label"].split(" · ")[-1] in ("NEON", "NEON+DotProd"),
+            "incorrect FP32 dispatch or ISA label")
+    for phase in ("single", "multi"):
+        for pillar in ("int", "fp", "ai"):
+            score = cpu["subscores"].get(f"{pillar}_{phase}", 0)
+            require(math.isfinite(score) and score > 0, f"invalid {pillar} {phase} subscore")
+        for kernel in cpu["kernels"]:
+            rate = kernel.get(f"{phase}_ops_per_sec", 0)
+            require(math.isfinite(rate) and rate > 0 and kernel[f"{phase}_round_ops_per_sec"],
+                    f"incomplete {phase} throughput for {kernel['id']}")
 
 
 def verify_arm64(out):
@@ -94,7 +123,7 @@ def verify_arm64(out):
         data = report_contract(out, name, "--native-kernel", "neon")
         require(data["system"]["arch"] == "aarch64" and data["system"]["cpu"]["neon_supported"],
                 f"{name}: ARM64 feature flags missing")
-        require(data["cpu"]["method"]["native_kernel"] == "neon", f"{name}: incorrect FP32 dispatch")
+        verify_arm64_cpu(data)
         disk = data["disk"]
         if name == "arm64-quick":
             require(disk["blocks"] and not disk["skipped_reason"]
@@ -102,7 +131,7 @@ def verify_arm64(out):
                     f"{name}: ARM64 native disk path did not complete")
         else:
             require(data["memory"] is None and not disk["blocks"], f"{name}: requested skips were ignored")
-    print("ARM64 FP32 dispatch: NEON")
+    print("ARM64 NEON verified in Quick and Audit, including eight kernels and all six Native v3 subscores")
 
 
 def verify_disk_safety(out):

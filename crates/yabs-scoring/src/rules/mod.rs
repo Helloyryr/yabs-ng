@@ -54,6 +54,7 @@ pub struct RatingContext<'a> {
     pub net_unverified: bool,
     pub net_handshake_observed: bool,
     pub net_throughput_used: bool,
+    pub net_has_bidirectional_50m: bool,
     pub net_best_path_mbps: Option<f64>,
     pub net_http_only: Option<HttpOnlyCoverage>,
     pub net_dual_stack_regional_coverage: Option<(NetworkIpFamily, bool)>,

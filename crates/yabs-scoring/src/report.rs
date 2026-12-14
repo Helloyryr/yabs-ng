@@ -228,6 +228,10 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         net_throughput_used: net_res.has_throughput(),
         net_unverified: net_res.unverified == Some(true) && (net_busy_pools == 0 || net_failed_nodes > 0),
         net_handshake_observed: net_res.nodes.iter().any(NetworkNodeProbe::has_tcp_rtt),
+        net_has_bidirectional_50m: tested().any(|node| {
+            [node.send_mbps, node.recv_mbps].into_iter()
+                .all(|rate| usable_rate(rate).is_some_and(|r| r >= NET_SLOW_REGIONAL_MBPS))
+        }),
         net_best_path_mbps,
         net_http_only,
         net_dual_stack_regional_coverage: dual_stack_regional_coverage(net_res),

@@ -730,14 +730,14 @@ jobs:
           path: dist/
           retention-days: 7
 
-      - name: Validate native ARM64 hardware discovery, workloads and CPU dispatch
+      - name: Validate ARM64 discovery, workloads and Native v3 NEON subscores
         shell: bash
         run: |
           set -euo pipefail
           chmod +x dist/yabs-ng-aarch64-unknown-linux-musl
           out="$RUNNER_TEMP/aarch64-linux-smoke"
           sh ops/run_linux_e2e.sh arm64 "$PWD/dist/yabs-ng-aarch64-unknown-linux-musl" "$out"
-          /usr/bin/python3 ops/verify_linux_e2e.py arm64 "$out"
+          /usr/bin/python3 ops/verify_linux_e2e.py arm64 "$out" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: aarch64-linux-smoke

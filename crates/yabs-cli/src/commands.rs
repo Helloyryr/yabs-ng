@@ -180,6 +180,7 @@ pub fn run_demo_verdict() -> ExitCode {
         net_unverified: false,
         net_handshake_observed: true,
         net_throughput_used: false,
+        net_has_bidirectional_50m: false,
         net_best_path_mbps: None,
         net_http_only: None,
         net_dual_stack_regional_coverage: None,

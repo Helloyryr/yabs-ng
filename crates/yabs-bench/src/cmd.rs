@@ -101,14 +101,18 @@ pub struct TempDirGuard {
 
 impl TempDirGuard {
     pub fn new(prefix: &str) -> io::Result<Self> {
+        Self::new_in(prefix, candidate_exec_bases(), is_mounted_noexec)
+    }
+
+    fn new_in(prefix: &str, bases: Vec<PathBuf>, noexec: impl Fn(&Path) -> bool) -> io::Result<Self> {
         let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir_name = format!("{prefix}-{}-{seq}", std::process::id());
 
-        for base in candidate_exec_bases() {
+        for base in bases {
             if fs::create_dir_all(&base).is_err() {
                 continue;
             }
-            if is_mounted_noexec(&base) {
+            if noexec(&base) {
                 continue;
             }
             let cand = base.join(&dir_name);
@@ -483,6 +487,22 @@ mod tests {
     use super::*;
     use flate2::write::GzEncoder;
     use flate2::Compression;
+
+    #[test]
+    fn noexec_base_falls_back_or_fails_closed() {
+        let guard = TempDirGuard::new("yabs-noexec").unwrap();
+        let blocked = guard.path().join("blocked");
+        let allowed = guard.path().join("allowed");
+        let bases = vec![blocked.clone(), allowed.clone()];
+        let temp = TempDirGuard::new_in("tool", bases.clone(), |p| p == blocked).unwrap();
+        assert_eq!(temp.path().parent(), Some(allowed.as_path()));
+        assert!(verify_dir_executable(temp.path()));
+        assert_eq!(fs::read_dir(&blocked).unwrap().count(), 0);
+        drop(temp);
+        let error = TempDirGuard::new_in("tool", bases, |_| true).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read_dir(allowed).unwrap().count(), 0);
+    }
 
     #[test]
     fn temp_dir_guard_finds_executable_dir_and_cleans_up() {
