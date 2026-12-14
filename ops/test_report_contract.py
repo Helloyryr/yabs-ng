@@ -120,6 +120,19 @@ class WriterContractTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "complete rounds"):
             native_cpu_contract(self.report)
 
+    def test_constrained_memory_contract(self):
+        from verify_linux_e2e import verify_constrained_memory
+        sample = dict(working_set_bytes=32 << 20, thp_advice={"state": "unavailable"})
+        method = dict(allocation_budget_bytes=32 << 20, bytes_per_bandwidth_array=16 << 20,
+                      latency=[sample])
+        verify_constrained_memory(dict(method=method))
+        verify_constrained_memory(dict(skipped_reason="Insufficient memory"))
+        for change in [dict(allocation_budget_bytes=33 << 20), dict(pmd_alignment_bytes=2 << 20),
+                       dict(bytes_per_bandwidth_array=17 << 20),
+                       dict(latency=[dict(sample, thp_advice={"state": "measured", "value": True})])]:
+            with self.assertRaises(ValueError):
+                verify_constrained_memory(dict(method={**method, **change}))
+
     def test_native_v3_ai_fields_order_and_sliced_telemetry(self):
         from calibrate_cpu_v3 import KERNEL_CATEGORIES, KERNEL_IDS
         from verify_report_contract import native_cpu_contract
@@ -146,6 +159,24 @@ class WriterContractTest(unittest.TestCase):
         validator.validate(report)
         check_declared_fields(report, self.schema)
         native_cpu_contract(report)
+        from verify_linux_e2e import verify_arm64_cpu
+        arm = copy.deepcopy(report)
+        native = arm["cpu"]
+        native.update(score_scale="native_index", score_label="Native v3 · 50/30/20 · NEON+DotProd")
+        native["method"]["native_kernel"] = "neon"
+        for kernel in native["kernels"]:
+            kernel["multi_ops_per_sec"] = 2048
+        verify_arm64_cpu(arm)
+        for obj, key, invalid in [(native["method"], "native_kernel", "scalar"),
+                                  (native, "score_label", "Native v3 · 50/30/20 · Scalar"),
+                                  (native["subscores"], "fp_multi", 0),
+                                  (native["subscores"], "ai_multi", 0),
+                                  (native["kernels"][7], "single_ops_per_sec", 0)]:
+            original = obj[key]
+            obj[key] = invalid
+            with self.assertRaises(ValueError):
+                verify_arm64_cpu(arm)
+            obj[key] = original
         for backend in ("avx2_fma_vnni", "avx512_vnni"):
             cpu["method"]["native_kernel"] = backend
             validator.validate(report)

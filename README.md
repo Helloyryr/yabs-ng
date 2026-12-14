@@ -109,6 +109,7 @@ yabs-ng run --max-duration 45 --disk-size 128
    - 启用区域 `iperf3` 测速且预算充足时，CLI 静默拉取 GitHub 巡检发布的区域镜像清单，最多等待 1.5 秒、读取 64 KiB。拉取或校验失败时使用内置镜像。可用 `--no-remote-manifest` 或 `YABS_NO_REMOTE_MANIFEST=1` 关闭自动拉取，或用 `YABS_NET_MANIFEST_URL` 指定其他 HTTPS 清单。显式 `--net-manifest` 优先。`--offline` 不发起任何网络请求。Audit 与 JSON 记录区域测速采用的清单来源。区域公益镜像全部不可达且 Cloudflare 双向测速健康时，评级仅作区域备注。
    - 使用 `iperf3` 时默认尝试所有配置区域。可用 `--reduce-net` 缩减覆盖，或用 `--net-manifest <本地JSON或HTTPS>` 指定其他节点。每个区域按同区镜像顺序容错，单区域最多 30 秒，网络阶段最多 60 秒。占线时轮换端口，不可达或超时则切换镜像。传输每方向至少 2 秒，保留 3.5 秒控制和收尾时间，RTT 达到 100ms 时保留 4.5 秒。全部候选均明确占线时标记 `busy`，评级仅作备注。
    - `yabs-ng net-catalog` 可离线导出内置清单。自定义 `iperf3` 节点可通过 `port` 和可选 `port_max` 指定端口池，明确占线时最多尝试三个端口。定时巡检从同一清单检查全部镜像并保留 30 天的 JSON 结果。
+   - 每 6 小时另行检查已发布清单的 TCP 与 iperf3 控制握手。使用 Python 3.10+ 和 `jsonschema` 运行 `python3 ops/manifest_health.py --json-out report.json --filtered-out candidate.json`。可用 `--manifest catalog.json --dry-run` 离线检查本地清单，用 `--previous previous.json` 延续失败计数。忙率为占线回复占有效握手回复的比例。连续两次不可用会在 Actions 摘要中告警。候选文件仅含 iperf3 节点，整区不可用时保留原池，不自动发布。
 6. **综合评级与落地建议（`VERDICT`）**
    - 给出 `CPU / MEM / DISK / NET` 四维等级（`S+ Apex`、`S Flagship`、`A High-End`、`B Upper Mid-Range`、`C Mid-Range`、`D Entry-Level`、`F Constrained`）及健康态（`PASS` / `WATCH` / `WARN` / `SKIP`）。
    - 只要检测到活跃超售争抢、高测量方差或存储严重尾延迟，立即动态降级并给出明确的生产部署建议。

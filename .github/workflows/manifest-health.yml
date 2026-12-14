@@ -1,0 +1,48 @@
+name: Published manifest health
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 */6 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manifest-health-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore the previous observation and save this run on success
+        uses: actions/cache@v4
+        with:
+          path: manifest-health/report.json
+          key: manifest-health-v1-${{ github.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            manifest-health-v1-${{ github.ref }}-
+      - name: Validate and check the published control endpoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install 'jsonschema>=4,<5'
+          mkdir -p manifest-health
+          report=manifest-health/report.json
+          previous=()
+          if [[ -f "$report" ]]; then
+            previous=(--previous "$report")
+          fi
+          python3 ops/manifest_health.py "${previous[@]}" --json-out "$report" \
+            --filtered-out manifest-health/candidate.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: manifest-health
+          path: manifest-health/
+          if-no-files-found: error
+          retention-days: 30

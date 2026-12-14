@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+const PREFLIGHT_TIME: Duration = Duration::from_millis(500);
 const SYSTEM_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 const INSTALL_LIMIT: Duration = Duration::from_secs(60);
 const MIN_INSTALL_TIME: Duration = Duration::from_secs(10);
@@ -217,7 +218,7 @@ impl Privilege {
         if !run_quiet(
             probe,
             None,
-            deadline.min(Instant::now() + Duration::from_secs(2)),
+            deadline.min(Instant::now() + PREFLIGHT_TIME),
             true,
         ) {
             return Err("no non-interactive installation permission");
@@ -271,7 +272,10 @@ impl Privilege {
                 // The watchdog runs inside sudo so it can terminate the privileged command.
                 let mut command = Command::new(sudo);
                 command.arg("-n").arg(timeout);
-                if !style.add_args(
+                if input.is_some() && matches!(style, WatchdogStyle::Gnu) {
+                    // debconf is local. Keep a privileged watchdog inside the short probe.
+                    command.args(["--kill-after=0.05s", "0.4s"]);
+                } else if !style.add_args(
                     &mut command,
                     deadline.saturating_duration_since(Instant::now()),
                 ) {
@@ -349,7 +353,36 @@ pub(super) fn install_iperf3(window: Duration) -> Result<(PathBuf, &'static str)
     }
 }
 
+fn prepare_apt(
+    privilege: &Privilege,
+    apt: &Path,
+    lookup: impl Fn(&str) -> Option<PathBuf>,
+    deadline: Instant,
+) -> Result<&'static str, &'static str> {
+    // A cached split client has no daemon. Otherwise prove debconf works
+    // before spending the installation budget on network access.
+    let client_available = || lookup("apt-cache").is_some_and(|cache| {
+        let mut command = Command::new(cache);
+        command.args(["show", "--no-all-versions", "iperf3-client"]);
+        run_quiet(command, None, deadline.min(Instant::now() + PREFLIGHT_TIME), true)
+    });
+    let client = client_available();
+    if !client {
+        let seed = lookup("debconf-set-selections")
+            .ok_or("cannot preconfigure iperf3 daemon: debconf-set-selections missing")?;
+        if !privilege.run(&seed, &[], Some(DEBCONF), deadline.min(Instant::now() + PREFLIGHT_TIME)) {
+            return Err("cannot preconfigure iperf3 daemon");
+        }
+    }
+    if !privilege.run(apt, &["update", "-qq", "-o", "Acquire::Retries=0"], None, deadline) {
+        return Err("apt-get update failed or timed out");
+    }
+    Ok(if client || client_available() { "iperf3-client" } else { "iperf3" })
+}
+
 fn install_linux(root: bool, deadline: Instant) -> Result<(PathBuf, &'static str), &'static str> {
+    let install_deadline = deadline - CLEANUP_TIME;
+    let privilege = Privilege::detect(root, install_deadline.min(Instant::now() + PREFLIGHT_TIME))?;
     let release = std::fs::read_to_string("/etc/os-release")
         .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
         .unwrap_or_default();
@@ -372,38 +405,11 @@ fn install_linux(root: bool, deadline: Instant) -> Result<(PathBuf, &'static str
     } else {
         None
     };
-    let install_deadline = deadline - CLEANUP_TIME;
-    let privilege = Privilege::detect(root, install_deadline)?;
-    let mut package = "iperf3";
-
-    if manager == Manager::Apt {
-        if !privilege.run(
-            &program,
-            &["update", "-qq", "-o", "Acquire::Retries=0"],
-            None,
-            install_deadline,
-        ) {
-            return Err("apt-get update failed or timed out");
-        }
-        // New Debian packages split out the client, which needs no daemon setup.
-        if let Some(cache) = system_program("apt-cache") {
-            if privilege.run(
-                &cache,
-                &["show", "--no-all-versions", "iperf3-client"],
-                None,
-                install_deadline,
-            ) {
-                package = "iperf3-client";
-            }
-        }
-        if package == "iperf3" {
-            let seed = system_program("debconf-set-selections")
-                .ok_or("cannot preconfigure iperf3 daemon")?;
-            if !privilege.run(&seed, &[], Some(DEBCONF), install_deadline) {
-                return Err("cannot preconfigure iperf3 daemon");
-            }
-        }
-    }
+    let package = if manager == Manager::Apt {
+        prepare_apt(&privilege, &program, system_program, install_deadline)?
+    } else {
+        "iperf3"
+    };
 
     let install = || privilege.run(&program, &manager.install(package), None, install_deadline);
     let installed = if package == "iperf3-client" {
@@ -722,6 +728,28 @@ mod tests {
             Manager::Apt.install("iperf3-client").last(),
             Some(&"iperf3-client")
         );
+    }
+
+    #[test]
+    fn apt_never_updates_before_local_prerequisites_pass() {
+        let dir = TempDirGuard::new("yabs-apt").unwrap();
+        let root = dir.path();
+        let marker = root.join("updated");
+        let apt = mock_tool(root, "apt", &format!("test \"$1\" = update && touch '{}'", marker.display()));
+        let denied = mock_tool(root, "deny", "exit 1");
+        let success = mock_tool(root, "ok", "exit 0");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        assert!(Privilege::sudo(denied.clone(), success.clone(), success.clone(), &success, deadline).is_err());
+        for seed in [None, Some(denied.clone())] {
+            let lookup = |name: &str| if name == "apt-cache" { Some(denied.clone()) } else { seed.clone() };
+            assert!(prepare_apt(&Privilege::Root, &apt, lookup, deadline).unwrap_err().contains("preconfigure"));
+            assert!(!marker.exists());
+        }
+        for (program, package) in [("debconf-set-selections", "iperf3"), ("apt-cache", "iperf3-client")] {
+            let lookup = |name: &str| (name == program).then(|| success.clone());
+            assert_eq!(prepare_apt(&Privilege::Root, &apt, lookup, deadline), Ok(package));
+            fs::remove_file(&marker).unwrap();
+        }
     }
 
     #[test]

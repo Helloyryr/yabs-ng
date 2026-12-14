@@ -38,6 +38,17 @@ fn memory_budget(available: Option<u64>, page: usize) -> usize {
     budget / page * page
 }
 
+// Latency and bandwidth run sequentially. Neither may exceed this shared cap.
+// None also disables the PMD alignment and MADV_HUGEPAGE request.
+fn working_set_plan(available: Option<u64>, page: usize, pmd: Option<usize>) -> (usize, Option<usize>) {
+    let budget = memory_budget(available, page);
+    if available.is_some_and(|bytes| bytes <= 384 * MIB as u64) {
+        (budget.min(32 * MIB), None)
+    } else {
+        (budget, pmd)
+    }
+}
+
 fn bandwidth_array_bytes(budget: usize, threads: usize, page: usize, target: Option<u64>) -> usize {
     // Each private array can straddle up to two boundary pages. Reserve those
     // pages before choosing the same whole-page payload for every worker.
@@ -198,7 +209,11 @@ fn measure_latency(
         min_latency_ns: latencies[0],
         max_latency_ns: latencies[2],
         transition_ratio: None,
-        thp_advice: storage.advice,
+        thp_advice: if pmd_size.is_none() && pages::pmd_page_size().is_some() {
+            yabs_core::metric::Metric::Unavailable(yabs_core::metric::UnavailReason::NotApplicable)
+        } else {
+            storage.advice
+        },
         thp_pmd_bytes_before,
         thp_pmd_bytes: storage.pmd_bytes(),
     })
@@ -393,8 +408,7 @@ pub fn run_memory_with_updates(
         };
     }
     let page = pages::page_size();
-    let pmd_size = pages::pmd_page_size();
-    let budget = memory_budget(cfg.avail_mem_bytes, page);
+    let (budget, pmd_size) = working_set_plan(cfg.avail_mem_bytes, page, pages::pmd_page_size());
     let threads = cfg.threads.max(1);
     let bandwidth_cpus = if cfg.workload_cpus.is_empty() {
         cfg.available_cpus
@@ -695,6 +709,27 @@ mod tests {
         assert_eq!(points[1].stable_pmd_bytes(), None);
         mark_latency_transitions(&mut points);
         assert_eq!(points[1].transition_ratio, None);
+    }
+
+    #[test]
+    fn extreme_memory_caps_both_phases_and_disables_hugepage_advice() {
+        let limit = 384 * MIB as u64;
+        let pmd = Some(2 * MIB);
+        for page in [4096, 65536] {
+            assert_eq!(working_set_plan(Some(limit), page, pmd), (32 * MIB, None));
+            assert_eq!(working_set_plan(Some(limit + 1), page, pmd), (96 * MIB, pmd));
+        }
+        let result = run_memory_benchmark(&MemBenchConfig {
+            seed: 42, threads: 2, workload_cpus: &[], available_cpus: &[],
+            avail_mem_bytes: Some(limit),
+        });
+        let method = result.method.unwrap();
+        assert_eq!(method.pmd_alignment_bytes, None);
+        assert_eq!(method.allocation_budget_bytes, 32 * MIB as u64);
+        assert!(method.bytes_per_bandwidth_array * 2 <= method.allocation_budget_bytes);
+        assert!(!method.latency.is_empty());
+        assert!(method.latency.iter().all(|s| s.working_set_bytes <= method.allocation_budget_bytes));
+        assert!(method.latency.iter().all(|s| s.thp_advice.value() != Some(true)));
     }
 
     #[test]

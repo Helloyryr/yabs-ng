@@ -75,6 +75,21 @@ fn local_unlimited_cpu_quota_still_obeys_ancestors() {
 }
 
 #[test]
+fn cgroup_v1_strict_fractional_quota_uses_tightest_period_ratio() {
+    let root = TempRoot::new("v1-strict");
+    root.write("proc/self/cgroup", "2:cpu:/worker\n");
+    root.write("sys/fs/cgroup/cpu/cpu.cfs_quota_us", "12500");
+    root.write("sys/fs/cgroup/cpu/cpu.cfs_period_us", "100000");
+    root.write("sys/fs/cgroup/cpu/worker/cpu.cfs_period_us", "200000");
+    for (quota, expected) in [("100000", 0.125), ("12500", 0.0625), ("-1", 0.125)] {
+        root.write("sys/fs/cgroup/cpu/worker/cpu.cfs_quota_us", quota);
+        let snapshot = collect_cgroup_snapshot_from_root(root.path());
+        assert_eq!(snapshot.cpu_quota_cores, Some(expected));
+        assert_eq!(snapshot.cpu_quota_unlimited, Some(false));
+    }
+}
+
+#[test]
 fn cgroup_v2_nested_slice_inherits_strictest_ancestor_and_non_cpu0_cpuset() {
     let root = TempRoot::new("cgv2");
     root.write("sys/fs/cgroup/cgroup.controllers", "cpu memory cpuset io\n");

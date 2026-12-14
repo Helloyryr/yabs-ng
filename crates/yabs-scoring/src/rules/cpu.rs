@@ -45,7 +45,7 @@ pub(super) fn evaluate(
     if ctx.unoptimized_cpu {
         watches.push("CPU score is ungraded because the benchmark build has opt-level=0".into());
     }
-    if ctx.local_load() {
+    if ctx.local_load() && !cpu_warn {
         cpu_watch = true;
         watches.push("Local background load may affect CPU results. Retest when idle.".into());
     }

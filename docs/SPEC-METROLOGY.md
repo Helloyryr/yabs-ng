@@ -110,7 +110,9 @@ first quarter of frequency slices with the median of the final half.
 ## Memory
 
 The effective budget is the lesser of 25% of available RAM and 2 GiB, rounded
-down to the page size. Uncertain headroom uses a small budget. Below 128 MiB of
+down to the page size. At or below 384 MiB of effective available memory,
+the sequential latency and bandwidth stages each use at most 32 MiB and
+do not request transparent huge pages. Uncertain headroom uses a small budget. Below 128 MiB of
 known headroom the bandwidth workload yields InsufficientMemory. Size and
 thread fields describe actual allocations.
 
@@ -194,7 +196,10 @@ Record the higher directional percentage per endpoint as `retransmit_pct`.
 The estimate can exceed 100% because a segment can be retransmitted more than once.
 
 Network throughput uses the best completed path, averaging its upload and
-download. A failed regional route, a regional direction below 50 Mbps, or
+download. In the 50–100 Mbps band a complete path must reach 50 Mbps
+in both directions to earn C. Incomplete coverage, a slow regional path
+or severe retransmissions keep a small port at D.
+A failed regional route, a regional direction below 50 Mbps, or
 a severe rate (legacy reports: more than 20,000 retransmissions) caps the grade at C. Severe retransmissions
 combined with regional impairment cap it at D. HTTP-only runs cap the grade
 at B and disclose the limits of that coverage in the verdict.

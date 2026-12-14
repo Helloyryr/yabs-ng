@@ -154,7 +154,7 @@ pub fn net_iperf3_grade(
         Grade::A
     } else if basis_mbps >= 250.0 {
         Grade::B
-    } else if basis_mbps >= 80.0 {
+    } else if basis_mbps >= NET_SLOW_REGIONAL_MBPS {
         Grade::C
     } else {
         Grade::D

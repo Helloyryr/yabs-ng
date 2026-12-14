@@ -86,7 +86,12 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
         let severe_retr = ctx.net_retransmission.as_ref().is_some_and(|r| r.severe())
             || ctx.net_max_retransmits.is_some_and(|count| count > NET_RETR_GRADE_LIMIT);
         let impaired_regional_route = ctx.net_failed_regions + ctx.net_slow_regions > 0;
+        // A fast direction must not hide a sub-50 Mbps return path.
+        let impaired_small_port = basis_mbps <= 100.0 && (!ctx.net_has_bidirectional_50m
+            || has_incomplete_region || impaired_regional_route || severe_retr
+            || ctx.net_max_retransmits.is_some_and(|count| count >= NET_RETR_WARN));
         let grade_ceiling = match (severe_retr, impaired_regional_route, ctx.net_http_only.is_some()) {
+            _ if impaired_small_port => Grade::D,
             (true, true, _) => Grade::D,
             (true, _, _) | (_, true, _) => Grade::C,
             (_, _, true) => Grade::B,
