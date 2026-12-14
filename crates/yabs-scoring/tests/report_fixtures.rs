@@ -642,7 +642,8 @@ fn local_load_never_overrides_steal_or_cgroup_evidence() {
     report.system.cpu.logical_cores = 4;
     for (idle, load, steal, throttle, local) in [
         (10.0, 0.0, 0.1, 0.0, true),
-        (0.0, 2.0, 2.9, 1.9, true),
+        (0.0, 2.0, 2.9, 1.9, false),
+        (2.0, 2.0, 2.9, 1.9, true),
         (18.0, 3.0, 0.0, 0.0, true),
         (9.9, 1.99, 0.0, 0.0, false),
         (0.0, 0.0, 5.0, 0.0, false),
@@ -668,6 +669,44 @@ fn local_load_never_overrides_steal_or_cgroup_evidence() {
             assert_eq!(v.scorecard.cpu.health, HealthStatus::Warn);
             assert!(v.final_title.contains("Active CPU contention"));
         }
+    }
+}
+
+#[test]
+fn local_load_requires_current_pressure_when_idle_psi_was_measured() {
+    use yabs_core::{metric::{Metric, UnavailReason}, rating::StabilityTelemetry};
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    report.system.cpu.logical_cores = 4;
+    let idle = |pct| Some(Metric::Measured(pct));
+    let unavailable = Some(Metric::Unavailable(UnavailReason::KernelUnexposed));
+    for (load, baseline, sc, mc, expected) in [
+        // CI #105: a previous container left the one-minute average elevated.
+        (2.71, idle(0.0), 0.1, 2.2, false),
+        (3.57, idle(0.0), 0.1, 4.4, false),
+        (2.40, idle(0.5), 0.1, 12.0, true),
+        (2.00, idle(1.9), 4.9, 4.9, false),
+        (2.00, idle(2.0), 0.0, 0.0, true),
+        (2.00, idle(0.0), 5.0, 0.0, true),
+        (2.00, idle(0.0), 0.0, 5.0, true),
+        (1.99, idle(0.0), 5.0, 5.0, false),
+        (2.00, unavailable, 0.0, 0.0, true),
+        (1.99, unavailable, 0.0, 0.0, false),
+        (2.00, None, 0.0, 0.0, true),
+    ] {
+        report.system.load_avg = Some([load, 0.0, 0.0]);
+        report.stability = StabilityTelemetry {
+            idle_cpu_psi_pct: baseline,
+            single_core_cpu_psi_pct: idle(sc),
+            multi_core_cpu_psi_pct: idle(mc),
+            avg_steal_pct: Metric::Measured(0.0),
+            cgroup_throttled_pct: Metric::Measured(0.0),
+            ..Default::default()
+        };
+        let v = evaluate(&report);
+        let case = format!("load={load}, idle={baseline:?}, sc={sc}, mc={mc}");
+        assert_eq!(v.watches.iter().any(|s| s.contains("Local background load")), expected, "{case}");
+        assert_eq!(v.final_title.contains("Local background load"), expected, "{case}");
+        assert_eq!(v.recommended_uses.contains("retest when idle"), expected, "{case}");
     }
 }
 

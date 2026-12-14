@@ -167,8 +167,11 @@ idle, applicable single-core PSI, multi-core CV and sustained floor support
 that interpretation. CPU contention still considers independent steal and
 cgroup throttling. Missing phase evidence leaves attribution unknown.
 
-Idle PSI ≥ 10% or one-minute load ≥ 0.5 per logical CPU suggests background
-load when measured steal is below 3% and no cgroup throttling ≥ 2% is observed.
+Attribute possible local background load only when measured steal is below 3%
+and no cgroup throttling ≥ 2% is observed. Idle CPU PSI ≥ 10% suffices on its
+own. A one-minute load ≥ 0.5 per logical CPU can persist after an earlier run,
+so it also requires idle PSI ≥ 2%, single-core PSI ≥ 5% or multi-core PSI ≥ 5%.
+If idle PSI is unavailable, use the load threshold alone as a fallback.
 Retest when idle. Independent warning thresholds still apply.
 
 When slow storage, limited space or low RAM reduces the test file to 256 MiB
