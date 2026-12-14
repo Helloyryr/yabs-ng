@@ -745,8 +745,15 @@ mod tests {
             assert!(prepare_apt(&Privilege::Root, &apt, lookup, deadline).unwrap_err().contains("preconfigure"));
             assert!(!marker.exists());
         }
-        for (program, package) in [("debconf-set-selections", "iperf3"), ("apt-cache", "iperf3-client")] {
-            let lookup = |name: &str| (name == program).then(|| success.clone());
+        // Like real debconf, consume stdin before exiting so the parent cannot
+        // race a closed pipe while writing the selection.
+        let seed = mock_tool(root, "seed", r#"read -r selection
+test "$selection" = 'iperf3 iperf3/start_daemon boolean false'"#);
+        for (program, tool, package) in [
+            ("debconf-set-selections", seed, "iperf3"),
+            ("apt-cache", success, "iperf3-client"),
+        ] {
+            let lookup = |name: &str| (name == program).then(|| tool.clone());
             assert_eq!(prepare_apt(&Privilege::Root, &apt, lookup, deadline), Ok(package));
             fs::remove_file(&marker).unwrap();
         }

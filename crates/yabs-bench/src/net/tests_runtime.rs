@@ -213,17 +213,31 @@ fn mock_source_on(listener: TcpListener, provider: &str, down: u16, up: Option<u
     }, server)
 }
 
+// An ephemeral IPv6 port can already be occupied on IPv4. Reserve both
+// listeners before starting either server or the measurement clock.
+fn dual_stack_listeners() -> Option<(TcpListener, TcpListener)> {
+    let mut retries = 15;
+    loop {
+        let ipv6 = match TcpListener::bind(("::1", 0)) {
+            Ok(listener) => listener,
+            Err(error) if matches!(error.raw_os_error(), Some(libc::EAFNOSUPPORT | libc::EADDRNOTAVAIL)) => return None,
+            Err(error) => panic!("IPv6 mock listener: {error}"),
+        };
+        match TcpListener::bind(("127.0.0.1", ipv6.local_addr().unwrap().port())) {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && retries > 0 => retries -= 1,
+            Err(e) => panic!("IPv4 mock listener: {e}"),
+            Ok(ipv4) => return Some((ipv6, ipv4)),
+        }
+    }
+}
+
 #[test]
 fn dual_stack_http_probes_keep_both_labels_and_cut_off_a_stalled_peer() {
     for stall in [false, true] {
-        let ipv6 = match TcpListener::bind(("::1", 0)) {
-            Ok(listener) => listener,
-            Err(error) if matches!(error.raw_os_error(), Some(libc::EAFNOSUPPORT | libc::EADDRNOTAVAIL)) => return,
-            Err(error) => panic!("IPv6 mock listener: {error}"),
-        };
+        let Some((ipv6, ipv4)) = dual_stack_listeners() else { return };
         let address_v6 = ipv6.local_addr().unwrap();
-        let ipv4 = TcpListener::bind(("127.0.0.1", address_v6.port())).unwrap();
         let address_v4 = ipv4.local_addr().unwrap();
+        assert_eq!(address_v4.port(), address_v6.port());
         let (mut node, server_v4) = mock_source_on(ipv4, "Cloudflare (anycast)", 200, Some(200));
         let (server_v6, stalled) = if stall {
             // A listener that never reads can accept the TCP handshake but
@@ -389,12 +403,25 @@ printf '%s\n' '{"end":{"sum_sent":{"bits_per_second":430000000}}}'
     assert_eq!(json["recv_failure"], "busy");
 }
 
+fn remaining_pool_ports(start: u16, size: u16) -> Option<impl Iterator<Item = u16>> {
+    let end = start.checked_add(size.checked_sub(1)?)?;
+    // The first listener is already bound, possibly at u16::MAX.
+    Some((start..=end).skip(1))
+}
+
+#[test]
+fn port_pool_accepts_a_single_last_port_without_wrapping() {
+    assert_eq!(remaining_pool_ports(65535, 1).unwrap().count(), 0);
+    assert!(remaining_pool_ports(65535, 2).is_none());
+    assert!(remaining_pool_ports(65533, 3).unwrap().eq([65534, 65535]));
+}
+
 fn test_port_pool(size: u16) -> Vec<TcpListener> {
     for _ in 0..100 {
         let first = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let start = first.local_addr().unwrap().port();
-        if let Some(end) = start.checked_add(size - 1) {
-            if let Ok(rest) = (start + 1..=end)
+        if let Some(ports) = remaining_pool_ports(start, size) {
+            if let Ok(rest) = ports
                 .map(|port| TcpListener::bind(("127.0.0.1", port)))
                 .collect::<std::io::Result<Vec<_>>>()
             {

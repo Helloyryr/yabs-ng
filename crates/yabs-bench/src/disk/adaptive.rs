@@ -75,7 +75,7 @@ pub fn probe_storage(workdir: &Path, seed: u64) -> DiskEstimate {
         return DiskEstimate::default();
     }
     let probe = workdir.join("probe.bin");
-    let result = do_probe(&probe, seed, open_direct_rw, |file, buf, offset, _| {
+    let result = do_probe(&probe, seed, Instant::now, open_direct_rw, |file, buf, offset, _| {
         read_exact_at(file, buf, offset)
     }).unwrap_or_default();
     let _ = std::fs::remove_file(probe);
@@ -85,6 +85,7 @@ pub fn probe_storage(workdir: &Path, seed: u64) -> DiskEstimate {
 fn do_probe(
     path: &Path,
     seed: u64,
+    now: impl Fn() -> Instant,
     open: impl FnOnce(&Path) -> std::io::Result<(File, bool)>,
     mut read_at: impl FnMut(&File, &mut [u8], u64, bool) -> std::io::Result<()>,
 ) -> std::io::Result<DiskEstimate> {
@@ -92,12 +93,11 @@ fn do_probe(
     let mut rng = ChaCha8Rng::new(seed, 0x0D15_C500);
     let mut buf = AlignedBuf::new(64 * 1024);
     rng.fill_bytes(&mut buf);
-    let started = Instant::now();
+    let started = now();
     let write_cutoff = started + Duration::from_millis(300);
-    let end = started + Duration::from_millis(455);
     let mut bytes = 0_u64;
     for _ in 0..64 {
-        if is_aborted() || Instant::now() >= write_cutoff {
+        if is_aborted() || (bytes > 0 && now() >= write_cutoff) {
             break;
         }
         file.write_all(&buf)?;
@@ -105,21 +105,23 @@ fn do_probe(
     }
     file.sync_data()?;
     let write_mbps =
-        (bytes > 0).then(|| bytes as f64 / started.elapsed().as_secs_f64().max(1e-6) / 1e6);
+        (bytes > 0).then(|| bytes as f64 / (now() - started).as_secs_f64().max(1e-6) / 1e6);
     drop(file);
-    let read_started = Instant::now();
-    let (_, direct, reads) = retry_buffered_io(path, open(path)?, |reader, direct| {
+    let (_, direct, (reads, elapsed)) = retry_buffered_io(path, open(path)?, |reader, direct| {
+        // Neither a slow sync nor a rejected direct read consumes this attempt's window.
+        let read_started = now();
+        let read_end = read_started + Duration::from_millis(150);
         let mut reads = 0_u64;
-        while bytes >= 4096 && !is_aborted() && Instant::now() < end {
+        while bytes >= 4096 && !is_aborted() && (reads == 0 || now() < read_end) {
             let offset = (rng.next_u64() % (bytes / 4096)) * 4096;
             read_at(reader, &mut buf[..4096], offset, direct)?;
             reads += 1;
         }
-        Ok(reads)
+        Ok((reads, now() - read_started))
     })?;
     // Cache hits cannot size a physical-disk workload.
     let read_iops = (direct && reads > 0)
-        .then(|| reads as f64 / read_started.elapsed().as_secs_f64().max(1e-6));
+        .then(|| reads as f64 / elapsed.as_secs_f64().max(1e-6));
     Ok(DiskEstimate {
         write_mbps,
         read_iops,
@@ -164,7 +166,7 @@ mod tests {
         let path = work.path().join("probe.bin");
         let mut rejected = 0;
         let mut buffered_reads = 0;
-        let estimate = do_probe(&path, 7, |path| Ok((File::open(path)?, true)), |file, buf, offset, direct| {
+        let estimate = do_probe(&path, 7, Instant::now, |path| Ok((File::open(path)?, true)), |file, buf, offset, direct| {
             if direct {
                 rejected += 1;
                 Err(std::io::Error::from_raw_os_error(libc::EINVAL))
@@ -178,5 +180,39 @@ mod tests {
         assert!(estimate.write_mbps.is_some_and(|value| value > 0.0));
         assert_eq!(estimate.read_iops, None);
         assert_eq!(select_profile(estimate, 256, false, false, 4096).speed_class, "unverified");
+    }
+
+    #[test]
+    fn slow_sync_and_preemption_cannot_starve_either_read_attempt() {
+        let work = super::super::DiskWorkdir::new(&std::env::temp_dir()).unwrap();
+        for reject_direct in [false, true] {
+            let path = work.path().join(format!("slow-{reject_direct}"));
+            // Each clock observation is 500 ms apart, longer than even the old
+            // combined deadline. No real sleeps or scheduler assumptions.
+            let clock = std::cell::Cell::new(Instant::now());
+            let now = || clock.replace(clock.get() + Duration::from_millis(500));
+            let mut attempts = Vec::new();
+            let estimate = do_probe(
+                &path, 7, now,
+                |path| Ok((File::open(path)?, true)),
+                |file, buf, offset, direct| {
+                    attempts.push(direct);
+                    if direct && reject_direct {
+                        return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
+                    }
+                    read_exact_at(file, buf, offset)
+                },
+            ).unwrap();
+            assert_eq!(path.metadata().unwrap().len(), 64 * 1024);
+            assert_eq!(estimate.write_mbps, Some(65536.0 / 1e6));
+            if reject_direct {
+                assert_eq!(attempts, [true, false]);
+                assert_eq!(estimate.read_iops, None);
+            } else {
+                assert_eq!(attempts, [true]);
+                // One read over 1 s, excluding the 1 s write/sync window.
+                assert_eq!(estimate.read_iops, Some(1.0));
+            }
+        }
     }
 }
