@@ -134,7 +134,7 @@ impl ChildGroup {
 
     fn start(command: &mut Command, supervised_tool: bool) -> io::Result<Self> {
         enable_child_reaping();
-        let child = command.spawn()?;
+        let child = super::retry_text_busy(|| command.spawn())?;
         let group = child.id() as i32;
         lock(&CHILD_GROUPS).insert(group);
         Ok(Self { child: Some(child), group, supervised_tool })

@@ -195,36 +195,46 @@ fn is_mounted_noexec(_path: &Path) -> bool {
     false
 }
 
+// A concurrent fork can temporarily inherit the writer until exec closes it.
+// Retry only failed launches, never a child's exit or a permission error.
+fn retry_text_busy<T>(mut launch: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for delay in [5, 10, 15, 20, 20] {
+        match launch() {
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                thread::sleep(Duration::from_millis(delay));
+            }
+            result => return result,
+        }
+    }
+    launch()
+}
+
+fn command_succeeds(command: &mut Command) -> bool {
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    retry_text_busy(|| command.spawn())
+        .and_then(|mut child| child.wait())
+        .is_ok_and(|status| status.success())
+}
+
 /// 实测目标目录是否允许创建并执行脚本，同时识别 noexec 挂载与 SELinux 拒绝执行策略
 fn verify_dir_executable(dir: &Path) -> bool {
-    let probe = dir.join(".yabs-exec-probe");
-    if fs::write(&probe, b"#!/bin/sh\nexit 0\n").is_err() {
+    use std::io::Write;
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let probe = dir.join(format!(".yabs-exec-probe-{}-{seq}", std::process::id()));
+    let Ok(mut file) = File::create_new(&probe) else {
         return false;
-    }
-    let ok = if fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).is_err() {
-        false
-    } else if Path::new("/bin/sh").exists() {
-        Command::new(&probe)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    } else {
-        true
     };
+    let ready = file.write_all(b"#!/bin/sh\nexit 0\n")
+        .and_then(|()| file.set_permissions(fs::Permissions::from_mode(0o700)));
+    drop(file);
+    let ok = ready.is_ok() && (!Path::new("/bin/sh").exists()
+        || command_succeeds(&mut Command::new(&probe)));
     let _ = fs::remove_file(&probe);
     ok
 }
 
 pub fn command_exists(program: &str) -> bool {
-    Command::new(program)
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    command_succeeds(Command::new(program).arg("--version"))
 }
 
 pub fn which_program(program: &str) -> Option<PathBuf> {
@@ -487,6 +497,73 @@ mod tests {
     use super::*;
     use flate2::write::GzEncoder;
     use flate2::Compression;
+
+    #[test]
+    fn transient_text_busy_retries_until_launch_succeeds() {
+        let mut attempts = 0;
+        let result = retry_text_busy(|| {
+            attempts += 1;
+            if attempts < 3 {
+                Err(io::Error::from_raw_os_error(libc::ETXTBSY))
+            } else {
+                Ok(42)
+            }
+        });
+        assert_eq!(result.unwrap(), 42);
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn persistent_text_busy_is_bounded_and_permission_errors_are_final() {
+        for (code, limit) in [(libc::ETXTBSY, 6), (libc::EACCES, 1), (libc::EPERM, 1)] {
+            let mut attempts = 0;
+            let result: io::Result<()> = retry_text_busy(|| {
+                attempts += 1;
+                Err(io::Error::from_raw_os_error(code))
+            });
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(code));
+            assert_eq!(attempts, limit);
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_exec_recovers_after_the_last_writer_closes() {
+        let guard = TempDirGuard::new("yabs-writer").unwrap();
+        let path = guard.path().join("sh");
+        fs::copy("/bin/sh", &path).unwrap();
+        let mut writer = Some(fs::OpenOptions::new().write(true).open(&path).unwrap());
+        let mut command = Command::new(&path);
+        command.args(["-c", "exit 0"]);
+        let mut child = retry_text_busy(|| {
+            let result = command.spawn();
+            if let Some(file) = writer.take() {
+                assert_eq!(result.as_ref().unwrap_err().raw_os_error(), Some(libc::ETXTBSY));
+                drop(file);
+            }
+            result
+        }).unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn concurrent_probes_in_one_directory_only_remove_their_own_files() {
+        let guard = TempDirGuard::new("yabs-parallel-probes").unwrap();
+        let dir = guard.path();
+        let sentinel = dir.join(".yabs-exec-probe");
+        fs::write(&sentinel, "untouched").unwrap();
+        let start = std::sync::Barrier::new(16);
+        thread::scope(|scope| {
+            for _ in 0..16 {
+                scope.spawn(|| {
+                    start.wait();
+                    assert!(verify_dir_executable(dir));
+                });
+            }
+        });
+        assert_eq!(fs::read_to_string(sentinel).unwrap(), "untouched");
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+    }
 
     #[test]
     fn noexec_base_falls_back_or_fails_closed() {
