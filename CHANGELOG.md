@@ -1,5 +1,12 @@
 # 更新日志
 
+## v0.14.0
+
+- 新增 `ops/manifest_health.py` 和 `manifest-health.yml`，每 6 小时通过 ESnet iperf3 控制协议握手巡检已发布的镜像。分别记录 IPv4、IPv6 可达性和端口忙率，连续两次不可用时告警。
+- Linux 自动安装 iperf3 前先检查 root 或免密 sudo 权限。Debian 和 Ubuntu 需要安装带守护进程的包时，先确认能完成非交互预配置，避免在无法安装时仍耗费数十秒更新 APT 索引。
+- 可用内存为 128–384 MiB 时，内存测试工作集上限为 32 MiB，不主动请求透明大页。双向均达到 50 Mbps 的健康小带宽链路在 50–100 Mbps 区间评为 C 级。本机后台负载已触发 Warning 时，不再重复显示同义 Watch。
+- 强化 `aarch64-linux-smoke`，校验 Native v3 的 NEON / NEON+DotProd 派发、8 个内核和 6 项子分。补充 cgroup v1 严格 CPU 配额、`noexec` 临时目录回退和 256 MiB 受限容器的回归检查。
+
 ## v0.13.1
 
 - 磁盘测试因慢盘、空间不足或低内存缩容至 256 MiB 及以下时，报告注明实际大小、缩容原因及宿主缓存对大块吞吐的潜在影响。
