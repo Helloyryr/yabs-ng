@@ -83,7 +83,8 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
             ambiguous_failures,
             ctx.net_partial_nodes,
         );
-        let severe_retr = ctx.net_max_retransmits.is_some_and(|count| count > NET_RETR_GRADE_LIMIT);
+        let severe_retr = ctx.net_retransmission.as_ref().is_some_and(|r| r.severe())
+            || ctx.net_max_retransmits.is_some_and(|count| count > NET_RETR_GRADE_LIMIT);
         let impaired_regional_route = ctx.net_failed_regions + ctx.net_slow_regions > 0;
         let grade_ceiling = match (severe_retr, impaired_regional_route, ctx.net_http_only.is_some()) {
             (true, true, _) => Grade::D,
@@ -109,6 +110,23 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
                 "{} regional iperf3 endpoint(s) measured below {NET_SLOW_REGIONAL_MBPS:.0} Mbps in at least one direction",
                 ctx.net_slow_regions,
             ));
+        }
+        if let Some(rate) = &ctx.net_retransmission {
+            let pct = rate.pct;
+            if rate.severe() {
+                flags.push("Net Congestion");
+                net_warn = true;
+                warnings.push(format!(
+                    "Estimated TCP retransmission rate {pct:.1}% on an iperf3 path. Possible congestion or packet loss."
+                ));
+            } else if rate.elevated() {
+                net_watch = true;
+                watches.push(format!(
+                    "Estimated TCP retransmission rate {pct:.1}% with healthy throughput. Possible rate shaping (policing)."
+                ));
+            } else if pct > 0.0 {
+                notes.push(format!("Estimated peak TCP retransmission rate {pct:.3}%"));
+            }
         }
         if let Some(max_retr) = ctx.net_max_retransmits {
             if max_retr >= NET_RETR_WARN {

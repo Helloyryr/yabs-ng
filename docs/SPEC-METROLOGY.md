@@ -167,6 +167,13 @@ idle, applicable single-core PSI, multi-core CV and sustained floor support
 that interpretation. CPU contention still considers independent steal and
 cgroup throttling. Missing phase evidence leaves attribution unknown.
 
+Idle PSI ≥ 10% or one-minute load ≥ 0.5 per logical CPU suggests background
+load when measured steal is below 3% and no cgroup throttling ≥ 2% is observed.
+Retest when idle. Independent warning thresholds still apply.
+
+When slow storage, limited space or low RAM reduces the test file to 256 MiB
+or less, host caching can inflate large-block throughput.
+
 | Observation | WATCH | WARN |
 | --- | ---: | ---: |
 | Host steal | ≥ 2% | ≥ 5% |
@@ -174,11 +181,18 @@ cgroup throttling. Missing phase evidence leaves attribution unknown.
 | Cgroup throttled time | ≥ 2% | ≥ 10% |
 | Verified DRAM latency | > 160 ns, or > 130 ns with memory pressure | > 230 ns |
 | 4 KiB low-queue P99 | > 5 ms | > 20 ms |
-| Network retransmits | ≥ 2,000 | ≥ 15,000 |
+| Estimated TCP retransmission rate | ≥ 1% | ≥ 15%, or ≥ 1% with a missing direction or either direction below 100 Mbps |
+| Legacy retransmit count without rate | ≥ 2,000 | ≥ 15,000 |
+
+For each iperf3 sender, divide retransmits by the estimated data segment
+count (sent bytes divided by TCP MSS, rounded up, default MSS 1460 bytes).
+If bytes are absent, use sender bitrate and measured or planned duration.
+Record the higher directional percentage per endpoint as `retransmit_pct`.
+The estimate can exceed 100% because a segment can be retransmitted more than once.
 
 Network throughput uses the best completed path, averaging its upload and
 download. A failed regional route, a regional direction below 50 Mbps, or
-more than 20,000 retransmissions caps the grade at C. Severe retransmissions
+a severe rate (legacy reports: more than 20,000 retransmissions) caps the grade at C. Severe retransmissions
 combined with regional impairment cap it at D. HTTP-only runs cap the grade
 at B and disclose the limits of that coverage in the verdict.
 

@@ -45,6 +45,10 @@ pub(super) fn evaluate(
     if ctx.unoptimized_cpu {
         watches.push("CPU score is ungraded because the benchmark build has opt-level=0".into());
     }
+    if ctx.local_load() {
+        cpu_watch = true;
+        watches.push("Local background load may affect CPU results. Retest when idle.".into());
+    }
     if contention != HealthStatus::Pass {
         let sources = signals
             .iter()
@@ -52,7 +56,10 @@ pub(super) fn evaluate(
             .map(|(name, value, _)| format!("{value:.1}% {name}"))
             .collect::<Vec<_>>()
             .join(", ");
-        if cpu_warn {
+        if cpu_warn && ctx.local_load() {
+            flags.push("Local background load");
+            warnings.push(format!("CPU queue pressure with local background load ({sources})"));
+        } else if cpu_warn {
             flags.push("Active CPU contention");
             warnings.push(format!("Active CPU contention ({sources})"));
         } else {

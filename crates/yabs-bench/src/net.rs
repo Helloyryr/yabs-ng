@@ -597,7 +597,7 @@ fn run_iperf3_single(
     secs: u64,
     reverse: bool,
     timeout: Duration,
-) -> Result<(f64, Option<u64>), IperfFailure> {
+) -> Result<IperfTransfer, IperfFailure> {
     // Use the exact peer of the successful RTT handshake, not the manifest
     // hostname. -4/-6 also pins the data connections to that address family.
     let host = match peer {
@@ -613,7 +613,7 @@ fn run_iperf3_single(
     if out.timed_out {
         return Err(IperfFailure::new(Iperf3FailureDetail::Timeout));
     }
-    match parse_iperf3_json(&out.stdout) {
+    match parse_transfer(&out.stdout, secs) {
         Ok(result) if out.success => Ok(result),
         result => {
             // Prefer a JSON error. A specific stderr cause can refine a
@@ -660,6 +660,17 @@ fn classify_iperf_error(message: &str) -> Option<Iperf3FailureDetail> {
 
 /// 纯函数解析 `iperf3 -J` JSON 输出，返回 (Mbps, retransmits)
 pub fn parse_iperf3_json(raw_json: &str) -> Result<(f64, Option<u64>), String> {
+    parse_transfer(raw_json, 0).map(|t| (t.mbps, t.retransmits))
+}
+
+#[derive(Clone, Copy, Debug)]
+struct IperfTransfer {
+    mbps: f64,
+    retransmits: Option<u64>,
+    retransmit_pct: Option<f64>,
+}
+
+fn parse_transfer(raw_json: &str, planned_secs: u64) -> Result<IperfTransfer, String> {
     let start = raw_json
         .find('{')
         .ok_or_else(|| "no JSON payload".to_string())?;
@@ -690,7 +701,20 @@ pub fn parse_iperf3_json(raw_json: &str) -> Result<(f64, Option<u64>), String> {
         .and_then(|s| s.get("retransmits"))
         .and_then(|v| v.as_u64());
 
-    Ok((bps / 1_000_000.0, retr))
+    // Each -R run has its own sender. Never divide its retransmits by the
+    // forward byte count. Older iperf3 versions omit bytes or measured seconds.
+    let sent = &end["sum_sent"];
+    let positive = |v: &Value| v.as_f64().filter(|n| *n > 0.0);
+    let bytes = positive(&sent["bytes"]).unwrap_or_else(|| {
+        let seconds = positive(&sent["seconds"])
+            .or_else(|| positive(&end["sum_received"]["seconds"]))
+            .unwrap_or(planned_secs as f64);
+        positive(&sent["bits_per_second"]).unwrap_or(bps) * seconds / 8.0
+    });
+    let mss = positive(&val["start"]["tcp_mss_default"]).unwrap_or(1460.0);
+    let retransmit_pct = retr.filter(|_| bytes.is_finite() && bytes > 0.0)
+        .map(|count| 100.0 * count as f64 / (bytes / mss).ceil().max(1.0));
+    Ok(IperfTransfer { mbps: bps / 1_000_000.0, retransmits: retr, retransmit_pct })
 }
 
 #[cfg(test)]
@@ -834,6 +858,23 @@ mod tests {
         ));
         assert!(!should_retry_iperf3_port("timeout"));
         assert!(!should_retry_iperf3_port("Connection timed out"));
+    }
+
+    #[test]
+    fn estimates_retransmission_rate_from_sender_bytes_or_transfer_window() {
+        let measured = r#"{"start":{"tcp_mss_default":1400},"end":{"sum_sent":{
+            "bytes":140000000,"bits_per_second":800000000,"seconds":4,"retransmits":10000},
+            "sum_received":{"bits_per_second":377000000}}}"#;
+        let t = parse_transfer(measured, 3).unwrap();
+        assert_eq!(t.mbps, 377.0);
+        assert_eq!(t.retransmit_pct, Some(10.0));
+        let legacy = r#"{"end":{"sum_sent":{"bits_per_second":584000000,"retransmits":10000}}}"#;
+        assert_eq!(parse_transfer(legacy, 2).unwrap().retransmit_pct, Some(10.0));
+        let timed = legacy.replace("584000000", "584000000,\"seconds\":4");
+        assert_eq!(parse_transfer(&timed, 2).unwrap().retransmit_pct, Some(5.0));
+        assert_eq!(parse_transfer(legacy, 0).unwrap().retransmit_pct, None);
+        let missing = r#"{"end":{"sum_received":{"bits_per_second":584000000}}}"#;
+        assert_eq!(parse_transfer(missing, 2).unwrap().retransmit_pct, None);
     }
 
     #[test]

@@ -26,6 +26,7 @@ jobs:
       - name: Install Schema, POSIX and RISC-V packaging tooling
         run: |
           echo 'deb [trusted=yes] https://repo.goreleaser.com/apt/ /' | sudo tee /etc/apt/sources.list.d/goreleaser.list
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
           sudo apt-get install -y python3-jsonschema shellcheck busybox gcc-riscv64-linux-gnu nfpm
       - name: ShellCheck and POSIX bootstrap under dash and BusyBox ash
@@ -109,6 +110,7 @@ jobs:
           path: dist
       - name: Validate offline Alpine with all local benchmarks
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
           sudo apt-get install -y python3-jsonschema
           chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
@@ -183,6 +185,7 @@ jobs:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Validate native Ubuntu with all local benchmarks
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
           sudo apt-get install -y python3-jsonschema
           cargo build --release --locked -p yabs-cli
@@ -210,6 +213,7 @@ jobs:
       - name: Install musl linker and nfpm
         run: |
           echo 'deb [trusted=yes] https://repo.goreleaser.com/apt/ /' | sudo tee /etc/apt/sources.list.d/goreleaser.list
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
           sudo apt-get install -y musl-tools nfpm
       - name: Build x86_64 static binary and deb/rpm/apk/archlinux packages
@@ -245,6 +249,7 @@ jobs:
       - name: Run CI helper unit tests
         if: ${{ !cancelled() }}
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
           sudo apt-get install -y python3-jsonschema
           /usr/bin/python3 -m unittest discover -s ops -p 'test_*.py'
@@ -264,6 +269,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
           sudo apt-get install -y musl-tools
           scratch="$(mktemp -d "$RUNNER_TEMP/yabs-repro.XXXXXX")"
@@ -292,6 +298,7 @@ jobs:
       - name: Install offline contract validator
         if: matrix.group == 'legacy-eol'
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
           sudo apt-get install -y python3-jsonschema
       - name: Smoke-test all native packages in the group
@@ -324,6 +331,7 @@ jobs:
 
       - name: Validate historical and current JSON fixtures
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
           sudo apt-get install -y python3-jsonschema
           chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
@@ -427,6 +435,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           trap 'echo "::error::hostile-constraints ${mode:-setup} failed at line ${LINENO}: ${BASH_COMMAND}"' ERR
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
           sudo apt-get install -y python3-jsonschema
           chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
@@ -508,6 +517,7 @@ jobs:
         env:
           CLI_GROUP: ${{ matrix.group }}
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
           sudo apt-get install -y python3-jsonschema
           if test "$CLI_GROUP" = b; then
@@ -560,6 +570,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
           sudo apt-get install -y python3-jsonschema
           chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
@@ -612,6 +623,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
           sudo apt-get install -y python3-jsonschema
           chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
@@ -647,6 +659,7 @@ jobs:
       - name: Check tmpfs headroom and explicit read-only path rejection
         run: |
           set -eu
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
           sudo apt-get install -y python3-jsonschema
           chmod +x dist/yabs-ng-x86_64-unknown-linux-musl
@@ -705,6 +718,7 @@ jobs:
         run: |
           set -eu
           echo 'deb [trusted=yes] https://repo.goreleaser.com/apt/ /' | sudo tee /etc/apt/sources.list.d/goreleaser.list
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update
           sudo apt-get install -y musl-tools nfpm python3-jsonschema
           cargo build --release --locked --target aarch64-unknown-linux-musl -p yabs-cli

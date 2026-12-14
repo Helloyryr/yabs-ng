@@ -11,6 +11,15 @@ from verify_linux_e2e import check_html
 
 
 class OfflineReportTest(unittest.TestCase):
+    def test_apt_updates_remove_only_microsoft_sources_first(self):
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
+        lines = [line.strip() for line in workflow.read_text().splitlines()]
+        updates = [i for i, line in enumerate(lines) if "sudo apt-get update" in line]
+        self.assertTrue(updates)
+        expected = "sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources"
+        for index in updates:
+            self.assertEqual(lines[index - 1], expected, f"unprotected apt update at line {index + 1}")
+
     def test_html_requires_inline_svg_and_no_external_resources(self):
         check_html('<svg><use href="#plot"></use></svg>')
         for page in (

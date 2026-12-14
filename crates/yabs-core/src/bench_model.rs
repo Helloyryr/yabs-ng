@@ -615,6 +615,9 @@ pub struct NetworkNodeProbe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recv_failure: Option<NetworkTransferFailure>,
     pub retransmits: Option<u64>,
+    /// Higher of the two directional estimates, in retransmits per 100 data segments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retransmit_pct: Option<f64>,
     #[serde(default)]
     pub send_retransmits: Option<u64>,
     #[serde(default)]

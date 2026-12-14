@@ -191,9 +191,10 @@ fn measure_port(
     };
     let sent = transfer(false);
     match sent {
-        Ok((mbps, retransmits)) => {
-            result.send_mbps = Some(mbps);
-            result.send_retransmits = retransmits;
+        Ok(t) => {
+            result.send_mbps = Some(t.mbps);
+            result.send_retransmits = t.retransmits;
+            result.retransmit_pct = t.retransmit_pct;
         }
         Err(failure) => {
             result.send_failure = Some(failure.kind.transfer_failure());
@@ -205,9 +206,10 @@ fn measure_port(
     }
     let received = transfer(true);
     match received {
-        Ok((mbps, retransmits)) => {
-            result.recv_mbps = Some(mbps);
-            result.recv_retransmits = retransmits;
+        Ok(t) => {
+            result.recv_mbps = Some(t.mbps);
+            result.recv_retransmits = t.retransmits;
+            result.retransmit_pct = result.retransmit_pct.into_iter().chain(t.retransmit_pct).reduce(f64::max);
         }
         Err(failure) => {
             result.recv_failure = Some(failure.kind.transfer_failure());

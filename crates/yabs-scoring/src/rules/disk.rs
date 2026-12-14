@@ -9,6 +9,16 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
         watches,
         notes,
     } = findings;
+    if !ctx.disk_skipped {
+        if let Some((mib, cause)) = &ctx.reduced_disk {
+            let impact = if cause == "low-RAM" {
+                "host cache may contribute"
+            } else {
+                "host cache may inflate large-block throughput"
+            };
+            notes.push(format!("Disk tested with reduced {mib} MiB {cause} footprint ({impact})"));
+        }
+    }
     if ctx.disk_skipped {
         SubScore {
             grade: Grade::Na,
@@ -50,9 +60,6 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
         };
         if let Some((block, p99)) = ctx.disk_large_block_tail.filter(|(_, p99)| *p99 > 60.0) {
             notes.push(format!("High-queue {block} disk P99 reached {p99:.1} ms under load"));
-        }
-        if let Some(mib) = ctx.disk_low_ram_mib.filter(|&mib| mib == 256 && grade.rank() >= Grade::A.rank()) {
-            notes.push(format!("Disk tested with reduced {mib} MiB low-RAM footprint (host cache may contribute)"));
         }
 
         let mut disk_warn = false;

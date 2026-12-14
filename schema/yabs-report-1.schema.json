@@ -548,6 +548,7 @@
               "send_failure": { "enum": ["failed", "busy", "timeout", "unavailable", "not_configured"] },
               "recv_failure": { "enum": ["failed", "busy", "timeout", "unavailable", "not_configured"] },
               "retransmits": { "$ref": "#/definitions/optional_count" },
+              "retransmit_pct": { "$ref": "#/definitions/optional_nonnegative" },
               "send_retransmits": { "$ref": "#/definitions/optional_count" },
               "recv_retransmits": { "$ref": "#/definitions/optional_count" },
               "all_mirrors_unreachable": { "type": "boolean" },
