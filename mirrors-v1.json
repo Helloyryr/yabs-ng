@@ -1,16 +1,6 @@
 {
   "nodes": [
     {
-      "host": "speedtest.ams1.nl.leaseweb.net",
-      "ipv4": true,
-      "ipv6": true,
-      "port": 5201,
-      "port_max": 5210,
-      "protocol": "iperf3",
-      "provider": "Leaseweb",
-      "region": "EU-West"
-    },
-    {
       "host": "iperf-ams-nl.eranium.net",
       "ipv4": true,
       "ipv6": true,
@@ -18,6 +8,16 @@
       "port_max": 5210,
       "protocol": "iperf3",
       "provider": "Eranium",
+      "region": "EU-West"
+    },
+    {
+      "host": "speedtest.ams1.nl.leaseweb.net",
+      "ipv4": true,
+      "ipv6": true,
+      "port": 5201,
+      "port_max": 5210,
+      "protocol": "iperf3",
+      "provider": "Leaseweb",
       "region": "EU-West"
     },
     {
@@ -41,6 +41,16 @@
       "region": "US-East"
     },
     {
+      "host": "speedtest.tyo11.jp.leaseweb.net",
+      "ipv4": true,
+      "ipv6": true,
+      "port": 5201,
+      "port_max": 5210,
+      "protocol": "iperf3",
+      "provider": "Leaseweb",
+      "region": "AP-East"
+    },
+    {
       "host": "speedtest.sin1.sg.leaseweb.net",
       "ipv4": true,
       "ipv6": true,
@@ -51,14 +61,14 @@
       "region": "AP-East"
     },
     {
-      "host": "speedtest.lax12.us.leaseweb.net",
+      "host": "speedtest.hkg12.hk.leaseweb.net",
       "ipv4": true,
       "ipv6": true,
       "port": 5201,
       "port_max": 5210,
       "protocol": "iperf3",
       "provider": "Leaseweb",
-      "region": "US-West"
+      "region": "AP-East"
     },
     {
       "host": "lg.lax.netops.me",
@@ -68,6 +78,16 @@
       "port_max": 5201,
       "protocol": "iperf3",
       "provider": "SolidNetwork",
+      "region": "US-West"
+    },
+    {
+      "host": "speedtest.lax12.us.leaseweb.net",
+      "ipv4": true,
+      "ipv6": true,
+      "port": 5201,
+      "port_max": 5210,
+      "protocol": "iperf3",
+      "provider": "Leaseweb",
       "region": "US-West"
     }
   ],
