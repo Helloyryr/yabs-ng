@@ -315,6 +315,11 @@
             "bytes_per_bandwidth_array": { "type": "integer", "minimum": 0 },
             "bandwidth_target_array_bytes": { "type": ["integer", "null"], "minimum": 1 },
             "bandwidth_llc_bytes": { "$ref": "#/definitions/optional_count" },
+            "bandwidth_cv_pct": {
+              "description": "Population CV (%) for Read, Write, Copy across complete rounds.",
+              "type": "array", "minItems": 3, "maxItems": 3,
+              "items": { "$ref": "#/definitions/nonnegative" }
+            },
             "latency_cpu": { "$ref": "#/definitions/optional_count" },
             "cache": {
               "type": "object",
@@ -364,6 +369,7 @@
         "psi_cpu_some_pct": { "$ref": "#/definitions/metric" },
         "cpu_psi_basis": { "enum": ["window_total", "avg10"] },
         "idle_cpu_psi_pct": { "$ref": "#/definitions/metric" },
+        "idle_cpu_busy_pct": { "type": "number", "minimum": 0, "maximum": 100 },
         "single_core_cpu_psi_pct": { "$ref": "#/definitions/metric" },
         "multi_core_cpu_psi_pct": { "$ref": "#/definitions/metric" },
         "cpu_psi_capacity": { "type": "number", "exclusiveMinimum": 0 },

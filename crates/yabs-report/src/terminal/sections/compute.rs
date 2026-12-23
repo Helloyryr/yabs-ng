@@ -256,6 +256,9 @@ pub(crate) fn render_cpu(out: &mut String, report: &ReportV1, ctx: &RenderCtx) {
     } else {
         throttling.push(format!("System CPU PSI {cpu_psi_styled}"));
     }
+    if let Some(busy) = tel.idle_cpu_busy_pct {
+        throttling.push(format!("Idle-window CPU busy {busy:.1}%"));
+    }
     throttling.extend([
             format!("System Mem PSI {}", metric(tel.psi_mem_some_pct, 2.0, 5.0)),
             format!(
@@ -338,6 +341,11 @@ pub(crate) fn render_memory(out: &mut String, report: &ReportV1, ctx: &RenderCtx
     }
 
     if let Some(method) = &mem.method {
+        if let Some([read, write, copy]) = method.bandwidth_cv_pct {
+            write_kv_segments(out, width, compact, st, "Bandwidth CV", &[
+                format!("Read {read:.1}%"), format!("Write {write:.1}%"), format!("Copy {copy:.1}%"),
+            ], sep);
+        }
         write_kv_segments(out, width, compact, st, "Memory plan", &[
             format!("Budget {}", format_bytes(method.allocation_budget_bytes)),
             format!("Array {} (2 total {})", format_bytes(method.bytes_per_bandwidth_array), format_bytes(method.bytes_per_bandwidth_array.saturating_mul(2))),

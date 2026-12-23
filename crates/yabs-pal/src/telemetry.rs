@@ -69,6 +69,13 @@ impl HotReaders {
         })
     }
 
+    pub fn sample_busy_ticks(&mut self) -> Metric<(u64, u64)> {
+        read_metric(&mut self.proc_stat, &mut self.buf, |text| {
+            let (total, _, busy) = cpu_ticks(text.lines().next()?)?;
+            Some((total, busy))
+        })
+    }
+
     pub fn sample_cgroup_throttled_us(&mut self) -> Metric<u64> {
         read_metric(&mut self.cg_cpu_stat, &mut self.buf, |text| {
             Some(match parse_cgroup_throttled_us(text) {
@@ -183,6 +190,10 @@ fn read_metric<T>(
 }
 
 pub fn parse_proc_stat_cpu_line(line: &str) -> Option<(u64, u64)> {
+    cpu_ticks(line).map(|(total, steal, _)| (total, steal))
+}
+
+fn cpu_ticks(line: &str) -> Option<(u64, u64, u64)> {
     let mut iter = line.split_whitespace();
     if iter.next()? != "cpu" {
         return None;
@@ -190,14 +201,20 @@ pub fn parse_proc_stat_cpu_line(line: &str) -> Option<(u64, u64)> {
     // The kernel already includes guest time in user/nice.
     let mut total = 0u64;
     let mut steal = 0;
+    let mut busy = 0;
     for idx in 0..8 {
         let value = iter.next()?.parse::<u64>().ok()?;
         total = total.checked_add(value)?;
+        // user, nice, system, irq, softirq. Idle, I/O wait and steal
+        // contribute only to the denominator.
+        if matches!(idx, 0..=2 | 5 | 6) {
+            busy += value;
+        }
         if idx == 7 {
             steal = value;
         }
     }
-    Some((total, steal))
+    Some((total, steal, busy))
 }
 
 fn parse_kv_u64(text: &str, key: &str) -> Option<u64> {
@@ -231,6 +248,9 @@ mod tests {
     fn proc_stat_excludes_guest_double_count() {
         let line = "cpu  100 0 50 800 0 0 0 50 40 0";
         assert_eq!(parse_proc_stat_cpu_line(line), Some((1000, 50)));
+        assert_eq!(cpu_ticks("cpu 100 5 35 700 50 3 7 100 70 5"), Some((1000, 100, 150)));
+        assert_eq!(cpu_ticks("cpu 0 0 0 10 20 0 0 70"), Some((100, 70, 0)));
+        assert_eq!(cpu_ticks("cpu 1 2 3"), None);
     }
 
     #[test]

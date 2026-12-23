@@ -1,4 +1,4 @@
-use super::{round1, KERNELS, SLICES_PER_ROUND};
+use super::{round1, BINS, KERNELS, SLICES_PER_ROUND};
 use yabs_core::bench_model::LONG_CPU_WINDOW_MS;
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_telemetry::stats::{interpolated_quantile, CpuScoreSample};
@@ -22,10 +22,38 @@ pub(super) struct Slice {
     pub ops: u64,
     pub interval_us: u64,
     pub elapsed_ms: u64,
+    bin_rates: [f64; BINS],
+}
+
+impl Slice {
+    pub fn measured(counts: [u64; BINS], bin_us: u64, interval_us: u64, elapsed_ms: u64) -> Self {
+        // Any completion or synchronization overrun belongs to the last bin.
+        let last_us = interval_us - (BINS - 1) as u64 * bin_us;
+        let bin_rates = std::array::from_fn(|i| {
+            rate(counts[i], if i + 1 == BINS { last_us } else { bin_us })
+        });
+        Self { ops: counts.iter().sum(), interval_us, elapsed_ms, bin_rates }
+    }
+}
+
+// One Quick round has just two slices per kernel, whose median would be
+// their mean. Trim both tails of the eight wall-time bins symmetrically.
+// If stalls extend into the middle half, keep the actual duty cycle.
+fn round_estimate(a: Slice, b: Slice, observed: f64) -> f64 {
+    let mut bins = [0.0; 2 * BINS];
+    bins[..BINS].copy_from_slice(&a.bin_rates);
+    bins[BINS..].copy_from_slice(&b.bin_rates);
+    bins.sort_by(f64::total_cmp);
+    let middle = &bins[BINS / 2..3 * BINS / 2];
+    if middle[0] == 0.0 {
+        observed
+    } else {
+        mean(middle)
+    }
 }
 
 pub(super) struct PhaseScore {
-    pub raw_rate: f64,
+    pub estimated_rate: f64,
     pub rates: [f64; KERNELS],
     pub scores: [f64; KERNELS],
     pub int: f64,
@@ -80,6 +108,7 @@ impl PhaseScore {
             return None;
         }
         let mut totals = [(0, 0); KERNELS];
+        let mut estimates = [0.0; KERNELS];
         let mut rounds = Vec::with_capacity(complete_rounds.len());
         for round in complete_rounds {
             let rates = std::array::from_fn(|kernel| {
@@ -88,24 +117,29 @@ impl PhaseScore {
                 let (ops, micros) = (a.ops + b.ops, a.interval_us + b.interval_us);
                 totals[kernel].0 += ops;
                 totals[kernel].1 += micros;
-                rate(ops, micros)
+                let observed = rate(ops, micros);
+                estimates[kernel] += round_estimate(a, b, observed) * micros as f64;
+                observed
             });
             rounds.push(rates);
         }
-        let rates = totals.map(|(ops, micros)| rate(ops, micros));
+        let observed = totals.map(|(ops, micros)| rate(ops, micros));
+        // Weight every complete round by its actual duration, including
+        // extended stalls and long-term changes in sustained throughput.
+        let rates = std::array::from_fn(|i| estimates[i] / totals[i].1 as f64);
         // Each kernel must complete some work across the measured rounds.
         if rates.iter().any(|&v| !v.is_finite() || v <= 0.0) {
             return None;
         }
-        let raw_rate = rate(
-            totals.iter().map(|v| v.0).sum(),
-            totals.iter().map(|v| v.1).sum(),
-        );
+        let estimated_rate = estimates.iter().sum::<f64>() / totals.iter().map(|v| v.1).sum::<u64>() as f64;
         let (scores, int, fp, ai, total) = composite(rates);
+        // Never use the robust estimate to normalize raw telemetry. The
+        // scale, denominators and all variability metrics stay unfiltered.
+        let observed_total = composite(observed).4;
         let normalized: Vec<_> = slices
             .iter()
             .enumerate()
-            .map(|(i, slice)| rate(slice.ops, slice.interval_us) / rates[(i / 2) % KERNELS] * total)
+            .map(|(i, slice)| rate(slice.ops, slice.interval_us) / observed[(i / 2) % KERNELS] * observed_total)
             .collect();
         let samples = slices
             .iter()
@@ -173,7 +207,7 @@ impl PhaseScore {
             )
         };
         Some(Self {
-            raw_rate,
+            estimated_rate,
             rates,
             scores,
             int,
@@ -205,6 +239,45 @@ mod tests {
     const SLICE_US: u64 = 187_500;
     fn elapsed_ms(index: usize) -> u64 {
         ((index + 1) as u64 * SLICE_US).div_ceil(1_000)
+    }
+
+    fn uniform(ops: u64, interval_us: u64, elapsed_ms: u64) -> Slice {
+        Slice { ops, interval_us, elapsed_ms, bin_rates: [rate(ops, interval_us); BINS] }
+    }
+
+    #[test]
+    fn isolated_stall_changes_raw_floor_and_variance_but_not_capacity() {
+        let mut slices = [uniform(400, SLICE_US, 0); SLICES_PER_ROUND];
+        let clean = PhaseScore::new(&slices).unwrap();
+        for counts in [[0, 0, 100, 100], [100, 100, 200, 200]] {
+            slices[0] = Slice::measured(counts, SLICE_US / 4, SLICE_US, elapsed_ms(0));
+            let score = PhaseScore::new(&slices).unwrap();
+            assert_eq!(score.rates, clean.rates);
+            assert_eq!(score.total, clean.total);
+            assert_eq!(score.estimated_rate, clean.estimated_rate);
+            // Same raw work and timing, but with no bin-level correction.
+            slices[0] = uniform(counts.iter().sum(), SLICE_US, elapsed_ms(0));
+            let raw = PhaseScore::new(&slices).unwrap();
+            assert_ne!(score.total, raw.total);
+            assert_eq!(score.rounds, raw.rounds);
+            assert_eq!(score.cv, raw.cv);
+            assert_eq!(score.iqr, raw.iqr);
+            assert_eq!(score.floor, raw.floor);
+            assert_eq!(score.floor_drop, raw.floor_drop);
+            assert!(score.cv.unwrap() > 0.0);
+            assert!(score.floor.value().unwrap() < score.p50.value().unwrap());
+            for (actual, original) in score.samples.iter().zip(raw.samples) {
+                assert_eq!(actual.score, original.score);
+                assert_eq!(actual.interval_us, original.interval_us);
+            }
+        }
+    }
+
+    #[test]
+    fn recurring_quota_stalls_retain_wall_time_throughput() {
+        let slice = Slice::measured([0, 0, 50, 100], SLICE_US / 4, SLICE_US, 188);
+        let score = PhaseScore::new(&[slice; SLICES_PER_ROUND]).unwrap();
+        assert_eq!(score.rates, [rate(150, SLICE_US); KERNELS]);
     }
 
     #[test]
@@ -261,11 +334,7 @@ mod tests {
                     } else {
                         100 - loss
                     };
-                    Slice {
-                        ops: (i / 2 % KERNELS + 1).pow(6) as u64 * multiplier,
-                        interval_us: SLICE_US,
-                        elapsed_ms: elapsed_ms(i),
-                    }
+                    uniform((i / 2 % KERNELS + 1).pow(6) as u64 * multiplier, SLICE_US, elapsed_ms(i))
                 })
                 .collect();
             let stats = PhaseScore::new(&slices).unwrap();
@@ -285,11 +354,7 @@ mod tests {
         let slices: Vec<_> = (0..40 * SLICES_PER_ROUND)
             .map(|i| {
                 let multiplier = if i < 2 * SLICES_PER_ROUND { 65 } else { 100 };
-                Slice {
-                    ops: (i / 2 % KERNELS + 1).pow(4) as u64 * multiplier,
-                    interval_us: SLICE_US,
-                    elapsed_ms: elapsed_ms(i),
-                }
+                uniform((i / 2 % KERNELS + 1).pow(4) as u64 * multiplier, SLICE_US, elapsed_ms(i))
             })
             .collect();
         let score = PhaseScore::new(&slices).unwrap();
@@ -313,15 +378,8 @@ mod tests {
                 let stalled = i < 2 * SLICES_PER_ROUND;
                 let interval_us = if stalled { 500_000 } else { 250_000 };
                 elapsed_ms += interval_us / 1_000;
-                Slice {
-                    ops: if stalled {
-                        0
-                    } else {
-                        500 * (i / 2 % KERNELS + 1) as u64
-                    },
-                    interval_us,
-                    elapsed_ms,
-                }
+                let ops = if stalled { 0 } else { 500 * (i / 2 % KERNELS + 1) as u64 };
+                uniform(ops, interval_us, elapsed_ms)
             })
             .collect();
         let score = PhaseScore::new(&slices).unwrap();
@@ -340,11 +398,7 @@ mod tests {
         let mut slices: Vec<_> = (0..40 * SLICES_PER_ROUND)
             .map(|i| {
                 let multiplier = if i < 15 * SLICES_PER_ROUND { 100 } else { 65 };
-                Slice {
-                    ops: (i / 2 % KERNELS + 1).pow(4) as u64 * multiplier,
-                    interval_us: SLICE_US,
-                    elapsed_ms: elapsed_ms(i),
-                }
+                uniform((i / 2 % KERNELS + 1).pow(4) as u64 * multiplier, SLICE_US, elapsed_ms(i))
             })
             .collect();
         let score = PhaseScore::new(&slices).unwrap();
@@ -355,7 +409,7 @@ mod tests {
         assert!(score.cv.unwrap() > 15.0);
         // The final two rounds recover. The tail still represents all four rounds.
         for slice in &mut slices[38 * SLICES_PER_ROUND..] {
-            slice.ops = slice.ops / 65 * 100;
+            *slice = uniform(slice.ops / 65 * 100, slice.interval_us, slice.elapsed_ms);
         }
         let score = PhaseScore::new(&slices).unwrap();
         assert!((score.decay.value().unwrap() - 17.5).abs() < 1e-10);

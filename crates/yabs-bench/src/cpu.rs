@@ -25,7 +25,7 @@ use yabs_core::envelope::IsolationMode;
 use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::model::{PreflightPlan, SystemFingerprint};
 use yabs_core::rating::{CpuPsiBasis, ScoreScale};
-use yabs_telemetry::sampler::{sample_idle_cpu_psi, start_isolated_sampler, CpuPsiWindow, SamplerConfig};
+use yabs_telemetry::sampler::{sample_idle_cpu, start_isolated_sampler, CpuPsiWindow, SamplerConfig};
 use yabs_telemetry::stats::{summarize, TelemetryReport};
 
 const IDS: [&str; 8] = [
@@ -40,6 +40,9 @@ const IDS: [&str; 8] = [
 ];
 const KERNELS: usize = IDS.len();
 pub const SLICES_PER_ROUND: usize = KERNELS * 2;
+// Subdivide accounting only. Neither the 16-slice schedule nor the worker
+// barriers change, so the stability series retains its original time base.
+const BINS: usize = 4;
 const ROUND: Duration = Duration::from_secs(3);
 const MIN_SLICE: Duration = Duration::from_millis(90);
 const WARMUP_PER_KERNEL: Duration = Duration::from_millis(6);
@@ -267,7 +270,7 @@ struct Pool {
     stop: AtomicBool,
     pin_failed: AtomicBool,
     deadline_us: AtomicU64,
-    counts: Vec<AtomicU64>,
+    counts: Vec<[AtomicU64; BINS]>,
 }
 
 fn phase(
@@ -282,10 +285,12 @@ fn phase(
         stop: AtomicBool::new(false),
         pin_failed: AtomicBool::new(false),
         deadline_us: AtomicU64::new(0),
-        counts: pins.iter().map(|_| AtomicU64::new(0)).collect(),
+        counts: pins.iter().map(|_| Default::default()).collect(),
     };
     let epoch = Instant::now();
     let micros = || epoch.elapsed().as_micros() as u64;
+    let slice_us = schedule.slice.as_micros() as u64;
+    let bin_us = slice_us / BINS as u64;
     let mut slices = Vec::with_capacity(schedule.slices());
     let mut checksums = [0; KERNELS];
     let mut warmup_ms = 0;
@@ -338,13 +343,20 @@ fn phase(
                             }
                             let kernel = i / 2 % KERNELS;
                             let until = pool.deadline_us.load(Ordering::Relaxed);
-                            let mut count = 0;
-                            while micros() < until && !crate::cmd::is_aborted() {
-                                scratch.run(&data, dispatch, kernel, units[kernel]);
-                                units[kernel] = units[kernel].wrapping_add(1);
-                                count += 1;
+                            for (bin, counter) in pool.counts[id].iter().enumerate() {
+                                let end = if bin + 1 == BINS {
+                                    until
+                                } else {
+                                    until - slice_us + (bin as u64 + 1) * bin_us
+                                };
+                                let mut count = 0;
+                                while micros() < end && !crate::cmd::is_aborted() {
+                                    scratch.run(&data, dispatch, kernel, units[kernel]);
+                                    units[kernel] = units[kernel].wrapping_add(1);
+                                    count += 1;
+                                }
+                                counter.store(count, Ordering::Relaxed);
                             }
-                            pool.counts[id].store(count, Ordering::Relaxed);
                             pool.crossing.wait();
                         }
                         reference
@@ -363,7 +375,7 @@ fn phase(
             let stop = crate::cmd::is_aborted();
             pool.stop.store(stop, Ordering::Relaxed);
             pool.deadline_us
-                .store(t0 + schedule.slice.as_micros() as u64, Ordering::Relaxed);
+                .store(t0 + slice_us, Ordering::Relaxed);
             pool.crossing.wait();
             if stop {
                 break;
@@ -373,15 +385,10 @@ fn phase(
             if crate::cmd::is_aborted() {
                 continue;
             }
-            slices.push(Slice {
-                ops: pool
-                    .counts
-                    .iter()
-                    .map(|count| count.load(Ordering::Relaxed))
-                    .sum(),
-                interval_us: (now - t0).max(1),
-                elapsed_ms: (now - start).div_ceil(1_000),
+            let counts = std::array::from_fn(|bin| {
+                pool.counts.iter().map(|worker| worker[bin].load(Ordering::Relaxed)).sum()
             });
+            slices.push(Slice::measured(counts, bin_us, (now - t0).max(1), (now - start).div_ceil(1_000)));
         }
         window_ms = (micros() - start).div_ceil(1_000);
         for (id, worker) in workers.into_iter().enumerate() {
@@ -508,7 +515,7 @@ pub fn run_cpu_with_updates(
         .then(|| placement.workload_cpus.first().copied())
         .flatten();
     let data = Arc::new(Dataset::new(cfg.seed));
-    let idle_psi = sample_idle_cpu_psi(|window| {
+    let (idle_psi, idle_busy) = sample_idle_cpu(|window| {
         crate::cmd::worker_time_remaining().is_none_or(|remaining| remaining >= window)
             && crate::cmd::interruptible_sleep(window)
     });
@@ -527,6 +534,7 @@ pub fn run_cpu_with_updates(
     let mut telemetry = summarize(Vec::new(), false, Metric::default(), sc_phase.affinity);
     let single_psi = single_psi.map(CpuPsiWindow::finish);
     telemetry.summary.idle_cpu_psi_pct = Some(idle_psi);
+    telemetry.summary.idle_cpu_busy_pct = idle_busy;
     telemetry.summary.single_core_cpu_psi_pct = single_psi;
     let mut result = CpuBenchResult {
         engine: "native-v3-separate-task".into(),
@@ -550,7 +558,7 @@ pub fn run_cpu_with_updates(
             schedule.rounds == 0 || crate::cmd::is_aborted(),
         );
     };
-    result.single_core_ops_per_sec = round1(single.raw_rate);
+    result.single_core_ops_per_sec = round1(single.estimated_rate);
     result.single_core_score = round1(single.total);
     result.sc_cv_pct = single.cv;
     result.sc_iqr_pct = single.iqr;
@@ -597,6 +605,7 @@ pub fn run_cpu_with_updates(
     update(result.clone(), telemetry.clone());
     let (mc_phase, mut telemetry) = multicore(&data, dispatch, schedule, fp, isolation, &placement);
     telemetry.summary.idle_cpu_psi_pct = Some(idle_psi);
+    telemetry.summary.idle_cpu_busy_pct = idle_busy;
     telemetry.summary.single_core_cpu_psi_pct = single_psi;
     telemetry.summary.multi_core_cpu_psi_pct = Some(
         if telemetry.summary.cpu_psi_basis == Some(CpuPsiBasis::Avg10) {
@@ -620,14 +629,14 @@ pub fn run_cpu_with_updates(
         .summary
         .assess_cpu_psi(placement.threads, multi.cv);
     apply_normalized(&mut telemetry, &multi);
-    result.multi_core_ops_per_sec = round1(multi.raw_rate);
+    result.multi_core_ops_per_sec = round1(multi.estimated_rate);
     result.multi_core_score = round1(multi.total);
     result.scaling_ratio = (placement.threads > 1)
         .then(|| CpuBenchResult::score_ratio(single.total, multi.total))
         .flatten();
     result.mc_cv_pct = multi.cv;
     result.mc_iqr_pct = multi.iqr;
-    result.confidence = result.max_cv_pct().map(Confidence::from_cv);
+    result.confidence = result.measurement_confidence(multi.floor_drop.value());
     result.burst_score = multi.burst.map(round1);
     result.sustained_p50_score = multi.p50.map(round1);
     result.sustained_p95_floor_score = multi.floor.map(round1);

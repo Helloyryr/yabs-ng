@@ -8,6 +8,7 @@ fn base_ctx<'a>(tel: &'a StabilityTelemetry) -> RatingContext<'a> {
         native_v2: false,
         single_score: 1920.0,
         cpu_max_cv_pct: None,
+        cpu_confidence: None,
         cpu_observation_window: None,
         unoptimized_cpu: false,
         multi_core_capped: false,

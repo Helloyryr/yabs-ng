@@ -67,7 +67,18 @@ pub(super) fn evaluate(
         }
     }
     if let Some(cv) = ctx.cpu_max_cv_pct {
-        match Confidence::from_cv(cv) {
+        match ctx.cpu_confidence.unwrap_or_else(|| Confidence::from_cv(cv)) {
+            Confidence::High if cv >= 8.0 => notes.push(format!(
+                "Isolated single-core variance ({cv:.1}% CV) with narrow IQR and stable multi-core throughput"
+            )),
+
+            Confidence::Noisy if cv < 15.0 => {
+                cpu_watch = true;
+                watches.push("High CPU throughput dispersion (IQR or sustained floor)".into());
+            }
+            Confidence::Moderate if cv < 8.0 => {
+                notes.push("Moderate CPU throughput dispersion (IQR or sustained floor)".into());
+            }
             Confidence::Noisy => {
                 cpu_watch = true;
                 watches.push(format!("High measurement variance (±{cv:.1}% CV) — noisy host or turbo fluctuation"));

@@ -277,6 +277,31 @@ impl CpuBenchResult {
         [self.sc_cv_pct, self.mc_cv_pct].into_iter().flatten().reduce(f64::max)
     }
 
+    /// Confidence in the point estimate. Keep the observed CV intact for
+    /// audit, diff significance, and the independent jitter/steal warnings.
+    pub fn measurement_confidence(&self, floor_drop: Option<f64>) -> Option<Confidence> {
+        let cv = self.max_cv_pct()?;
+        let iqr = [self.sc_iqr_pct, self.mc_iqr_pct].into_iter().flatten().reduce(f64::max);
+        let floor_drop = floor_drop.or_else(|| {
+            let p50 = self.sustained_p50_score.value()?;
+            let floor = self.sustained_p95_floor_score.value()?;
+            (p50 > 0.0).then(|| (p50 - floor) * 100.0 / p50)
+        });
+        if cv >= 15.0 || iqr.is_some_and(|v| v >= 20.0) || floor_drop.is_some_and(|v| v >= 30.0) {
+            return Some(Confidence::Noisy);
+        }
+        if iqr.is_some_and(|v| v >= 10.0) || floor_drop.is_some_and(|v| v >= 20.0) {
+            return Some(Confidence::Moderate);
+        }
+        let narrow = |value: Option<f64>| value.is_some_and(|v| v <= 2.0);
+        let isolated = self.sc_cv_pct.is_some_and(|v| v >= 8.0)
+            && narrow(self.sc_iqr_pct)
+            && narrow(self.mc_iqr_pct)
+            && self.mc_cv_pct.is_some_and(|v| v < 3.0)
+            && floor_drop.is_some_and(|v| v <= 5.0);
+        Some(if isolated { Confidence::High } else { Confidence::from_cv(cv) })
+    }
+
     pub fn effective_score_scale(&self) -> ScoreScale {
         self.score_scale.unwrap_or(match self.score_label.as_str() {
             "Geekbench 5" => ScoreScale::Geekbench5,
@@ -423,6 +448,9 @@ pub struct MemoryMethod {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pmd_alignment_bytes: Option<u64>,
     pub bytes_per_bandwidth_array: u64,
+    /// Population CV across complete rounds, in read/write/copy order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bandwidth_cv_pct: Option<[f64; 3]>,
     pub bandwidth_llc_bytes: Option<u64>,
     pub bandwidth_target_array_bytes: Option<u64>,
     pub latency_cpu: Option<usize>,

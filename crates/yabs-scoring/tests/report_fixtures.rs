@@ -667,7 +667,8 @@ fn local_load_never_overrides_steal_or_cgroup_evidence() {
     let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
     report.system.cpu.logical_cores = 4;
     for (idle, load, steal, throttle, local) in [
-        (10.0, 0.0, 0.1, 0.0, true),
+        (10.0, 0.0, 0.1, 0.0, false),
+        (10.0, 2.0, 0.1, 0.0, true),
         (0.0, 2.0, 2.9, 1.9, false),
         (2.0, 2.0, 2.9, 1.9, true),
         (18.0, 3.0, 0.0, 0.0, true),
@@ -831,4 +832,66 @@ fn estimates_keep_policing_distinct_from_loss_on_each_route() {
     let v = evaluate(&report);
     assert_eq!(v.scorecard.network.health, HealthStatus::Pass);
     assert_eq!(v.scorecard.network.grade.as_str(), "S");
+}
+
+#[test]
+fn quiet_guest_queueing_needs_independent_evidence_of_local_work() {
+    use yabs_core::{metric::Metric, rating::StabilityTelemetry};
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    report.system.cpu.logical_cores = 1;
+    for (load, busy, idle, mc, local) in [
+        (0.25, Some(1.0), 34.0, 0.0, false),
+        (0.25, Some(0.0), 0.0, 30.0, false),
+        (0.25, None, 34.0, 0.0, false),
+        (0.25, Some(19.9), 34.0, 0.0, false),
+        (0.25, Some(20.0), 34.0, 0.0, true),
+        (2.21, Some(75.0), 34.0, 0.0, true),
+        (0.50, Some(1.0), 34.0, 0.0, true),
+    ] {
+        report.system.load_avg = Some([load, 0.14, 0.10]);
+        report.stability = StabilityTelemetry {
+            idle_cpu_busy_pct: busy,
+            idle_cpu_psi_pct: Some(Metric::Measured(idle)),
+            multi_core_cpu_psi_pct: Some(Metric::Measured(mc)),
+            avg_steal_pct: Metric::Measured(0.0),
+            cgroup_throttled_pct: Metric::Measured(0.0),
+            ..Default::default()
+        };
+        let verdict = evaluate(&report);
+        assert_eq!(verdict.scorecard.cpu.health, HealthStatus::Warn);
+        assert_eq!(verdict.final_title.contains("Local background load"), local);
+        assert_eq!(verdict.final_title.contains("Active CPU contention"), !local);
+        assert_eq!(verdict.recommended_uses.contains("retest when idle"), local);
+        assert_eq!(verdict.warnings.iter().any(|s| s.contains("local background load")), local);
+    }
+}
+
+#[test]
+fn confidence_distinguishes_isolated_sc_noise_from_sustained_variation() {
+    use yabs_core::{bench_model::Confidence::*, metric::Metric, rating::StabilityTelemetry};
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    for (sc, sc_iqr, mc, mc_iqr, floor, expected) in [
+        (10.6, 0.5, 1.0, 1.0, 2.0, High),
+        (8.4, 1.5, 1.0, 1.0, 2.0, High),
+        (10.6, 2.1, 1.0, 1.0, 2.0, Moderate),
+        (10.6, 0.5, 8.0, 1.0, 2.0, Moderate),
+        (10.6, 0.5, 15.0, 1.0, 2.0, Noisy),
+        (10.6, 0.5, 1.0, 1.0, 30.0, Noisy),
+        (7.0, 10.0, 1.0, 1.0, 2.0, Moderate),
+        (15.0, 0.5, 1.0, 1.0, 2.0, Noisy),
+    ] {
+        report.cpu.sc_cv_pct = Some(sc);
+        report.cpu.sc_iqr_pct = Some(sc_iqr);
+        report.cpu.mc_cv_pct = Some(mc);
+        report.cpu.mc_iqr_pct = Some(mc_iqr);
+        report.stability = StabilityTelemetry {
+            sustained_p95_floor_drop_pct: Metric::Measured(floor),
+            ..Default::default()
+        };
+        assert_eq!(report.cpu.measurement_confidence(Some(floor)), Some(expected));
+        let verdict = evaluate(&report);
+        assert_eq!(verdict.notes.iter().any(|s| s.contains("Isolated single-core")), expected == High);
+        assert_eq!(verdict.notes.iter().any(|s| s.contains("Moderate")), expected == Moderate);
+        assert_eq!(verdict.watches.iter().any(|s| s.starts_with("High ")), expected == Noisy);
+    }
 }

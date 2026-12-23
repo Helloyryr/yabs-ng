@@ -189,6 +189,7 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         unoptimized_cpu: report.cpu.unoptimized_native_workload(),
         multi_core_capped: report.multi_core_capped(),
         cpu_max_cv_pct: report.cpu.max_cv_pct(),
+        cpu_confidence: report.cpu.measurement_confidence(report.stability.sustained_p95_floor_drop_pct.value()),
         cpu_observation_window: report.cpu.observation_window(),
         telemetry: &report.stability,
         load_per_core: fp.load_avg.filter(|_| fp.cpu.logical_cores > 0)

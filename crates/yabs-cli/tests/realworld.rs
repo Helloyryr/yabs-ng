@@ -9,6 +9,7 @@ fn realworld_findings_reach_all_report_formats() {
         serde_json::from_str(include_str!("../../../schema/fixtures/linux-kvm.json")).unwrap();
     report.stability = StabilityTelemetry {
         idle_cpu_psi_pct: Some(Metric::Measured(10.0)),
+        idle_cpu_busy_pct: Some(35.0),
         avg_steal_pct: Metric::Measured(0.0),
         cgroup_throttled_pct: Metric::Measured(0.0),
         ..Default::default()
