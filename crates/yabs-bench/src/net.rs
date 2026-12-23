@@ -503,10 +503,10 @@ fn probe_rtt(
             samples.push(began.elapsed().as_secs_f64() * 1000.0);
         }
     }
+    // An empty floating-point sum can be -0.0. Seed the sum with positive zero.
     let jitter_ms = samples
         .windows(2)
-        .map(|pair| (pair[1] - pair[0]).abs())
-        .sum::<f64>()
+        .fold(0.0, |sum, pair| sum + (pair[1] - pair[0]).abs())
         / samples.len().saturating_sub(1).max(1) as f64;
     samples.sort_by(f64::total_cmp);
     Ok((

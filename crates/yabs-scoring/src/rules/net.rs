@@ -117,20 +117,25 @@ pub(super) fn evaluate(ctx: &RatingContext<'_>, findings: &mut Findings) -> SubS
             ));
         }
         if let Some(rate) = &ctx.net_retransmission {
-            let pct = rate.pct;
-            if rate.severe() {
+            let (peak, pct) = rate.peak;
+            if let Some((node, severe_pct)) = rate.congestion {
                 flags.push("Net Congestion");
                 net_warn = true;
                 warnings.push(format!(
-                    "Estimated TCP retransmission rate {pct:.1}% on an iperf3 path. Possible congestion or packet loss."
+                    "Estimated TCP retransmission rate {severe_pct:.1}% on {}. Possible congestion or packet loss.",
+                    node.iperf3_path()
                 ));
+                if !std::ptr::eq(node, peak) {
+                    notes.push(format!("Estimated peak TCP retransmission rate {pct:.3}% on {}", peak.iperf3_path()));
+                }
             } else if rate.elevated() {
                 net_watch = true;
                 watches.push(format!(
-                    "Estimated TCP retransmission rate {pct:.1}% with healthy throughput. Possible rate shaping (policing)."
+                    "Estimated TCP retransmission rate {pct:.1}% on {} with healthy throughput. Possible rate shaping (policing).",
+                    peak.iperf3_path()
                 ));
             } else if pct > 0.0 {
-                notes.push(format!("Estimated peak TCP retransmission rate {pct:.3}%"));
+                notes.push(format!("Estimated peak TCP retransmission rate {pct:.3}% on {}", peak.iperf3_path()));
             }
         }
         if let Some(max_retr) = ctx.net_max_retransmits {

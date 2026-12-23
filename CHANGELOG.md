@@ -1,5 +1,11 @@
 # 更新日志
 
+## v0.14.1
+
+- 分别追踪可达 iperf3 节点的最高 TCP 重传率与严重拥塞节点。Verdict 的 WARN、WATCH 和 NOTE 标明来源区域与提供商（如 `on EU-West (Leaseweb)`）。分享上传时，报告和终端视图中的自定义节点标签一并脱敏。
+- 修复内存测试预算不超过 32 MiB 时指针追逐档位显示重复的问题。将 2 MiB 及以上的中间 LLC 档位按整 MiB 对齐并去重。
+- 修复单次 RTT 采样时的浮点负零问题，JSON 中的 `jitter_ms` 现在输出 `0.0`。
+
 ## v0.14.0
 
 - 新增 `ops/manifest_health.py` 和 `manifest-health.yml`，每 6 小时通过 ESnet iperf3 控制协议握手巡检已发布的镜像。分别记录 IPv4、IPv6 可达性和端口忙率，连续两次不可用时告警。

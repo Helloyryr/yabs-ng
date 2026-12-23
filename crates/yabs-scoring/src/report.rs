@@ -37,14 +37,20 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
     let net_max_retransmits = net_res.nodes.iter()
         .filter(|node| node.retransmit_pct.is_none())
         .filter_map(|node| node.retransmits).max();
-    // Rank severity before rate: a failed direction can matter more than a
-    // higher percentage on another, healthy path.
-    let net_retransmission = net_res.nodes.iter().filter_map(|node| {
-        let pct = node.retransmit_pct?;
+    let severe_rate = |node: &NetworkNodeProbe, pct: f64| {
+        use crate::thresholds::{NET_RETR_HEALTHY_MBPS, NET_RETR_WARN_PCT, NET_RETR_WATCH_PCT};
         let impaired = [node.send_mbps, node.recv_mbps].into_iter()
-            .any(|rate| rate.is_none_or(|mbps| mbps < crate::thresholds::NET_RETR_HEALTHY_MBPS));
-        Some(crate::rules::Retransmission { pct, impaired })
-    }).max_by(|a, b| a.severe().cmp(&b.severe()).then_with(|| a.pct.total_cmp(&b.pct)));
+            .any(|rate| rate.is_none_or(|mbps| mbps < NET_RETR_HEALTHY_MBPS));
+        pct >= NET_RETR_WARN_PCT || (pct >= NET_RETR_WATCH_PCT && impaired)
+    };
+    // A slower or incomplete path can warrant WARN even when another path
+    // has the largest percentage. Keep both observations tied to their nodes.
+    let net_retransmission = net_res.peak_retransmission().map(|peak| {
+        let congestion = net_res.iperf3_rates()
+            .filter(|(node, pct)| severe_rate(node, *pct))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        crate::rules::Retransmission { peak, congestion }
+    });
     // The built-in HTTP chain precedes the regional probes. A successful backup
     // replaces failed attempts in that chain and covers a missing download,
     // while an observed upload failure still counts as a transfer issue.
@@ -229,8 +235,11 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         net_unverified: net_res.unverified == Some(true) && (net_busy_pools == 0 || net_failed_nodes > 0),
         net_handshake_observed: net_res.nodes.iter().any(NetworkNodeProbe::has_tcp_rtt),
         net_has_bidirectional_50m: tested().any(|node| {
-            [node.send_mbps, node.recv_mbps].into_iter()
-                .all(|rate| usable_rate(rate).is_some_and(|r| r >= NET_SLOW_REGIONAL_MBPS))
+            // Imported HTTP measurements may carry loss evidence. It can
+            // disqualify this path without becoming the iperf3 peak.
+            !node.retransmit_pct.is_some_and(|pct| severe_rate(node, pct))
+                && [node.send_mbps, node.recv_mbps].into_iter()
+                    .all(|rate| usable_rate(rate).is_some_and(|r| r >= NET_SLOW_REGIONAL_MBPS))
         }),
         net_best_path_mbps,
         net_http_only,

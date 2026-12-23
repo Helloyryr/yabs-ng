@@ -739,6 +739,50 @@ fn local_load_requires_current_pressure_when_idle_psi_was_measured() {
 }
 
 #[test]
+fn peak_rate_follows_reachable_iperf_measurements_not_counts_or_order() {
+    use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe};
+    let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+    let node = |region: &str, provider: &str, count, pct| NetworkNodeProbe {
+        region: region.into(), provider: provider.into(),
+        engine: Some("iperf3".into()), reachable: true, status: "ok".into(),
+        send_mbps: Some(500.0), recv_mbps: Some(500.0),
+        retransmits: Some(count), retransmit_pct: Some(pct), ..Default::default()
+    };
+    let mut offline = node("Offline", "Stale", 10, 98.0);
+    offline.reachable = false;
+    let mut http = node("Global", "Other", 20, 99.0);
+    http.engine = Some("https".into());
+    report.network = NetworkBenchResult {
+        iperf3_used: true,
+        nodes: vec![node("US-East", "Large", 31_000, 0.01),
+                    node("EU-West", "Leaseweb", 31, 15.5), offline, http],
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        let v = evaluate(&report);
+        assert!(v.warnings.iter().any(|s| s.contains("15.5% on EU-West (Leaseweb)")));
+        assert!(!v.warnings.iter().any(|s| s.contains("98.0%") || s.contains("99.0%")));
+        report.network.nodes.reverse();
+    }
+    report.network.nodes.truncate(2);
+    report.network.nodes[1].retransmit_pct = Some(0.0);
+    let v = evaluate(&report);
+    assert!(v.notes.iter().any(|s| s.contains("0.010% on US-East (Large)")));
+    assert_eq!(v.scorecard.network.health, HealthStatus::Pass);
+
+    report.network.nodes[0].retransmit_pct = Some(10.0);
+    report.network.nodes[1].retransmit_pct = Some(8.0);
+    report.network.nodes[1].recv_mbps = None;
+    let v = evaluate(&report);
+    assert!(v.notes.iter().any(|s| s.contains("10.000% on US-East (Large)")));
+    assert!(v.warnings.iter().any(|s| s.contains("8.0% on EU-West (Leaseweb)")));
+    assert_eq!(v.scorecard.network.health, HealthStatus::Warn);
+
+    report.network.nodes = vec![node("", "Hidden", 10, 2.0)];
+    assert!(evaluate(&report).watches.iter().any(|s| s.contains("2.0% on an iperf3 path")));
+}
+
+#[test]
 fn estimates_keep_policing_distinct_from_loss_on_each_route() {
     use yabs_core::bench_model::{NetworkBenchResult, NetworkNodeProbe};
     let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();

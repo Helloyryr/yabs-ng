@@ -4,7 +4,7 @@ mod mem;
 mod net;
 mod verdict;
 
-use yabs_core::bench_model::{CpuObservationWindow, NetworkIpFamily};
+use yabs_core::bench_model::{CpuObservationWindow, NetworkIpFamily, NetworkNodeProbe};
 use yabs_core::rating::{ScoreScale, Scorecard, StabilityTelemetry, Verdict};
 use yabs_core::metric::{Metric, UnavailReason};
 
@@ -61,7 +61,7 @@ pub struct RatingContext<'a> {
     pub net_median_rtt_ms: Option<f64>,
     /// Count-only legacy reports without a measurable transfer window.
     pub net_max_retransmits: Option<u64>,
-    pub net_retransmission: Option<Retransmission>,
+    pub net_retransmission: Option<Retransmission<'a>>,
     pub net_failed_nodes: usize,
     pub net_failed_regions: usize,
     pub net_slow_regions: usize,
@@ -74,18 +74,18 @@ pub struct RatingContext<'a> {
     pub net_total_nodes: usize,
 }
 
-pub struct Retransmission {
-    pub pct: f64,
-    pub impaired: bool,
+pub struct Retransmission<'a> {
+    pub peak: (&'a NetworkNodeProbe, f64),
+    pub congestion: Option<(&'a NetworkNodeProbe, f64)>,
 }
 
-impl Retransmission {
+impl Retransmission<'_> {
     pub fn elevated(&self) -> bool {
-        self.pct >= crate::thresholds::NET_RETR_WATCH_PCT
+        self.peak.1 >= crate::thresholds::NET_RETR_WATCH_PCT
     }
 
     pub fn severe(&self) -> bool {
-        self.pct >= crate::thresholds::NET_RETR_WARN_PCT || (self.elevated() && self.impaired)
+        self.congestion.is_some()
     }
 }
 

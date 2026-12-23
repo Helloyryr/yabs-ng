@@ -95,7 +95,20 @@ fn latency_working_sets(
         .flatten()
     {
         if size > previous {
-            sizes.push(previous + (size - previous) / 2);
+            let midpoint = previous + (size - previous) / 2;
+            // Align synthetic intermediate points before sorting/deduplication.
+            // Keep the measured budget endpoint and the DRAM target exact.
+            let mib = MIB as u64;
+            if midpoint >= 2 * mib {
+                let down = midpoint / mib * mib;
+                let aligned = if down > previous { down } else { down + mib };
+                if aligned <= size {
+                    sizes.push(aligned);
+                }
+            } else if midpoint < 2 * mib - mib / 20 {
+                // A value just below 2 MiB would print as the fixed 2.0 MiB point.
+                sizes.push(midpoint);
+            }
             previous = size;
         }
     }
@@ -541,6 +554,28 @@ mod tests {
             l2_bytes: Some(MIB as u64),
             llc_bytes: Some(96 * MIB as u64),
             llc_level: Some(3),
+        }
+    }
+
+    #[test]
+    fn low_memory_chase_aligns_and_deduplicates_llc_points() {
+        for l2 in [256 * 1024, 512 * 1024, MIB, 2 * MIB] {
+            let cache = CacheGeometry {
+                l2_bytes: Some(l2 as u64),
+                llc_bytes: Some(16 * MIB as u64),
+                ..geometry()
+            };
+            let points = latency_working_sets(&cache, 32 * MIB, None);
+            assert!(points.windows(2).all(|p| p[0].0 < p[1].0));
+            assert_eq!(points.last().unwrap().0, 32 * MIB);
+            assert_eq!(points.iter().filter(|p| p.0 == 2 * MIB).count(), 1);
+            assert!(points.iter().all(|p| p.0 < 2 * MIB || p.0 % MIB == 0));
+            assert!(points.contains(&((if l2 == 2 * MIB { 9 } else { 8 }) * MIB, Some(MemoryRegion::Llc))));
+        }
+        for llc in [3 * MIB, 3 * MIB - 4096] {
+            let cache = CacheGeometry { llc_bytes: Some(llc as u64), ..geometry() };
+            let points = latency_working_sets(&cache, 32 * MIB, None);
+            assert_eq!(points.iter().filter(|p| p.0.abs_diff(2 * MIB) < MIB / 20).count(), 1);
         }
     }
 

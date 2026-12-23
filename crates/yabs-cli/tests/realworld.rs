@@ -26,6 +26,8 @@ fn realworld_findings_reach_all_report_formats() {
     });
     report.network = NetworkBenchResult {
         nodes: vec![NetworkNodeProbe {
+            region: "EU-West".into(),
+            provider: "Leaseweb".into(),
             engine: Some("iperf3".into()),
             reachable: true,
             status: "ok".into(),
@@ -43,6 +45,7 @@ fn realworld_findings_reach_all_report_formats() {
         yabs_report::markdown::render_markdown(&report),
         yabs_report::html_svg::render_html(&report),
     ] {
+        assert!(output.contains("10.0% on EU-West (Leaseweb)"));
         assert!(output.contains("10.0%") && output.contains("policing"));
         assert!(output.contains("Local background load") && output.contains("slow-storage"));
         assert!(!output.contains("active host contention"));
@@ -55,6 +58,7 @@ fn realworld_findings_reach_all_report_formats() {
         },
     );
     assert!(simple.verdict_ansi.contains("10.000%"));
+    assert!(simple.verdict_ansi.contains("EU-West (Leaseweb)"));
     for width in [50, 88] {
         let frame = render_terminal_view(
             &report,
