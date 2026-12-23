@@ -8,8 +8,8 @@
 ┃ Watch 2: Elevated CPU queue contention (10.0%
 ┃ idle CPU PSI)
 ┃ Watch 3: Estimated TCP retransmission rate 10.0%
-┃ with healthy throughput. Possible rate shaping
-┃ (policing).
+┃ on EU-West (Leaseweb) with healthy throughput.
+┃ Possible rate shaping (policing).
 ┃ Note 1: Disk tested with reduced 32 MiB
 ┃ slow-storage footprint (host cache may inflate
 ┃ large-block throughput)

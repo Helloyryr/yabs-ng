@@ -196,9 +196,11 @@ pub(super) fn render_verdict(out: &mut String, report: &ReportV1, ctx: &RenderCt
     }
     // Keep the rate visible even if other findings occupied both summary rows.
     let mut shown = verdict.warnings.iter().chain(&verdict.watches).take(2);
-    if !shown.any(|line| line.contains("TCP retransmission rate")) {
-        if let Some(pct) = report.network.nodes.iter().filter_map(|n| n.retransmit_pct).reduce(f64::max) {
-            write_row(out, ctx, "TCP retr", &[format!("Estimated peak {pct:.3}%")]);
+    if let Some((node, pct)) = report.network.peak_retransmission() {
+        let path = node.iperf3_path();
+        let finding = format!("TCP retransmission rate {pct:.1}% on {path}");
+        if !shown.any(|line| line.contains(&finding)) {
+            write_row(out, ctx, "TCP retr", &[format!("Estimated peak {pct:.3}% on {path}")]);
         }
     }
     if verdict.warnings.len() + verdict.watches.len() > 2 {

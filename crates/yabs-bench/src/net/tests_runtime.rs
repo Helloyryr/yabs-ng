@@ -274,6 +274,10 @@ fn dual_stack_http_probes_keep_both_labels_and_cut_off_a_stalled_peer() {
         assert_eq!(v4.ip_family, Some(NetworkIpFamily::Ipv4));
         assert_eq!(v6.ip_family, Some(NetworkIpFamily::Ipv6));
         assert!(v4.rtt_ms.is_some() && v6.rtt_ms.is_some());
+        let stats = v4.rtt.as_ref().unwrap();
+        assert_eq!(stats.attempts, 1);
+        assert!(!stats.jitter_ms.is_sign_negative());
+        assert_eq!(serde_json::to_string(&stats.jitter_ms).unwrap(), "0.0");
         assert_eq!(v4.status, "ok");
         assert_eq!(v6.status, if stall { "Timeout" } else { "ok" });
         assert_eq!(report.unverified, None);
@@ -693,6 +697,8 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s\n' "$port" >> "$0.calls"
 case "$(cat "$0.$port"):$reverse" in
+    stale:no) printf '%s\n' '{"end":{"sum_sent":{"bits_per_second":420000000,"bytes":146000,"retransmits":35}}}' ;;
+    stale:yes) printf '%s\n' '{"error":"server is busy"}'; exit 1 ;;
     ok:*|partial:no) printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}' ;;
     slow-send:no) sleep 3; printf '%s\n' '{"end":{"sum_received":{"bits_per_second":420000000}}}' ;;
     busy:*) printf '%s\n' '{"error":"the server is busy running a test"}'; exit 1 ;;
@@ -774,6 +780,25 @@ fn regional_iperf_tries_backup_after_busy_ports_or_hard_failure() {
             assert!(report.note.unwrap().contains("2 busy port retries"));
         }
     }
+}
+
+#[test]
+fn successful_port_or_mirror_does_not_inherit_partial_retransmissions() {
+    for mirrors in [&[&["stale", "ok"][..]][..], &[&["stale"][..], &["ok"][..]]] {
+        let (report, ports, calls, _) = regional_iperf_case(mirrors, Duration::from_secs(20));
+        assert_eq!(calls, [ports[0], ports[0], ports[1], ports[1]]);
+        let node = &report.nodes[0];
+        assert_eq!((node.status.as_str(), node.port_used), ("ok", Some(ports[1])));
+        assert_eq!(node.provider, if mirrors.len() == 1 { "Primary" } else { "Backup" });
+        assert_eq!(node.busy_retries, Some(u16::from(mirrors.len() == 1)));
+        assert_eq!((node.send_retransmits, node.recv_retransmits), (None, None));
+        assert_eq!((node.retransmits, node.retransmit_pct), (None, None));
+    }
+    let (report, _, _, _) = regional_iperf_case(&[&["stale"], &["timeout"]], Duration::from_secs(20));
+    let partial = &report.nodes[0];
+    assert_eq!(partial.status, "partial");
+    assert_eq!(partial.send_retransmits, Some(35));
+    assert_eq!(partial.retransmit_pct, Some(35.0));
 }
 
 #[test]

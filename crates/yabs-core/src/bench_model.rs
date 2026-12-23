@@ -659,6 +659,18 @@ impl From<std::net::IpAddr> for NetworkIpFamily {
 }
 
 impl NetworkNodeProbe {
+    pub fn iperf3_path(&self) -> String {
+        let region = self.region.trim();
+        let provider = self.provider.trim();
+        if region.is_empty() || region.contains(char::is_control) {
+            "an iperf3 path".into()
+        } else if provider.is_empty() || provider.contains(char::is_control) {
+            region.into()
+        } else {
+            format!("{region} ({provider})")
+        }
+    }
+
     pub fn is_default_http_primary(&self) -> bool {
         self.region == "Global" && self.provider.eq_ignore_ascii_case("Cloudflare (anycast)")
     }
@@ -789,6 +801,19 @@ impl NetworkManifestSource {
 }
 
 impl NetworkBenchResult {
+    pub fn iperf3_rates(&self) -> impl Iterator<Item = (&NetworkNodeProbe, f64)> {
+        self.nodes.iter()
+            .filter(|node| node.reachable && node.engine.as_deref() == Some("iperf3"))
+            .filter_map(|node| {
+                let pct = node.retransmit_pct?;
+                (pct.is_finite() && pct >= 0.0).then_some((node, pct))
+            })
+    }
+
+    pub fn peak_retransmission(&self) -> Option<(&NetworkNodeProbe, f64)> {
+        self.iperf3_rates().max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
     pub fn used_iperf3(&self) -> bool {
         self.iperf3_used || self.nodes.iter().any(|node| node.engine.as_deref() == Some("iperf3"))
     }

@@ -524,6 +524,28 @@ mod tests {
     use yabs_report::terminal::TerminalView;
 
     #[test]
+    fn custom_peak_source_is_private_in_shared_verdict_and_terminal() {
+        let mut report: ReportV1 =
+            serde_json::from_str(include_str!("../../../schema/fixtures/linux-kvm.json")).unwrap();
+        report.network.nodes = vec![NetworkNodeProbe {
+            region: "Internal-Zone".into(), provider: "Private-Carrier".into(),
+            engine: Some("iperf3".into()), reachable: true, status: "ok".into(),
+            send_mbps: Some(500.0), recv_mbps: Some(500.0), retransmit_pct: Some(15.5),
+            ..Default::default()
+        }];
+        report.network.iperf3_used = true;
+        report.verdict = yabs_scoring::evaluate(&report);
+        assert!(report.verdict.warnings.iter().any(|w| w.contains("Internal-Zone (Private-Carrier)")));
+        let shared = redacted_copy(report, &[], true).unwrap();
+        let payload = prepare_payload(&shared, RenderOptions::plain_default()).unwrap();
+        let body: serde_json::Value =
+            serde_json::from_reader(GzDecoder::new(payload.as_slice())).unwrap();
+        let json = body.to_string();
+        assert!(json.contains("15.5%"));
+        assert!(!json.contains("Internal-Zone") && !json.contains("Private-Carrier"));
+    }
+
+    #[test]
     fn gzip_and_all_terminal_fields_are_built_from_the_redacted_copy() {
         let mut report: ReportV1 =
             serde_json::from_str(include_str!("../../../schema/fixtures/linux-kvm.json")).unwrap();
