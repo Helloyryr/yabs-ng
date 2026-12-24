@@ -94,9 +94,15 @@ For the capacity estimate, count work in four equal wall-time bins per
 slice without extra barriers. Charge any overrun to the last bin. In each
 kernel pair, trim the two fastest and two slowest of eight bin rates and
 average the middle four. If a zero remains in the middle, use total work
-over elapsed time for that pair to preserve sustained stalls. Weight the
-round estimates by observed kernel duration. The pillar formula and
-reference rates are unchanged.
+over elapsed time for that pair to preserve sustained stalls.
+
+Decide separately for the single-core and multi-core phases. Accept
+duration-weighted trimmed estimates only if the raw normalized IQR is
+at most 5% and at most one quarter of all complete kernel pairs gain
+more than 2% from trimming. Otherwise use total work over actual elapsed
+time for every kernel and the phase as a whole. This preserves recurring
+quota stalls even when every slice is equally slow. The pillar formula
+and reference rates are unchanged.
 
 The recorded per-round throughputs and the stability series retain every
 completed work unit and the actual wall time. Divide each slice throughput

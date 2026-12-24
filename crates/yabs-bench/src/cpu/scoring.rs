@@ -28,7 +28,7 @@ pub(super) struct Slice {
 impl Slice {
     pub fn measured(counts: [u64; BINS], bin_us: u64, interval_us: u64, elapsed_ms: u64) -> Self {
         // Any completion or synchronization overrun belongs to the last bin.
-        let last_us = interval_us - (BINS - 1) as u64 * bin_us;
+        let last_us = interval_us.saturating_sub((BINS - 1) as u64 * bin_us).max(1);
         let bin_rates = std::array::from_fn(|i| {
             rate(counts[i], if i + 1 == BINS { last_us } else { bin_us })
         });
@@ -108,7 +108,6 @@ impl PhaseScore {
             return None;
         }
         let mut totals = [(0, 0); KERNELS];
-        let mut estimates = [0.0; KERNELS];
         let mut rounds = Vec::with_capacity(complete_rounds.len());
         for round in complete_rounds {
             let rates = std::array::from_fn(|kernel| {
@@ -117,22 +116,15 @@ impl PhaseScore {
                 let (ops, micros) = (a.ops + b.ops, a.interval_us + b.interval_us);
                 totals[kernel].0 += ops;
                 totals[kernel].1 += micros;
-                let observed = rate(ops, micros);
-                estimates[kernel] += round_estimate(a, b, observed) * micros as f64;
-                observed
+                rate(ops, micros)
             });
             rounds.push(rates);
         }
         let observed = totals.map(|(ops, micros)| rate(ops, micros));
-        // Weight every complete round by its actual duration, including
-        // extended stalls and long-term changes in sustained throughput.
-        let rates = std::array::from_fn(|i| estimates[i] / totals[i].1 as f64);
         // Each kernel must complete some work across the measured rounds.
-        if rates.iter().any(|&v| !v.is_finite() || v <= 0.0) {
+        if observed.iter().any(|&v| !v.is_finite() || v <= 0.0) {
             return None;
         }
-        let estimated_rate = estimates.iter().sum::<f64>() / totals.iter().map(|v| v.1).sum::<u64>() as f64;
-        let (scores, int, fp, ai, total) = composite(rates);
         // Never use the robust estimate to normalize raw telemetry. The
         // scale, denominators and all variability metrics stay unfiltered.
         let observed_total = composite(observed).4;
@@ -155,6 +147,35 @@ impl PhaseScore {
         let quantile = |p| interpolated_quantile(&sorted, p);
         let median = quantile(0.5);
         let iqr = (median > 0.0).then(|| (quantile(0.75) - quantile(0.25)) / median * 100.0);
+
+        // A periodic quota can make every slice equally slow (even IQR = 0).
+        // Count corrections across the entire phase before accepting any.
+        let mut estimates = [0.0; KERNELS];
+        let mut trimmed_count = 0;
+        for (round, raw) in complete_rounds.iter().zip(&rounds) {
+            for kernel in 0..KERNELS {
+                let a = round[2 * kernel];
+                let b = round[2 * kernel + 1];
+                let trimmed = round_estimate(a, b, raw[kernel]);
+                if trimmed > raw[kernel] * 1.02 {
+                    trimmed_count += 1;
+                }
+                estimates[kernel] += trimmed * (a.interval_us + b.interval_us) as f64;
+            }
+        }
+        let total_us = totals.iter().map(|v| v.1).sum::<u64>();
+        let isolated = iqr.is_some_and(|pct| pct <= 5.0)
+            && trimmed_count * 4 <= rounds.len() * KERNELS;
+        let (rates, estimated_rate) = if isolated {
+            (
+                std::array::from_fn(|i| estimates[i] / totals[i].1 as f64),
+                estimates.iter().sum::<f64>() / total_us as f64,
+            )
+        } else {
+            (observed, rate(totals.iter().map(|v| v.0).sum(), total_us))
+        };
+        let (scores, int, fp, ai, total) = composite(rates);
+
         let avg = mean(&normalized);
         let cv = (normalized.iter().map(|v| (v - avg).powi(2)).sum::<f64>()
             / normalized.len() as f64)
@@ -262,6 +283,7 @@ mod tests {
             assert_eq!(score.rounds, raw.rounds);
             assert_eq!(score.cv, raw.cv);
             assert_eq!(score.iqr, raw.iqr);
+            assert!(score.iqr.unwrap() <= 2.0);
             assert_eq!(score.floor, raw.floor);
             assert_eq!(score.floor_drop, raw.floor_drop);
             assert!(score.cv.unwrap() > 0.0);
@@ -270,6 +292,89 @@ mod tests {
                 assert_eq!(actual.score, original.score);
                 assert_eq!(actual.interval_us, original.interval_us);
             }
+        }
+    }
+
+    #[test]
+    fn sustained_quota_is_not_a_collection_of_isolated_stalls() {
+        for (counts, ops) in [([0, 100, 100, 100], 300), ([4, 76, 100, 100], 280)] {
+            let slice = Slice::measured(counts, SLICE_US / 4, SLICE_US, 188);
+            let observed = rate(ops, SLICE_US);
+            assert!(round_estimate(slice, slice, observed) > observed * 1.02);
+            for rounds in [1, 2, 40] {
+                let score = PhaseScore::new(&vec![slice; rounds * SLICES_PER_ROUND]).unwrap();
+                assert_eq!(score.iqr, Some(0.0));
+                assert_eq!(score.rates, [observed; KERNELS]);
+                assert_eq!(score.estimated_rate, observed);
+                assert_eq!(score.total, composite([observed; KERNELS]).4);
+                assert_eq!(score.p50, Metric::Measured(score.total));
+            }
+        }
+    }
+
+    #[test]
+    fn nonaligned_partial_stalls_without_empty_bins_keep_wall_time_rates() {
+        let a = Slice::measured([24, 44, 60, 80], SLICE_US / 4, SLICE_US, 188);
+        let b = Slice::measured([100; BINS], SLICE_US / 4, SLICE_US, 375);
+        let observed = rate(608, 2 * SLICE_US);
+        assert!(round_estimate(a, b, observed) > observed * 1.02);
+        let score = PhaseScore::new(&[a, b].repeat(KERNELS)).unwrap();
+        assert!(score.iqr.unwrap() > 5.0);
+        assert_eq!(score.rates, [observed; KERNELS]);
+        assert_eq!(score.estimated_rate, observed);
+        assert_eq!(score.total, composite([observed; KERNELS]).4);
+        assert_eq!(round1(score.p50.value().unwrap()), round1(score.total));
+    }
+
+    #[test]
+    fn phase_gate_counts_kernel_rounds_and_ignores_incomplete_rounds() {
+        let clean = Slice::measured([100; BINS], SLICE_US / 4, SLICE_US, 188);
+        // A small loss keeps IQR below 5%, isolating the count gate.
+        let stalled = Slice::measured([88, 100, 100, 100], SLICE_US / 4, SLICE_US, 188);
+        let mut slices = [clean; 3 * SLICES_PER_ROUND - 1];
+        // Four of sixteen complete pairs qualify, even if all are in round one.
+        slices[..8].fill(stalled);
+        slices[2 * SLICES_PER_ROUND..].fill(stalled);
+        let accepted = PhaseScore::new(&slices).unwrap();
+        assert!(accepted.iqr.unwrap() <= 5.0);
+        assert_eq!(accepted.rates, [rate(400, SLICE_US); KERNELS]);
+
+        // One more affected pair disables trimming across both rounds.
+        slices[8..10].fill(stalled);
+        let rejected = PhaseScore::new(&slices).unwrap();
+        assert!(rejected.iqr.unwrap() <= 5.0);
+        assert_eq!(rejected.rates[..5], [rate(788, 2 * SLICE_US); 5]);
+        assert_eq!(rejected.rates[5..], [rate(400, SLICE_US); 3]);
+        assert_eq!(rejected.estimated_rate, rate(22 * 400 + 10 * 388, 32 * SLICE_US));
+    }
+
+    #[test]
+    fn two_percent_lift_does_not_count_as_an_outlier() {
+        let slice = Slice::measured([94, 102, 102, 102], SLICE_US / 4, SLICE_US, 188);
+        let score = PhaseScore::new(&[slice; SLICES_PER_ROUND]).unwrap();
+        assert_eq!(score.rounds[0], [rate(400, SLICE_US); KERNELS]);
+        assert_eq!(score.rates, [rate(408, SLICE_US); KERNELS]);
+    }
+
+    #[test]
+    fn wide_raw_iqr_vetoes_even_one_trimmed_pair() {
+        let mut slices = [uniform(400, SLICE_US, 0); SLICES_PER_ROUND];
+        for [first, _] in slices.as_chunks_mut::<2>().0 {
+            *first = uniform(300, SLICE_US, 0);
+        }
+        slices[0] = Slice::measured([0, 0, 100, 100], SLICE_US / 4, SLICE_US, 188);
+        let score = PhaseScore::new(&slices).unwrap();
+        assert!(score.iqr.unwrap() > 5.0);
+        assert_eq!(score.rates[0], rate(600, 2 * SLICE_US));
+        assert_eq!(score.estimated_rate, rate(600 + 7 * 700, 16 * SLICE_US));
+    }
+
+    #[test]
+    fn short_slice_never_wraps_or_divides_by_zero() {
+        for interval in [1, 299, 300, 301, 402] {
+            let slice = Slice::measured([1; BINS], 100, interval, 1);
+            assert_eq!(slice.interval_us, interval);
+            assert_eq!(slice.bin_rates[3], rate(1, if interval == 402 { 102 } else { 1 }));
         }
     }
 
