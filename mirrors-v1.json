@@ -41,7 +41,7 @@
       "region": "US-East"
     },
     {
-      "host": "speedtest.tyo11.jp.leaseweb.net",
+      "host": "speedtest.hkg12.hk.leaseweb.net",
       "ipv4": true,
       "ipv6": true,
       "port": 5201,
@@ -61,16 +61,6 @@
       "region": "AP-East"
     },
     {
-      "host": "speedtest.lax12.us.leaseweb.net",
-      "ipv4": true,
-      "ipv6": true,
-      "port": 5201,
-      "port_max": 5210,
-      "protocol": "iperf3",
-      "provider": "Leaseweb",
-      "region": "US-West"
-    },
-    {
       "host": "lg.lax.netops.me",
       "ipv4": true,
       "ipv6": false,
@@ -78,6 +68,16 @@
       "port_max": 5201,
       "protocol": "iperf3",
       "provider": "SolidNetwork",
+      "region": "US-West"
+    },
+    {
+      "host": "speedtest.lax12.us.leaseweb.net",
+      "ipv4": true,
+      "ipv6": true,
+      "port": 5201,
+      "port_max": 5210,
+      "protocol": "iperf3",
+      "provider": "Leaseweb",
       "region": "US-West"
     }
   ],
