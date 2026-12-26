@@ -14,6 +14,8 @@ const MAX_ALLOCATION: usize = 2 * 1024 * MIB;
 const UNKNOWN_MEMORY_BUDGET: usize = 16 * MIB;
 const MIN_WORKING_SET: usize = 4096;
 const WINDOWS: usize = 7;
+const MIN_WINDOW_HOPS: usize = 65_536;
+const HOP_BATCH: usize = 4096;
 const BANDWIDTH_WINDOW: Duration = Duration::from_millis(95);
 const LATENCY_LIMIT: Duration = Duration::from_millis(2_400);
 const MEMORY_LIMIT: Duration = Duration::from_millis(5_500);
@@ -143,21 +145,32 @@ fn latency_working_sets(
 
 fn saturate_ring(nodes: &mut [CacheLineNode], seed: u64, stream_id: u64, end: Instant) -> bool {
     let mut rng = ChaCha8Rng::new(seed, stream_id);
-    for (i, node) in nodes.iter_mut().enumerate() {
+    let count = nodes.len();
+    // Shuffle packed offsets in the mapping itself. This gives the same
+    // seeded Sattolo cycle with 1/8 the random-write footprint and no extra
+    // allocation. Expand backwards so unread offsets are never overwritten.
+    // SAFETY: CacheLineNode is eight aligned u64s with no implicit padding.
+    let (_, words, _) = unsafe { nodes.align_to_mut::<u64>() };
+    for (i, offset) in words[..count].iter_mut().enumerate() {
         if i % 4096 == 0 && (is_aborted() || Instant::now() >= end) {
             return false;
         }
         // Store byte offsets so a dependent load needs no 64x index scaling.
-        node.next = (i * size_of::<CacheLineNode>()) as u64;
+        *offset = (i * size_of::<CacheLineNode>()) as u64;
     }
-    for i in (1..nodes.len()).rev() {
+    for i in (1..count).rev() {
         if i % 4096 == 0 && (is_aborted() || Instant::now() >= end) {
             return false;
         }
         let j = (rng.next_u64() % i as u64) as usize;
-        let next = nodes[j].next;
-        nodes[j].next = nodes[i].next;
-        nodes[i].next = next;
+        words.swap(i, j);
+    }
+    const STRIDE: usize = size_of::<CacheLineNode>() / size_of::<u64>();
+    for i in (0..count).rev() {
+        if i % 4096 == 0 && (is_aborted() || Instant::now() >= end) {
+            return false;
+        }
+        words[i * STRIDE] = words[i];
     }
     true
 }
@@ -168,6 +181,68 @@ fn ring_nodes(mapping: &mut [u8], bytes: usize) -> Option<&mut [CacheLineNode]> 
     // implicit padding. align_to_mut finds any unaligned prefix and suffix.
     let (prefix, nodes, suffix) = unsafe { mapping.align_to_mut::<CacheLineNode>() };
     (prefix.is_empty() && suffix.is_empty()).then_some(nodes)
+}
+
+fn sample_latency_points(
+    mut plan: Vec<(usize, Option<MemoryRegion>)>,
+    mut measure: impl FnMut(usize, Option<MemoryRegion>) -> Option<MemoryLatencySample>,
+) -> Vec<MemoryLatencySample> {
+    // Give a feasible DRAM ring first use of the chase budget, then take
+    // the smallest cache anchors before any redundant intermediate points.
+    // Keep the original ascending sweep for budget-limited and unknown caches.
+    if matches!(plan.last(), Some((_, Some(MemoryRegion::Dram)))) {
+        let first_llc = plan.iter().find(|p| p.1 == Some(MemoryRegion::Llc)).copied();
+        let first = plan[0];
+        plan.sort_by_key(|&point| match point {
+            (_, Some(MemoryRegion::Dram)) => 0,
+            _ if point == first => 1,
+            _ if Some(point) == first_llc => 2,
+            (bytes, _) if bytes == 128 * 1024 => 3, // latency_region reference
+            _ => 4,
+        });
+    }
+    let mut samples: Vec<_> = plan
+        .into_iter()
+        .filter_map(|(bytes, region)| measure(bytes, region))
+        .collect();
+    // Transitions and tier summaries consume adjacent points in size order.
+    samples.sort_unstable_by_key(|sample| sample.working_set_bytes);
+    samples
+}
+
+fn minimum_window_hops(nodes: usize) -> usize {
+    // Bound the mandatory work to one 64 MiB cycle across all seven windows.
+    // Larger rings stay fully shuffled. Following one continuous chain samples
+    // distinct lines across the whole mapping until the cycle wraps.
+    let max_cycle = 64 * MIB / size_of::<CacheLineNode>();
+    nodes.min(max_cycle).div_ceil(WINDOWS).max(MIN_WINDOW_HOPS)
+}
+
+#[cfg(target_os = "linux")]
+fn prefault_dram(storage: &mut pages::AnonymousPages, pmd: usize, end: Instant) {
+    // MADV_HUGEPAGE can trigger synchronous compaction on every first
+    // write. Stop requesting huge pages if those faults alone run long.
+    // Keep the aligned mapping, and still measure its actual PMD backing.
+    let mapping = storage.as_mut_bytes();
+    for offset in (0..mapping.len()).step_by(pmd) {
+        if is_aborted() {
+            return;
+        }
+        if Instant::now() >= end {
+            // SAFETY: the entire page-aligned mapping is exclusively owned.
+            let rc = unsafe {
+                libc::madvise(mapping.as_mut_ptr().cast(), mapping.len(), libc::MADV_NOHUGEPAGE)
+            };
+            if rc == 0 {
+                storage.advice = yabs_core::metric::Metric::Unavailable(
+                    yabs_core::metric::UnavailReason::BudgetExceeded,
+                );
+            }
+            return;
+        }
+        // The shuffle overwrites each of these bytes before the chase.
+        *black_box(&mut mapping[offset]) = 1;
+    }
 }
 
 fn measure_latency(
@@ -181,6 +256,11 @@ fn measure_latency(
         return None;
     }
     let mut storage = pages::AnonymousPages::allocate(bytes, pmd_size).ok()?;
+    #[cfg(target_os = "linux")]
+    if let (Some(MemoryRegion::Dram), Some(true), Some(pmd)) = (region, storage.advice.value(), pmd_size) {
+        let fault_deadline = deadline.min(Instant::now() + LATENCY_LIMIT / 6);
+        prefault_dram(&mut storage, pmd, fault_deadline);
+    }
     if !saturate_ring(
         ring_nodes(storage.as_mut_bytes(), bytes)?,
         seed,
@@ -191,18 +271,20 @@ fn measure_latency(
     }
     let mut offset = 0;
     let nodes = ring_nodes(storage.as_mut_bytes(), bytes)?;
-    for hop in 0..nodes.len().min(250_000) {
-        if hop % 4096 == 0 && (is_aborted() || Instant::now() >= deadline) {
+    for hop in 0..nodes.len().min(MIN_WINDOW_HOPS) {
+        if hop % HOP_BATCH == 0 && (is_aborted() || Instant::now() >= deadline) {
             return None;
         }
         offset = nodes[offset / size_of::<CacheLineNode>()].next as usize;
     }
     let thp_pmd_bytes_before = storage.pmd_bytes();
     let nodes = ring_nodes(storage.as_mut_bytes(), bytes)?;
-    // Continue the same dependent chain across windows. The timed hops alone
-    // must cover every cache line, even when a large virtualized ring is slow.
-    let min_hops = nodes.len().div_ceil(WINDOWS).max(65_536);
+    let min_hops = minimum_window_hops(nodes.len());
     let duration = Duration::from_millis(if bytes >= 64 * MIB { 25 } else { 16 });
+    // A slow DRAM probe can leave less than 7 x 16 ms for the cache
+    // anchors. Shorten the time floor, keeping all seven hop minima.
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let duration = duration.min(remaining / (2 * WINDOWS as u32));
     let mut latencies = [0.0; WINDOWS];
     for window in &mut latencies {
         let start = Instant::now();
@@ -211,14 +293,14 @@ fn measure_latency(
             if is_aborted() || Instant::now() >= deadline {
                 return None;
             }
-            for _ in 0..512 {
+            for _ in 0..HOP_BATCH / 8 {
                 for _ in 0..8 {
                     // SAFETY: saturate_ring permutes only in-bounds, aligned
                     // byte offsets. Warmup and every load preserve that invariant.
                     offset = unsafe { (*nodes.as_ptr().byte_add(offset)).next as usize };
                 }
             }
-            hops += 4096;
+            hops += HOP_BATCH;
         }
         black_box(offset);
         *window = start.elapsed().as_nanos() as f64 / hops as f64;
@@ -520,10 +602,10 @@ pub fn run_memory_with_updates(
                 _ => None,
             });
             let geometry = cache::latency_cache_geometry(cache_cpu);
-            let measurements: Vec<_> = latency_working_sets(&geometry, budget, pmd_size)
-                .into_iter()
-                .map_while(|(bytes, region)| measure_latency(bytes, region, cfg.seed, pmd_size, latency_deadline))
-                .collect();
+            let measurements = sample_latency_points(
+                latency_working_sets(&geometry, budget, pmd_size),
+                |bytes, region| measure_latency(bytes, region, cfg.seed, pmd_size, latency_deadline),
+            );
             (cpu, geometry, measurements)
         })?;
         worker
@@ -657,6 +739,98 @@ mod tests {
             llc_bytes: Some(96 * MIB as u64),
             llc_level: Some(3),
         }
+    }
+
+    #[test]
+    fn slow_intermediate_llc_cannot_starve_feasible_dram() {
+        let budget = memory_budget(Some(16 * 1024 * MIB as u64), 4096);
+        let plan = latency_working_sets(&geometry(), budget, Some(2 * MIB));
+        let mut left = LATENCY_LIMIT;
+        let mut timed_out = Vec::new();
+        let samples = sample_latency_points(plan, |bytes, region| {
+            // A complete DRAM probe fits by itself. The two larger LLC
+            // probes would exhaust the budget in an ascending sweep.
+            let millis = match region {
+                Some(MemoryRegion::Dram) => 1_200,
+                Some(MemoryRegion::Llc) if bytes > 2 * MIB => 1_100,
+                _ => 120,
+            };
+            let cost = Duration::from_millis(millis);
+            if cost > left {
+                timed_out.push(bytes);
+                left = Duration::ZERO;
+                return None;
+            }
+            left -= cost;
+            Some(MemoryLatencySample {
+                working_set_bytes: bytes as u64,
+                region,
+                latency_ns: 100.0,
+                min_latency_ns: 90.0,
+                max_latency_ns: 110.0,
+                transition_ratio: None,
+                thp_advice: Default::default(),
+                thp_pmd_bytes_before: Default::default(),
+                thp_pmd_bytes: Default::default(),
+            })
+        });
+        assert_eq!(timed_out, [16 * MIB, 48 * MIB]);
+        assert!(samples.windows(2).all(|p| p[0].working_set_bytes < p[1].working_set_bytes));
+        for region in [MemoryRegion::L1, MemoryRegion::L2, MemoryRegion::Llc] {
+            assert!(samples.iter().any(|p| p.region == Some(region)));
+        }
+        let target = samples.last().unwrap();
+        assert_eq!(target.region, Some(MemoryRegion::Dram));
+        assert_eq!(target.working_set_bytes, dram_target(&geometry()));
+    }
+
+    #[test]
+    fn large_rings_bound_mandatory_hops_across_seven_windows() {
+        let lines = 64 * MIB / size_of::<CacheLineNode>();
+        let hops = minimum_window_hops(lines).next_multiple_of(HOP_BATCH) * WINDOWS;
+        assert!((lines..lines + WINDOWS * HOP_BATCH).contains(&hops));
+        for scale in [2, 4, 8, 32] {
+            assert_eq!(minimum_window_hops(scale * lines), minimum_window_hops(lines));
+        }
+    }
+
+    #[test]
+    fn packed_shuffle_preserves_seeded_offsets_and_cross_page_sampling() {
+        let mut nodes = vec![CacheLineNode::default(); MIB / 64];
+        assert!(saturate_ring(&mut nodes, 7, 2, Instant::now() + LATENCY_LIMIT));
+        let mut expected: Vec<_> = (0..MIB as u64).step_by(64).collect();
+        let mut rng = ChaCha8Rng::new(7, 2);
+        for i in (1..expected.len()).rev() {
+            expected.swap(i, (rng.next_u64() % i as u64) as usize);
+        }
+        assert!(nodes.iter().map(|node| node.next).eq(expected));
+
+        // Even a short prefix must span the mapping, not just the packed area.
+        let mut pages = [false; MIB / 4096];
+        let mut offset = 0;
+        for _ in 0..HOP_BATCH {
+            pages[offset / 4096] = true;
+            offset = nodes[offset / 64].next as usize;
+        }
+        assert!(pages.into_iter().all(|visited| visited));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exhausted_huge_page_budget_keeps_the_aligned_ring_usable() {
+        let pmd = 2 * MIB;
+        let mut storage = pages::AnonymousPages::allocate(pmd, Some(pmd)).unwrap();
+        if storage.advice.value() != Some(true) {
+            return; // No THP support on this kernel.
+        }
+        prefault_dram(&mut storage, pmd, Instant::now());
+        assert_eq!(
+            storage.advice,
+            yabs_core::metric::Metric::Unavailable(yabs_core::metric::UnavailReason::BudgetExceeded)
+        );
+        let nodes = ring_nodes(storage.as_mut_bytes(), pmd).unwrap();
+        assert_eq!(nodes.as_ptr() as usize % pmd, 0);
+        assert!(saturate_ring(nodes, 7, 2, Instant::now() + LATENCY_LIMIT));
     }
 
     #[test]
