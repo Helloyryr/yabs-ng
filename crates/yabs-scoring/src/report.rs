@@ -181,7 +181,7 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         }
     });
 
-    evaluate_context(&RatingContext {
+    let mut verdict = evaluate_context(&RatingContext {
         scale: report.cpu.effective_score_scale(),
         native_v2: report.suite_revision >= yabs_core::bench_model::NATIVE_V2_REVISION
             && report.cpu.effective_score_scale() == yabs_core::rating::ScoreScale::NativeIndex,
@@ -262,7 +262,19 @@ pub fn evaluate(report: &ReportV1) -> Verdict {
         net_partial_http_nodes,
         net_partial_iperf3_nodes,
         net_total_nodes: issue_nodes.len(),
-    })
+    });
+
+    // Dispersion describes a completed measurement, even when cache coverage
+    // prevents grading it. Keep this disclosure independent of health and advice.
+    let peak_cv = mem_ok
+        .and_then(|mem| mem.method.as_ref()?.bandwidth_cv_pct)
+        .and_then(|cv| cv.into_iter().filter(|v| v.is_finite()).reduce(f64::max));
+    if let Some(cv) = peak_cv.filter(|&v| v >= 20.0) {
+        verdict.notes.push(format!(
+            "Memory bandwidth varied (±{cv:.1}% CV). Possible host contention during the test."
+        ));
+    }
+    verdict
 }
 
 fn dual_stack_regional_coverage(

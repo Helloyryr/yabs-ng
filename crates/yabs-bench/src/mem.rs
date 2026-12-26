@@ -265,29 +265,43 @@ fn minimum_window_hops(nodes: usize) -> usize {
 }
 
 #[cfg(any(target_os = "linux", test))]
+fn prefault_deadline(start: Instant, deadline: Instant, bytes: usize) -> Instant {
+    // Leave at least two thirds of the remaining time for building and
+    // traversing the ring, even if reclaim blocks without using CPU.
+    let limit = Duration::from_millis(800.max(2 * bytes.div_ceil(MIB) as u64));
+    start + limit.min(deadline.saturating_duration_since(start) / 3)
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn pmd_fault_stalled(
     mapping: &mut [u8],
     pmd: usize,
     deadline: Instant,
-    mut now: impl FnMut() -> Instant,
+    mut now: impl FnMut() -> (Instant, Option<Duration>),
 ) -> bool {
-    // Normal first-touch time grows with the mapping. Check individual
-    // faults for synchronous compaction, not cumulative allocation time.
+    // Per-page wall time includes vCPU preemption. Only thread CPU time
+    // counts toward compaction. If unavailable, keep the wall guard alone.
     let scale = pmd.div_ceil(2 * MIB) as u32;
     let mut slow_faults = 0;
     for offset in (0..mapping.len()).step_by(pmd) {
-        let start = now();
-        if is_aborted() || start >= deadline {
+        let (start, cpu_start) = now();
+        if is_aborted() {
             return false;
         }
+        if start >= deadline {
+            return offset != 0;
+        }
         *black_box(&mut mapping[offset]) = 1;
-        let elapsed = now().duration_since(start);
+        let (end, cpu_end) = now();
+        let elapsed = cpu_start.zip(cpu_end)
+            .and_then(|(before, after)| after.checked_sub(before))
+            .unwrap_or_default();
         if elapsed > Duration::from_millis(5) * scale {
             slow_faults += 1;
         } else {
             slow_faults = 0;
         }
-        if elapsed > Duration::from_millis(20) * scale || slow_faults == 3 {
+        if end >= deadline || elapsed > Duration::from_millis(20) * scale || slow_faults == 3 {
             return offset + pmd < mapping.len();
         }
     }
@@ -299,7 +313,7 @@ fn prefault_dram(
     storage: &mut pages::AnonymousPages,
     pmd: usize,
     deadline: Instant,
-    now: impl FnMut() -> Instant,
+    now: impl FnMut() -> (Instant, Option<Duration>),
 ) {
     let mapping = storage.as_mut_bytes();
     if pmd_fault_stalled(mapping, pmd, deadline, now) {
@@ -328,7 +342,11 @@ fn measure_latency(
     let mut storage = pages::AnonymousPages::allocate(bytes, pmd_size).ok()?;
     #[cfg(target_os = "linux")]
     if let (Some(MemoryRegion::Dram), Some(true), Some(pmd)) = (region, storage.advice.value(), pmd_size) {
-        prefault_dram(&mut storage, pmd, deadline, Instant::now);
+        let limit = prefault_deadline(Instant::now(), deadline, bytes);
+        prefault_dram(&mut storage, pmd, limit, || {
+            let cpu = yabs_pal::affinity::thread_cputime_ns().value().map(Duration::from_nanos);
+            (Instant::now(), cpu)
+        });
     }
     if !saturate_ring(
         ring_nodes(storage.as_mut_bytes(), bytes)?,
@@ -942,6 +960,54 @@ mod tests {
     }
 
     #[test]
+    fn prefault_budget_scales_with_size_and_reserves_chase_time() {
+        let start = Instant::now();
+        let budget = |mib, remaining| {
+            prefault_deadline(start, start + Duration::from_millis(remaining), mib * MIB) - start
+        };
+        assert_eq!(budget(64, 2400), Duration::from_millis(800));
+        assert_eq!(budget(80, 2400), Duration::from_millis(800));
+        assert_eq!(budget(1920, 12000), Duration::from_millis(3840));
+        assert_eq!(budget(1920, 10080), Duration::from_millis(3360));
+        assert_eq!(budget(80, 150), Duration::from_millis(50));
+        assert_eq!(budget(80, 0), Duration::ZERO);
+    }
+
+    #[test]
+    fn kvm_preemption_is_not_compaction_even_without_a_cpu_clock() {
+        let start = Instant::now();
+        for (mib, paused_page) in [(80, 3), (64, 26)] {
+            let limit = prefault_deadline(start, start + LATENCY_LIMIT, mib * MIB);
+            for cpu_available in [true, false] {
+                let mut pages = vec![0; mib / 2];
+                let mut tick = 0_u64;
+                assert!(!pmd_fault_stalled(&mut pages, 1, limit, || {
+                    let cpu = Duration::from_micros(tick * 250);
+                    let pauses = tick.div_ceil(2).saturating_sub(paused_page).min(3);
+                    let wall = start + cpu + Duration::from_millis(30 * pauses);
+                    tick += 1;
+                    (wall, cpu_available.then_some(cpu))
+                }));
+                assert!(pages.iter().all(|&byte| byte == 1));
+            }
+        }
+    }
+
+    #[test]
+    fn prefault_wall_guard_catches_blocked_reclaim_without_thread_cpu() {
+        let start = Instant::now();
+        let limit = prefault_deadline(start, start + LATENCY_LIMIT, 80 * MIB);
+        for cpu in [Some(Duration::ZERO), None] {
+            let mut mapping = [0; 4];
+            let mut times = [0, 400, 401, 800].into_iter();
+            assert!(pmd_fault_stalled(&mut mapping, 1, limit, || {
+                (start + Duration::from_millis(times.next().unwrap()), cpu)
+            }));
+            assert_eq!(mapping, [1, 1, 0, 0]);
+        }
+    }
+
+    #[test]
     fn pmd_fault_limit_applies_per_page_and_respects_the_deadline() {
         // Simulate 1024 PMDs without allocating 2 GiB. Each pair of clock
         // reads represents a single fault, including a possible long tail.
@@ -951,17 +1017,19 @@ mod tests {
         let mut tick = 0;
         assert!(!pmd_fault_stalled(&mut mapping, 1, deadline, || {
             tick += 1;
-            start + Duration::from_millis(tick)
+            let elapsed = Duration::from_millis(tick);
+            (start + elapsed, Some(elapsed))
         }));
         assert_eq!(mapping, [1; 1024]);
         mapping.fill(0);
         let mut times = [0, 1, 2, 23].into_iter();
         assert!(pmd_fault_stalled(&mut mapping, 1, deadline, || {
-            start + Duration::from_millis(times.next().unwrap())
+            let elapsed = Duration::from_millis(times.next().unwrap());
+            (start + elapsed, Some(elapsed))
         }));
         assert_eq!(&mapping[..3], &[1, 1, 0]);
         mapping.fill(0);
-        assert!(!pmd_fault_stalled(&mut mapping, 1, deadline, || deadline));
+        assert!(!pmd_fault_stalled(&mut mapping, 1, deadline, || (deadline, None)));
         assert_eq!(mapping, [0; 1024]);
     }
 
@@ -971,9 +1039,41 @@ mod tests {
         let mut mapping = [0; 8];
         let mut times = [0, 6, 6, 12, 12, 13, 13, 19, 19, 25, 25, 31].into_iter();
         assert!(pmd_fault_stalled(&mut mapping, 1, start + LATENCY_LIMIT, || {
-            start + Duration::from_millis(times.next().unwrap())
+            let elapsed = Duration::from_millis(times.next().unwrap());
+            (start + elapsed, Some(elapsed))
         }));
         assert_eq!(mapping, [1, 1, 1, 1, 1, 1, 0, 0]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_prefault_keeps_thp_on_steal_and_preserves_ring_on_fallback() {
+        use yabs_core::metric::{Metric, UnavailReason};
+
+        let pmd = 2 * MIB;
+        for (wall_ms, cpu_us, withdraw) in [(30, 250, false), (6, 6000, true), (400, 250, true)] {
+            let mut storage = pages::AnonymousPages::allocate(5 * pmd, Some(pmd)).unwrap();
+            if storage.advice.value() != Some(true) {
+                return; // The kernel did not accept MADV_HUGEPAGE.
+            }
+            let start = Instant::now();
+            let limit = prefault_deadline(start, start + LATENCY_LIMIT, 5 * pmd);
+            let mut tick = 0_u64;
+            prefault_dram(&mut storage, pmd, limit, || {
+                let faults = tick.div_ceil(2);
+                tick += 1;
+                (start + Duration::from_millis(faults * wall_ms), Some(Duration::from_micros(faults * cpu_us)))
+            });
+            let expected = if withdraw {
+                Metric::Unavailable(UnavailReason::BudgetExceeded)
+            } else {
+                Metric::Measured(true)
+            };
+            assert_eq!(storage.advice, expected);
+            let nodes = ring_nodes(storage.as_mut_bytes(), 5 * pmd).unwrap();
+            assert_eq!(nodes.as_ptr() as usize % pmd, 0);
+            assert!(saturate_ring(nodes, 7, 2, Instant::now() + LATENCY_LIMIT));
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -988,12 +1088,14 @@ mod tests {
         let deadline = start + LATENCY_LIMIT;
         let mut times = [0, 1, 500, 501].into_iter();
         prefault_dram(&mut storage, pmd, deadline, || {
-            start + Duration::from_millis(times.next().unwrap())
+            let elapsed = Duration::from_millis(times.next().unwrap());
+            (start + elapsed, Some(elapsed))
         });
         assert_eq!(storage.advice.value(), Some(true));
         let mut times = [0, 21].into_iter();
         prefault_dram(&mut storage, pmd, deadline, || {
-            start + Duration::from_millis(times.next().unwrap())
+            let elapsed = Duration::from_millis(times.next().unwrap());
+            (start + elapsed, Some(elapsed))
         });
         assert_eq!(
             storage.advice,

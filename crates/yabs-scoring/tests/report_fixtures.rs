@@ -112,6 +112,36 @@ fn rendered_disk_verdict_rates_low_iops_tail_and_discloses_small_high_grade_foot
 }
 
 #[test]
+fn peak_bandwidth_cv_adds_only_one_note_without_changing_the_verdict() {
+    for bypassed in [true, false] {
+        let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
+        let memory = report.memory.as_mut().unwrap();
+        memory.l3_bypassed = Some(bypassed);
+        memory.method.as_mut().unwrap().bandwidth_cv_pct = None;
+        let baseline = evaluate(&report);
+        for (cv, expected) in [
+            ([19.99, 0.0, 1.0], None),
+            ([20.0, 8.0, 3.0], Some("±20.0% CV")),
+            ([21.0, 42.9, 35.0], Some("±42.9% CV")),
+            ([0.0, 0.0, 23.7], Some("±23.7% CV")),
+            ([f64::INFINITY, f64::NAN, 2.0], None),
+        ] {
+            report.memory.as_mut().unwrap().method.as_mut().unwrap().bandwidth_cv_pct = Some(cv);
+            let mut verdict = evaluate(&report);
+            if let Some(value) = expected {
+                let note = verdict.notes.pop().unwrap();
+                assert!(note.contains("Memory bandwidth") && note.contains(value), "{note}");
+            }
+            assert_eq!(verdict, baseline);
+        }
+        let memory = report.memory.as_mut().unwrap();
+        memory.skipped_reason = Some("Memory bandwidth did not complete".into());
+        memory.method.as_mut().unwrap().bandwidth_cv_pct = Some([42.9; 3]);
+        assert!(!evaluate(&report).notes.iter().any(|note| note.contains("42.9% CV")));
+    }
+}
+
+#[test]
 fn memory_note_distinguishes_below_target_from_incomplete_workload() {
     let mut report: ReportV1 = serde_json::from_str(LINUX).unwrap();
     let memory = report.memory.as_mut().unwrap();

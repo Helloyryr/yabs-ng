@@ -142,7 +142,9 @@ After an untimed warmup, run seven rounds of Read, Write and Copy with
 95 ms per workload, finishing whole passes. Divide all workers' bytes
 by the interval from the first start to the last finish. Count both
 arrays for Copy. Report the median and population CV across complete
-rounds, requiring at least three if time runs out. The bandwidth target
+rounds, requiring at least three if time runs out. If the highest of
+the three measured CVs reaches 20%, include it in the verdict notes.
+This does not affect the memory grade or health status. The bandwidth target
 sizes both arrays for the active cache domains. A working set within 5% of
 that target supports cache bypass when affinity is verified and pointer chase
 measured at least twice the local LLC.
@@ -181,10 +183,17 @@ with known cache coverage and a large enough working set.
 Linux requests THP for eligible mappings. The common PMD size is 2 MiB. Use the
 size exposed by the running kernel and align both mapping and eligible
 working-set length to it. For DRAM, write one byte per PMD before building
-the ring. If one write takes over 20 ms or three consecutive writes each
-take over 5 ms, try to withdraw huge-page advice for the remaining faults.
-Scale these thresholds in proportion to PMD sizes above 2 MiB.
-Report BudgetExceeded for the advice if withdrawal succeeds.
+the ring. Measure the faulting thread's CPU time with `CLOCK_THREAD_CPUTIME_ID`
+so a vCPU scheduling pause alone cannot trigger the per-page guard.
+Withdraw huge-page advice for remaining faults if one write consumes
+over 20 ms of thread CPU time or three consecutive writes each consume
+over 5 ms. Scale these thresholds in proportion to PMD sizes above 2 MiB.
+
+To bound time spent waiting on reclaim, also check elapsed wall time
+between faults. Allow at most one third of the remaining latency budget
+or the greater of 800 ms and 2 ms per MiB, whichever is smaller. If the
+thread CPU clock is unavailable, use only this cumulative guard. Report
+BudgetExceeded for the advice if withdrawal succeeds.
 Record observed PMD backing before and after measurement
 independently from the allocation advice. Darwin uses its measured cache
 geometry and reports Linux THP probes as unsupported.

@@ -4,6 +4,25 @@ use yabs_core::rating::StabilityTelemetry;
 use yabs_report::terminal::{render_terminal_view, RenderOptions, TerminalView};
 
 #[test]
+fn high_bandwidth_cv_is_visible_in_both_verdict_layouts() {
+    let mut report: ReportV1 =
+        serde_json::from_str(include_str!("../../../schema/fixtures/linux-kvm.json")).unwrap();
+    report.memory.as_mut().unwrap().method.as_mut().unwrap().bandwidth_cv_pct =
+        Some([6.7, 42.9, 9.0]);
+    report.verdict = yabs_scoring::evaluate(&report);
+    for width in [50, 88] {
+        for view in [TerminalView::Simple, TerminalView::Audit] {
+            let frame = render_terminal_view(
+                &report,
+                RenderOptions { width, view, ..RenderOptions::plain_default() },
+            ).verdict_ansi;
+            assert!(frame.contains("Memory bandwidth") && frame.contains("±42.9%"), "{frame}");
+            assert!(frame.lines().all(|line| yabs_report::style::visible_width(line) <= width), "{frame}");
+        }
+    }
+}
+
+#[test]
 fn realworld_findings_reach_all_report_formats() {
     let mut report: ReportV1 =
         serde_json::from_str(include_str!("../../../schema/fixtures/linux-kvm.json")).unwrap();

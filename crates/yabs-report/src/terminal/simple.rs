@@ -199,6 +199,9 @@ pub(super) fn render_verdict(out: &mut String, report: &ReportV1, ctx: &RenderCt
     for warning in verdict.warnings.iter().chain(&verdict.watches).take(2) {
         write_row(out, ctx, "Finding", std::slice::from_ref(warning));
     }
+    if let Some(note) = verdict.notes.iter().find(|note| note.starts_with("Memory bandwidth varied")) {
+        write_row(out, ctx, "Note", std::slice::from_ref(note));
+    }
     // Keep the rate visible even if other findings occupied both summary rows.
     let mut shown = verdict.warnings.iter().chain(&verdict.watches).take(2);
     if let Some((node, pct)) = report.network.peak_retransmission() {
