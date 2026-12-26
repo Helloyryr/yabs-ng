@@ -549,6 +549,7 @@ fn full_warn_fixture() -> ReportV1 {
             allocation_budget_bytes: 1024 << 20,
             dram_target_bytes: 128 << 20,
             bytes_per_bandwidth_array: 64 << 20,
+            bandwidth_cv_pct: None,
             bandwidth_llc_bytes: Some(32 << 20),
             bandwidth_target_array_bytes: Some(64 << 20),
             latency_cpu: Some(0),
@@ -1885,4 +1886,21 @@ fn soak_banner_and_observation_window_fit_88_columns_when_cpu_only() {
     });
     assert_max_width(&simple, 88);
     assert!(simple.contains("[Soak]") && simple.contains("120s sustained window"));
+}
+
+#[test]
+fn audit_shows_bandwidth_dispersion_and_guest_busy_at_both_widths() {
+    let mut report = full_warn_fixture();
+    report.memory.as_mut().unwrap().method.as_mut().unwrap().bandwidth_cv_pct =
+        Some([11.1, 22.2, 33.3]);
+    report.stability.idle_cpu_busy_pct = Some(20.1);
+    for width in [50, 88] {
+        let text = render_terminal_with_options(&report, &[], RenderOptions {
+            width, view: TerminalView::Audit, ..RenderOptions::plain_default()
+        });
+        assert_max_width(&text, width);
+        for value in ["Bandwidth CV", "Read 11.1%", "Write 22.2%", "Copy 33.3%", "Idle-window CPU busy 20.1%"] {
+            assert!(text.contains(value), "{value} missing at {width} columns: {text}");
+        }
+    }
 }

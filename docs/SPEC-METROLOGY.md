@@ -90,11 +90,25 @@ shorten all slices while retaining the full kernel order. At each slice, workers
 execute independent work units with shared immutable inputs and private scratch.
 Terminal view selection preserves the workload and artifact policy.
 
-Per-kernel throughput uses completed work units and actual elapsed time.
-For each slice, divide its throughput by its kernel's throughput across all
-complete rounds and multiply by the phase composite score. The denominator is
-the same total work divided by total elapsed time used for the composite.
-CV and IQR use these normalized slices. The report's timeline projects
+For the capacity estimate, count work in four equal wall-time bins per
+slice without extra barriers. Charge any overrun to the last bin. In each
+kernel pair, trim the two fastest and two slowest of eight bin rates and
+average the middle four. If a zero remains in the middle, use total work
+over elapsed time for that pair to preserve sustained stalls.
+
+Decide separately for the single-core and multi-core phases. Accept
+duration-weighted trimmed estimates only if the raw normalized IQR is
+at most 5% and at most one quarter of all complete kernel pairs gain
+more than 2% from trimming. Otherwise use total work over actual elapsed
+time for every kernel and the phase as a whole. This preserves recurring
+quota stalls even when every slice is equally slow. The pillar formula
+and reference rates are unchanged.
+
+The recorded per-round throughputs and the stability series retain every
+completed work unit and the actual wall time. Divide each slice throughput
+by its kernel's untrimmed throughput across all complete rounds and
+multiply by the composite calculated from those same untrimmed rates.
+CV, IQR, P50, P95 floor and decay use these original normalized slices. The report's timeline projects
 overlapping system observations onto the CPU slice grid. Steal and frequency
 are weighted by coverage, and throttle counter deltas are prorated by interval
 overlap. For four or more rounds,
@@ -107,6 +121,14 @@ tracks sustained slices at least 15% below the sustained P75. The P95 floor
 is the nearest-rank P05. Frequency drop compares the measured peak in the
 first quarter of frequency slices with the median of the final half.
 
+Confidence normally drops to Moderate at 8% CV and Noisy at 15%.
+A single-core CV in [8%, 15%) can retain High confidence only when both
+IQRs are at most 2%, multi-core CV is below 3% and the sustained floor
+drops at most 5%. Report that isolated variance in Notes. An IQR of
+10% / 20% or a sustained floor drop of 20% / 30% independently requires
+at least Moderate / Noisy respectively. Health alerts still use the raw
+observations.
+
 ## Memory
 
 The effective budget is the lesser of 25% of available RAM and 2 GiB, rounded
@@ -116,19 +138,56 @@ do not request transparent huge pages. Uncertain headroom uses a small budget. B
 known headroom the bandwidth workload yields InsufficientMemory. Size and
 thread fields describe actual allocations.
 
-Read, Write and Copy are separate streaming workloads. The bandwidth target
+After an untimed warmup, run seven rounds of Read, Write and Copy with
+95 ms per workload, finishing whole passes. Divide all workers' bytes
+by the interval from the first start to the last finish. Count both
+arrays for Copy. Report the median and population CV across complete
+rounds, requiring at least three if time runs out. The bandwidth target
 sizes both arrays for the active cache domains. A working set within 5% of
 that target supports cache bypass when affinity is verified and pointer chase
-measured at least twice the local LLC. Pointer chase uses a seeded dependent
-chain on 64-byte nodes. Its DRAM
-target is max(64 MiB, 4 × local LLC). A measurement receives the DRAM label only
+measured at least twice the local LLC.
+
+Pointer chase uses one cycle of 64-byte nodes. A seeded four-round
+Feistel permutation relabels the positions of a sequential cycle.
+For each physical node, invert the permutation to find its position,
+advance one position with wraparound, and permute back to the next node.
+Both directions use cycle walking for non-power-of-two node counts.
+This builds the ring in one sequential write pass without a shuffle
+buffer. Timed loads follow the resulting random byte offsets.
+A scoped worker pins to one allowed
+CPU where supported. Measure a feasible DRAM target first, followed by
+the smallest working set, the first LLC point and the 128 KiB reference.
+Sort completed samples by size before comparing adjacent tiers.
+
+Seven consecutive windows follow the same dependent chain. Through
+64 MiB they cover at least one full cycle in total. For larger rings
+the minimum timed hop count stops growing at the 64 MiB value. The
+shuffle still spans the entire mapping, so the sampled path visits
+distinct random lines across pages until it wraps. Global random
+traversal includes translation costs, including nested paging on VMs.
+Report the median and observed min and max without imposing a cache
+hierarchy. When time is short, reduce the window duration while retaining
+the minimum hop count. Skip points that cannot complete all seven
+windows within the shared latency budget.
+
+The default latency and combined memory limits are 2.4 s and 5.5 s.
+For a feasible, aligned DRAM point of at least 512 MiB, add 4 ms per
+MiB to both limits, capped at the worker's remaining time beyond 5.5 s.
+This leaves the bandwidth reserve intact. Shorter worker deadlines
+always take precedence.
+The DRAM target is max(64 MiB, 4 × local LLC). A measurement receives the DRAM label only
 with known cache coverage and a large enough working set.
 
 Linux requests THP for eligible mappings. The common PMD size is 2 MiB. Use the
 size exposed by the running kernel and align both mapping and eligible
-working-set length to it. Record observed PMD backing before and after
-measurement independently from the allocation advice. Darwin uses its measured
-cache geometry and reports Linux THP probes as unsupported.
+working-set length to it. For DRAM, write one byte per PMD before building
+the ring. If one write takes over 20 ms or three consecutive writes each
+take over 5 ms, try to withdraw huge-page advice for the remaining faults.
+Scale these thresholds in proportion to PMD sizes above 2 MiB.
+Report BudgetExceeded for the advice if withdrawal succeeds.
+Record observed PMD backing before and after measurement
+independently from the allocation advice. Darwin uses its measured cache
+geometry and reports Linux THP probes as unsupported.
 
 ## Disk
 
@@ -161,8 +220,12 @@ stage status record the reason and any later failure or budget exhaustion.
 
 ## Load attribution and rating
 
-Idle CPU PSI uses a 300 ms quiet window after preflight and before CPU warmup.
-The result comes from the cumulative stall-time delta over the measured window.
+After preflight and before CPU warmup, take three consecutive 200 ms quiet
+windows. Use the median of the three PSI stall-time deltas as percentages
+of actual elapsed time. In the same windows measure the median busy share
+of aggregate /proc/stat ticks (user + nice + system + irq + softirq over
+the first eight counters). Idle, I/O wait and steal enter only the denominator.
+Missing or reset counters do not count as observations of zero.
 System PSI can also be generated by the benchmark itself. Classify multi-core PSI as
 self-induced only when workers saturate the effective CPU capacity and the
 idle, applicable single-core PSI, multi-core CV and sustained floor support
@@ -170,10 +233,12 @@ that interpretation. CPU contention still considers independent steal and
 cgroup throttling. Missing phase evidence leaves attribution unknown.
 
 Attribute possible local background load only when measured steal is below 3%
-and no cgroup throttling ≥ 2% is observed. Idle CPU PSI ≥ 10% suffices on its
-own. A one-minute load ≥ 0.5 per logical CPU can persist after an earlier run,
-so it also requires idle PSI ≥ 2%, single-core PSI ≥ 5% or multi-core PSI ≥ 5%.
-If idle PSI is unavailable, use the load threshold alone as a fallback.
+and no cgroup throttling ≥ 2% is observed. Require a one-minute load ≥ 0.5
+per logical CPU or quiet-window guest busy time ≥ 20%, together with
+idle PSI ≥ 2%, single-core PSI ≥ 5% or non-self-induced multi-core PSI ≥ 5%.
+Without independent evidence of guest work, report queue pressure without
+assigning it to local workloads. If idle PSI is unavailable, retain the
+one-minute load threshold as the fallback.
 Retest when idle. Independent warning thresholds still apply.
 
 When slow storage, limited space or low RAM reduces the test file to 256 MiB

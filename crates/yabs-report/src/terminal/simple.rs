@@ -97,8 +97,13 @@ pub(super) fn render_summary(out: &mut String, report: &ReportV1, ctx: &RenderCt
         cpu_rows.push(("Subscores", scores.as_str()));
     }
     render_kv_block(out, &cpu_rows, 12, ctx.width);
-    let variance = cpu.max_cv_pct().map(|cv| (cv, Confidence::from_cv(cv)));
+    let variance = cpu.max_cv_pct().zip(
+        cpu.measurement_confidence(report.stability.sustained_p95_floor_drop_pct.value())
+    );
     match variance {
+        Some((cv, Confidence::Moderate)) if cv < 8.0 => write_row(
+            out, ctx, "Confidence", &["Moderate (IQR or sustained floor)".into()],
+        ),
         Some((cv, Confidence::Moderate)) => write_row(
             out, ctx, "Confidence", &[format!("Moderate measurement variance (±{cv:.1}% CV)")],
         ),
@@ -109,7 +114,7 @@ pub(super) fn render_summary(out: &mut String, report: &ReportV1, ctx: &RenderCt
         if report.stability.throughput_jitter(report.is_shared_low_core()) != HealthStatus::Pass {
             report.stability.sustained_p95_floor_drop_pct.value().map(|pct| format!("{pct:.1}% floor drop"))
         } else {
-            variance.filter(|(_, confidence)| *confidence == Confidence::Noisy)
+            variance.filter(|(cv, confidence)| *confidence == Confidence::Noisy && *cv >= 15.0)
                 .map(|(pct, _)| format!("±{pct:.1}% CV"))
         }
     } else {

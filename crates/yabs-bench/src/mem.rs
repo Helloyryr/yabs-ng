@@ -13,6 +13,12 @@ const MIB: usize = 1024 * 1024;
 const MAX_ALLOCATION: usize = 2 * 1024 * MIB;
 const UNKNOWN_MEMORY_BUDGET: usize = 16 * MIB;
 const MIN_WORKING_SET: usize = 4096;
+const WINDOWS: usize = 7;
+const MIN_WINDOW_HOPS: usize = 65_536;
+const HOP_BATCH: usize = 4096;
+const BANDWIDTH_WINDOW: Duration = Duration::from_millis(95);
+const LATENCY_LIMIT: Duration = Duration::from_millis(2_400);
+const MEMORY_LIMIT: Duration = Duration::from_millis(5_500);
 
 pub struct MemBenchConfig<'a> {
     pub seed: u64,
@@ -137,22 +143,80 @@ fn latency_working_sets(
     work
 }
 
-fn saturate_ring(nodes: &mut [CacheLineNode], seed: u64, stream_id: u64) -> bool {
-    let mut rng = ChaCha8Rng::new(seed, stream_id);
-    for (i, node) in nodes.iter_mut().enumerate() {
-        if i % 4096 == 0 && is_aborted() {
-            return false;
+// Four alternating Feistel rounds on the smallest power-of-two domain.
+// Unequal halves allow odd bit widths (2 GiB has 2^25 cache lines).
+struct RingPermutation {
+    count: u32,
+    low_bits: u32,
+    low_mask: u32,
+    high_mask: u32,
+    keys: [u32; 4],
+}
+
+impl RingPermutation {
+    fn new(count: u32, seed: u64, stream_id: u64) -> Self {
+        let bits = u32::BITS - (count - 1).leading_zeros();
+        let low_bits = bits.div_ceil(2);
+        let mut rng = ChaCha8Rng::new(seed, stream_id);
+        Self {
+            count,
+            low_bits,
+            low_mask: (1 << low_bits) - 1,
+            high_mask: (1 << (bits - low_bits)) - 1,
+            keys: std::array::from_fn(|_| rng.next_u64() as u32),
         }
-        node.next = i as u64;
     }
-    for i in (1..nodes.len()).rev() {
-        if i % 4096 == 0 && is_aborted() {
+
+    #[inline]
+    fn round(value: u32, key: u32) -> u32 {
+        let x = (value ^ key).wrapping_mul(0x7feb_352d);
+        (x ^ (x >> 15)).wrapping_mul(0x846c_a68b) >> 16
+    }
+
+    #[inline]
+    fn permute<const INVERSE: bool>(&self, mut index: u32) -> u32 {
+        // Each XOR updates one half using only the other, so undo the
+        // rounds in reverse order. Cycle-walk both ways to restrict to N.
+        loop {
+            let mut hi = index >> self.low_bits;
+            let mut lo = index & self.low_mask;
+            let [a, b, c, d] = self.keys;
+            if INVERSE {
+                lo ^= Self::round(hi, d) & self.low_mask;
+                hi ^= Self::round(lo, c) & self.high_mask;
+                lo ^= Self::round(hi, b) & self.low_mask;
+                hi ^= Self::round(lo, a) & self.high_mask;
+            } else {
+                hi ^= Self::round(lo, a) & self.high_mask;
+                lo ^= Self::round(hi, b) & self.low_mask;
+                hi ^= Self::round(lo, c) & self.high_mask;
+                lo ^= Self::round(hi, d) & self.low_mask;
+            }
+            index = (hi << self.low_bits) | lo;
+            if index < self.count {
+                return index;
+            }
+        }
+    }
+
+    #[inline]
+    fn successor(&self, index: u32) -> u32 {
+        // Relabel the single cycle 0 -> 1 -> ... -> N-1 -> 0 by perm.
+        let next = self.permute::<true>(index) + 1;
+        self.permute::<false>(if next == self.count { 0 } else { next })
+    }
+}
+
+fn saturate_ring(nodes: &mut [CacheLineNode], seed: u64, stream_id: u64, end: Instant) -> bool {
+    if nodes.is_empty() {
+        return false;
+    }
+    let ring = RingPermutation::new(nodes.len() as u32, seed, stream_id);
+    for (i, node) in nodes.iter_mut().enumerate() {
+        if i % HOP_BATCH == 0 && (is_aborted() || Instant::now() >= end) {
             return false;
         }
-        let j = (rng.next_u64() % i as u64) as usize;
-        let next = nodes[j].next;
-        nodes[j].next = nodes[i].next;
-        nodes[i].next = next;
+        node.next = u64::from(ring.successor(i as u32)) * size_of::<CacheLineNode>() as u64;
     }
     true
 }
@@ -165,62 +229,158 @@ fn ring_nodes(mapping: &mut [u8], bytes: usize) -> Option<&mut [CacheLineNode]> 
     (prefix.is_empty() && suffix.is_empty()).then_some(nodes)
 }
 
+fn sample_latency_points(
+    mut plan: Vec<(usize, Option<MemoryRegion>)>,
+    mut measure: impl FnMut(usize, Option<MemoryRegion>) -> Option<MemoryLatencySample>,
+) -> Vec<MemoryLatencySample> {
+    // Give a feasible DRAM ring first use of the chase budget, then take
+    // the smallest cache anchors before any redundant intermediate points.
+    // Keep the original ascending sweep for budget-limited and unknown caches.
+    if matches!(plan.last(), Some((_, Some(MemoryRegion::Dram)))) {
+        let first_llc = plan.iter().find(|p| p.1 == Some(MemoryRegion::Llc)).copied();
+        let first = plan[0];
+        plan.sort_by_key(|&point| match point {
+            (_, Some(MemoryRegion::Dram)) => 0,
+            _ if point == first => 1,
+            _ if Some(point) == first_llc => 2,
+            (bytes, _) if bytes == 128 * 1024 => 3, // latency_region reference
+            _ => 4,
+        });
+    }
+    let mut samples: Vec<_> = plan
+        .into_iter()
+        .filter_map(|(bytes, region)| measure(bytes, region))
+        .collect();
+    // Transitions and tier summaries consume adjacent points in size order.
+    samples.sort_unstable_by_key(|sample| sample.working_set_bytes);
+    samples
+}
+
+fn minimum_window_hops(nodes: usize) -> usize {
+    // Bound the mandatory work to one 64 MiB cycle across all seven windows.
+    // Larger rings stay fully shuffled. Following one continuous chain samples
+    // distinct lines across the whole mapping until the cycle wraps.
+    let max_cycle = 64 * MIB / size_of::<CacheLineNode>();
+    nodes.min(max_cycle).div_ceil(WINDOWS).max(MIN_WINDOW_HOPS)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn pmd_fault_stalled(
+    mapping: &mut [u8],
+    pmd: usize,
+    deadline: Instant,
+    mut now: impl FnMut() -> Instant,
+) -> bool {
+    // Normal first-touch time grows with the mapping. Check individual
+    // faults for synchronous compaction, not cumulative allocation time.
+    let scale = pmd.div_ceil(2 * MIB) as u32;
+    let mut slow_faults = 0;
+    for offset in (0..mapping.len()).step_by(pmd) {
+        let start = now();
+        if is_aborted() || start >= deadline {
+            return false;
+        }
+        *black_box(&mut mapping[offset]) = 1;
+        let elapsed = now().duration_since(start);
+        if elapsed > Duration::from_millis(5) * scale {
+            slow_faults += 1;
+        } else {
+            slow_faults = 0;
+        }
+        if elapsed > Duration::from_millis(20) * scale || slow_faults == 3 {
+            return offset + pmd < mapping.len();
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn prefault_dram(
+    storage: &mut pages::AnonymousPages,
+    pmd: usize,
+    deadline: Instant,
+    now: impl FnMut() -> Instant,
+) {
+    let mapping = storage.as_mut_bytes();
+    if pmd_fault_stalled(mapping, pmd, deadline, now) {
+        // SAFETY: the entire page-aligned mapping is exclusively owned.
+        let rc = unsafe {
+            libc::madvise(mapping.as_mut_ptr().cast(), mapping.len(), libc::MADV_NOHUGEPAGE)
+        };
+        if rc == 0 {
+            storage.advice = yabs_core::metric::Metric::Unavailable(
+                yabs_core::metric::UnavailReason::BudgetExceeded,
+            );
+        }
+    }
+}
+
 fn measure_latency(
     bytes: usize,
     region: Option<MemoryRegion>,
     seed: u64,
     pmd_size: Option<usize>,
+    deadline: Instant,
 ) -> Option<MemoryLatencySample> {
+    if Instant::now() >= deadline || is_aborted() {
+        return None;
+    }
     let mut storage = pages::AnonymousPages::allocate(bytes, pmd_size).ok()?;
+    #[cfg(target_os = "linux")]
+    if let (Some(MemoryRegion::Dram), Some(true), Some(pmd)) = (region, storage.advice.value(), pmd_size) {
+        prefault_dram(&mut storage, pmd, deadline, Instant::now);
+    }
     if !saturate_ring(
         ring_nodes(storage.as_mut_bytes(), bytes)?,
         seed,
         0x4D45_0000 ^ bytes as u64,
+        deadline,
     ) {
         return None;
     }
-    let mut idx = 0;
+    let mut offset = 0;
     let nodes = ring_nodes(storage.as_mut_bytes(), bytes)?;
-    for _ in 0..nodes.len().min(250_000) {
-        idx = nodes[idx].next as usize;
+    for hop in 0..nodes.len().min(MIN_WINDOW_HOPS) {
+        if hop % HOP_BATCH == 0 && (is_aborted() || Instant::now() >= deadline) {
+            return None;
+        }
+        offset = nodes[offset / size_of::<CacheLineNode>()].next as usize;
     }
     let thp_pmd_bytes_before = storage.pmd_bytes();
     let nodes = ring_nodes(storage.as_mut_bytes(), bytes)?;
-    const WINDOWS: usize = 3;
-    let duration = Duration::from_millis(if bytes >= 64 * MIB { 40 } else { 22 });
+    let min_hops = minimum_window_hops(nodes.len());
+    let duration = Duration::from_millis(if bytes >= 64 * MIB { 25 } else { 16 });
+    // A slow DRAM probe can leave less than 7 x 16 ms for the cache
+    // anchors. Shorten the time floor, keeping all seven hop minima.
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let duration = duration.min(remaining / (2 * WINDOWS as u32));
     let mut latencies = [0.0; WINDOWS];
     for window in &mut latencies {
         let start = Instant::now();
-        let mut hops = 0u64;
-        while (start.elapsed() < duration || hops < 65_536) && !is_aborted() {
-            for _ in 0..512 {
-                // SAFETY: Sattolo creates a closed permutation of indices in nodes.
-                unsafe {
-                    idx = nodes.get_unchecked(idx).next as usize;
-                    idx = nodes.get_unchecked(idx).next as usize;
-                    idx = nodes.get_unchecked(idx).next as usize;
-                    idx = nodes.get_unchecked(idx).next as usize;
-                    idx = nodes.get_unchecked(idx).next as usize;
-                    idx = nodes.get_unchecked(idx).next as usize;
-                    idx = nodes.get_unchecked(idx).next as usize;
-                    idx = nodes.get_unchecked(idx).next as usize;
+        let mut hops = 0;
+        while start.elapsed() < duration || hops < min_hops {
+            if is_aborted() || Instant::now() >= deadline {
+                return None;
+            }
+            for _ in 0..HOP_BATCH / 8 {
+                for _ in 0..8 {
+                    // SAFETY: saturate_ring permutes only in-bounds, aligned
+                    // byte offsets. Warmup and every load preserve that invariant.
+                    offset = unsafe { (*nodes.as_ptr().byte_add(offset)).next as usize };
                 }
             }
-            hops += 4096;
+            hops += HOP_BATCH;
         }
-        black_box(idx);
-        if hops == 0 || is_aborted() {
-            return None;
-        }
-        *window = round2(start.elapsed().as_nanos() as f64 / hops as f64);
+        black_box(offset);
+        *window = start.elapsed().as_nanos() as f64 / hops as f64;
     }
-    latencies.sort_by(f64::total_cmp);
+    let [min, median, max] = latency_stats(latencies);
     Some(MemoryLatencySample {
         working_set_bytes: bytes as u64,
         region,
-        latency_ns: latencies[1],
-        min_latency_ns: latencies[0],
-        max_latency_ns: latencies[2],
+        latency_ns: median,
+        min_latency_ns: min,
+        max_latency_ns: max,
         transition_ratio: None,
         thp_advice: if pmd_size.is_none() && pages::pmd_page_size().is_some() {
             yabs_core::metric::Metric::Unavailable(yabs_core::metric::UnavailReason::NotApplicable)
@@ -230,6 +390,11 @@ fn measure_latency(
         thp_pmd_bytes_before,
         thp_pmd_bytes: storage.pmd_bytes(),
     })
+}
+
+fn latency_stats(mut values: [f64; WINDOWS]) -> [f64; 3] {
+    values.sort_by(f64::total_cmp);
+    [values[0], values[WINDOWS / 2], values[WINDOWS - 1]].map(round2)
 }
 
 fn mark_latency_transitions(points: &mut [MemoryLatencySample]) {
@@ -300,12 +465,12 @@ struct BandwidthSample {
     passes: u64,
 }
 
-fn bandwidth_phase(barrier: &Barrier, mut pass: impl FnMut()) -> BandwidthSample {
+fn bandwidth_phase(barrier: &Barrier, deadline: Instant, mut pass: impl FnMut()) -> BandwidthSample {
     barrier.wait();
     let start = Instant::now();
-    let duration = Duration::from_millis(250);
+    let cutoff = (start + BANDWIDTH_WINDOW).min(deadline);
     let mut passes = 0;
-    while (start.elapsed() < duration || passes < 2) && !is_aborted() {
+    while Instant::now() < cutoff && !is_aborted() {
         pass();
         passes += 1;
     }
@@ -316,12 +481,27 @@ fn bandwidth_phase(barrier: &Barrier, mut pass: impl FnMut()) -> BandwidthSample
     }
 }
 
+struct Bandwidth {
+    gbps: [f64; 3],
+    cv_pct: [f64; 3],
+    affinity_applied: bool,
+}
+
+fn bandwidth_stats(samples: &mut [f64]) -> (f64, f64) {
+    let avg = samples.iter().sum::<f64>() / samples.len() as f64;
+    let variance = samples.iter().map(|x| (x - avg).powi(2)).sum::<f64>() / samples.len() as f64;
+    samples.sort_by(f64::total_cmp);
+    let median = yabs_telemetry::stats::interpolated_quantile(samples, 0.5);
+    (round2(median), round2(100.0 * variance.sqrt() / avg))
+}
+
 fn measure_bandwidth(
     threads: usize,
     workload_cpus: &[usize],
     bytes_per_array: usize,
     seed: u64,
-) -> std::io::Result<([f64; 3], bool)> {
+    deadline: Instant,
+) -> std::io::Result<Bandwidth> {
     let words = bytes_per_array / threads / std::mem::size_of::<u64>();
     let per_thread_bytes = words * std::mem::size_of::<u64>();
     let barrier = Barrier::new(threads);
@@ -358,20 +538,32 @@ fn measure_bandwidth(
                 let init = seed.wrapping_add(tid as u64);
                 src.resize(words, init);
                 dst.resize(words, !init);
-                let read = bandwidth_phase(barrier, || {
-                    black_box(read_pass_u64(black_box(&src)));
-                });
+                // Warm all three paths once. Every worker crosses the same
+                // barriers even if the deadline expires mid-round.
                 let mut pattern = init;
-                let write = bandwidth_phase(barrier, || {
+                if !is_aborted() && Instant::now() < deadline {
+                    black_box(read_pass_u64(black_box(&src)));
                     write_pass_u64(&mut dst, pattern);
                     black_box(&mut dst);
-                    pattern = pattern.wrapping_add(1);
-                });
-                let copy = bandwidth_phase(barrier, || {
                     copy_pass_u64(black_box(&src), &mut dst);
                     black_box(&mut dst);
+                }
+                let rounds = std::array::from_fn::<_, WINDOWS, _>(|_| {
+                    let read = bandwidth_phase(barrier, deadline, || {
+                        black_box(read_pass_u64(black_box(&src)));
+                    });
+                    let write = bandwidth_phase(barrier, deadline, || {
+                        write_pass_u64(&mut dst, pattern);
+                        black_box(&mut dst);
+                        pattern = pattern.wrapping_add(1);
+                    });
+                    let copy = bandwidth_phase(barrier, deadline, || {
+                        copy_pass_u64(black_box(&src), &mut dst);
+                        black_box(&mut dst);
+                    });
+                    [read, write, copy]
                 });
-                Some(([read, write, copy], affinity_applied))
+                Some((rounds, affinity_applied))
             });
             match worker {
                 Ok(handle) => handles.push(handle),
@@ -396,14 +588,50 @@ fn measure_bandwidth(
             .collect::<std::io::Result<Vec<_>>>()
     })?;
 
-    let stats = std::array::from_fn(|phase| {
-        let start = results.iter().map(|(r, _)| r[phase].start).min().unwrap();
-        let end = results.iter().map(|(r, _)| r[phase].end).max().unwrap();
-        let passes: u64 = results.iter().map(|(r, _)| r[phase].passes).sum();
-        let bytes = passes as f64 * per_thread_bytes as f64 * if phase == 2 { 2.0 } else { 1.0 };
-        round2(bytes / end.duration_since(start).as_secs_f64().max(1e-6) / 1e9)
+    // A round counts only when all workers finished a full pass of each
+    // workload. Never report a small prefix of a large buffer as its speed.
+    let completed = (0..WINDOWS)
+        .take_while(|&i| {
+            results.iter().all(|(rounds, _)| {
+                rounds[i].iter().all(|sample| sample.passes > 0 && sample.end <= deadline)
+            })
+        })
+        .count();
+    if completed < 3 {
+        return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "too few complete bandwidth rounds"));
+    }
+    let stats: [_; 3] = std::array::from_fn(|phase| {
+        let mut samples = [0.0; WINDOWS];
+        for (i, sample) in samples[..completed].iter_mut().enumerate() {
+            let workers = results.iter().map(|(r, _)| &r[i][phase]);
+            let start = workers.clone().map(|r| r.start).min().unwrap();
+            let end = workers.clone().map(|r| r.end).max().unwrap();
+            let passes: u64 = workers.map(|r| r.passes).sum();
+            let bytes = passes as f64 * per_thread_bytes as f64 * if phase == 2 { 2.0 } else { 1.0 };
+            *sample = bytes / end.duration_since(start).as_secs_f64().max(1e-6) / 1e9;
+        }
+        bandwidth_stats(&mut samples[..completed])
     });
-    Ok((stats, results.iter().all(|(_, applied)| *applied)))
+    Ok(Bandwidth {
+        gbps: stats.map(|s| s.0),
+        cv_pct: stats.map(|s| s.1),
+        affinity_applied: results.iter().all(|(_, applied)| *applied),
+    })
+}
+
+fn large_dram_allowance(
+    plan: &[(usize, Option<MemoryRegion>)],
+    worker_left: Option<Duration>,
+) -> Duration {
+    // Allow 4 ms/MiB for first touch and streaming initialization only when
+    // the planned endpoint is real DRAM. Keep the original bandwidth reserve.
+    match plan.last() {
+        Some(&(bytes, Some(MemoryRegion::Dram))) if bytes >= 512 * MIB => {
+            let extra = Duration::from_millis(4 * (bytes / MIB) as u64);
+            worker_left.map_or(extra, |left| extra.min(left.saturating_sub(MEMORY_LIMIT)))
+        }
+        _ => Duration::ZERO,
+    }
 }
 
 pub fn run_memory_benchmark(cfg: &MemBenchConfig<'_>) -> MemoryBenchResult {
@@ -433,7 +661,7 @@ pub fn run_memory_with_updates(
     let bandwidth_target = bandwidth_cache.as_ref().map(|plan| plan.target_array_bytes);
     let array_bytes = bandwidth_array_bytes(budget, threads, page, bandwidth_target);
     let mut result = MemoryBenchResult {
-        engine: "native-stream-chase (64B Sattolo)".into(),
+        engine: "native-stream-chase (64B Feistel)".into(),
         ..Default::default()
     };
     if array_bytes / threads < MIN_WORKING_SET {
@@ -443,6 +671,10 @@ pub fn run_memory_with_updates(
         return result;
     }
 
+    let started = Instant::now();
+    let worker_left = crate::cmd::worker_time_remaining();
+    let budget_left = worker_left.unwrap_or(MEMORY_LIMIT).min(MEMORY_LIMIT);
+    // Pin only the scoped chase thread. Joining it leaves caller affinity intact.
     let requested_cpu = bandwidth_cpus.first().copied();
     let latency = thread::scope(|scope| {
         let worker = thread::Builder::new().spawn_scoped(scope, || {
@@ -453,18 +685,21 @@ pub fn run_memory_with_updates(
                 _ => None,
             });
             let geometry = cache::latency_cache_geometry(cache_cpu);
-            let measurements: Vec<_> = latency_working_sets(&geometry, budget, pmd_size)
-                .into_iter()
-                .map_while(|(bytes, region)| measure_latency(bytes, region, cfg.seed, pmd_size))
-                .collect();
-            (cpu, geometry, measurements)
+            let plan = latency_working_sets(&geometry, budget, pmd_size);
+            let extra = large_dram_allowance(&plan, worker_left);
+            let latency_deadline = started + LATENCY_LIMIT.min(budget_left / 2) + extra;
+            let measurements = sample_latency_points(plan, |bytes, region| {
+                measure_latency(bytes, region, cfg.seed, pmd_size, latency_deadline)
+            });
+            (cpu, geometry, measurements, extra)
         })?;
         worker
             .join()
             .map_err(|_| std::io::Error::other("memory latency worker stopped"))
     });
 
-    let (latency_cpu, cache, mut latency) = latency.unwrap_or_default();
+    let (latency_cpu, cache, mut latency, extra) = latency.unwrap_or_default();
+    let deadline = started + budget_left + extra;
     mark_latency_transitions(&mut latency);
     let mut method = MemoryMethod {
         available_memory_bytes: cfg.avail_mem_bytes,
@@ -472,6 +707,7 @@ pub fn run_memory_with_updates(
         dram_target_bytes: dram_target(&cache),
         pmd_alignment_bytes: pmd_size.map(|size| size as u64),
         bytes_per_bandwidth_array: array_bytes as u64,
+        bandwidth_cv_pct: None,
         bandwidth_llc_bytes: bandwidth_cache.map(|plan| plan.llc_bytes),
         bandwidth_target_array_bytes: bandwidth_target,
         latency_cpu,
@@ -503,8 +739,11 @@ pub fn run_memory_with_updates(
     }.into());
     update(partial);
     if !is_aborted() {
-        match measure_bandwidth(threads, cfg.workload_cpus, array_bytes, cfg.seed) {
-            Ok(([read, write, copy], affinity_applied)) => {
+        match measure_bandwidth(threads, cfg.workload_cpus, array_bytes, cfg.seed, deadline) {
+            Ok(Bandwidth { gbps: [read, write, copy], cv_pct, affinity_applied }) => {
+                if let Some(method) = &mut result.method {
+                    method.bandwidth_cv_pct = Some(cv_pct);
+                }
                 result.threads_used = threads;
                 result.buffer_mb = (array_bytes / MIB) as u64;
                 result.seq_read_gbps = read;
@@ -513,6 +752,10 @@ pub fn run_memory_with_updates(
                 if affinity_applied {
                     result.l3_bypassed = result.method.as_ref().and_then(MemoryMethod::bandwidth_cache_bypassed);
                 }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+                result.unavailable_reason = Some(yabs_core::metric::UnavailReason::BudgetExceeded);
+                result.skipped_reason = Some(result.budget_cap_reason().into());
             }
             Err(err) => {
                 result.skipped_reason = Some(format!("Memory bandwidth unavailable: {err}"))
@@ -532,6 +775,33 @@ fn round2(v: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bandwidth_uses_the_middle_round_and_retains_full_dispersion() {
+        for mut rates in [[10., 5., 10., 10., 10., 4., 10.], [10., 10., 5., 10., 10., 10., 21.]] {
+            let (median, cv) = bandwidth_stats(&mut rates);
+            assert_eq!(median, 10.0);
+            assert!(cv > 20.0);
+        }
+        assert_eq!(bandwidth_stats(&mut [10., 11., 12., 13.]).0, 11.5);
+    }
+
+    #[test]
+    fn chase_keeps_preemption_in_range_without_forcing_tiers_into_order() {
+        let small = latency_stats([121., 119., 450., 120., 118., 120., 122.]);
+        let large = latency_stats([134., 136., 140., 134., 136., 139., 137.]);
+        assert_eq!(small, [118., 120., 450.]);
+        assert!(small[1] < large[1]);
+        assert!(latency_stats([170.; WINDOWS])[1] > large[1]);
+    }
+
+    #[test]
+    fn exhausted_budget_cannot_publish_incomplete_working_sets() {
+        let end = Instant::now();
+        assert!(measure_latency(16 * MIB, None, 7, None, end).is_none());
+        assert!(matches!(measure_bandwidth(2, &[], 8192, 7, end),
+            Err(err) if err.kind() == std::io::ErrorKind::TimedOut));
+    }
 
     #[test]
     fn stream_passes_cover_every_word() {
@@ -555,6 +825,183 @@ mod tests {
             llc_bytes: Some(96 * MIB as u64),
             llc_level: Some(3),
         }
+    }
+
+    #[test]
+    fn slow_intermediate_llc_cannot_starve_feasible_dram() {
+        let budget = memory_budget(Some(16 * 1024 * MIB as u64), 4096);
+        let plan = latency_working_sets(&geometry(), budget, Some(2 * MIB));
+        let mut left = LATENCY_LIMIT;
+        let mut timed_out = Vec::new();
+        let samples = sample_latency_points(plan, |bytes, region| {
+            // A complete DRAM probe fits by itself. The two larger LLC
+            // probes would exhaust the budget in an ascending sweep.
+            let millis = match region {
+                Some(MemoryRegion::Dram) => 1_200,
+                Some(MemoryRegion::Llc) if bytes > 2 * MIB => 1_100,
+                _ => 120,
+            };
+            let cost = Duration::from_millis(millis);
+            if cost > left {
+                timed_out.push(bytes);
+                left = Duration::ZERO;
+                return None;
+            }
+            left -= cost;
+            Some(MemoryLatencySample {
+                working_set_bytes: bytes as u64,
+                region,
+                latency_ns: 100.0,
+                min_latency_ns: 90.0,
+                max_latency_ns: 110.0,
+                transition_ratio: None,
+                thp_advice: Default::default(),
+                thp_pmd_bytes_before: Default::default(),
+                thp_pmd_bytes: Default::default(),
+            })
+        });
+        assert_eq!(timed_out, [16 * MIB, 48 * MIB]);
+        assert!(samples.windows(2).all(|p| p[0].working_set_bytes < p[1].working_set_bytes));
+        for region in [MemoryRegion::L1, MemoryRegion::L2, MemoryRegion::Llc] {
+            assert!(samples.iter().any(|p| p.region == Some(region)));
+        }
+        let target = samples.last().unwrap();
+        assert_eq!(target.region, Some(MemoryRegion::Dram));
+        assert_eq!(target.working_set_bytes, dram_target(&geometry()));
+    }
+
+    #[test]
+    fn large_rings_bound_mandatory_hops_across_seven_windows() {
+        let lines = 64 * MIB / size_of::<CacheLineNode>();
+        let hops = minimum_window_hops(lines).next_multiple_of(HOP_BATCH) * WINDOWS;
+        assert!((lines..lines + WINDOWS * HOP_BATCH).contains(&hops));
+        for scale in [2, 4, 8, 32] {
+            assert_eq!(minimum_window_hops(scale * lines), minimum_window_hops(lines));
+        }
+    }
+
+    #[test]
+    fn feistel_round_trips_odd_widths_and_cycle_walked_domains() {
+        for count in [1, 2, 3, 127, 256, 257, 8192, 8193, 32_749, 32_768] {
+            let ring = RingPermutation::new(count, 7, 2);
+            for i in 0..count {
+                let permuted = ring.permute::<false>(i);
+                assert!(permuted < count);
+                assert_eq!(ring.permute::<true>(permuted), i);
+            }
+        }
+        let prefix = |seed, stream| {
+            let ring = RingPermutation::new(65_537, seed, stream);
+            (0..128).map(|i| ring.successor(i)).collect::<Vec<_>>()
+        };
+        assert_eq!(prefix(7, 2), prefix(7, 2));
+        assert_ne!(prefix(7, 2), prefix(8, 2));
+        assert_ne!(prefix(7, 2), prefix(7, 3));
+    }
+
+    #[test]
+    fn feistel_prefix_spans_pages_without_local_strides() {
+        for count in [32_768, 32_749, 2016 * 16, 1920 * 16] {
+            let ring = RingPermutation::new(count, 0x59414253, 2);
+            let mut visits = vec![0; count.div_ceil(64) as usize];
+            let mut index = 0;
+            let mut local = 0;
+            for _ in 0..8192 {
+                let next = ring.successor(index);
+                visits[(next / 64) as usize] += 1;
+                local += usize::from(index / 64 == next / 64);
+                index = next;
+            }
+            // About 16 hits per 4 KiB page. Reject clustering and page-local rings.
+            assert!(visits.iter().all(|&hits| (1..=40).contains(&hits)));
+            assert!(local < 82);
+        }
+    }
+
+    #[test]
+    fn only_feasible_large_dram_can_use_spare_worker_time() {
+        let worker = Some(Duration::from_secs(44));
+        for mib in [512, 1024, 1920, 2016, 2048] {
+            let cache = CacheGeometry {
+                llc_bytes: Some(mib * MIB as u64 / 4),
+                ..geometry()
+            };
+            let plan = latency_working_sets(&cache, MAX_ALLOCATION, Some(2 * MIB));
+            let extra = large_dram_allowance(&plan, worker);
+            assert_eq!(extra, Duration::from_millis(4 * mib));
+            assert_eq!(large_dram_allowance(&plan, Some(MEMORY_LIMIT)), Duration::ZERO);
+            let spare = Duration::from_millis(150);
+            assert_eq!(large_dram_allowance(&plan, Some(MEMORY_LIMIT + spare)), spare);
+            for budget in [32 * MIB, 512 * MIB - 4096] {
+                let capped = latency_working_sets(&cache, budget, None);
+                assert_eq!(large_dram_allowance(&capped, worker), Duration::ZERO);
+            }
+        }
+        assert_eq!(large_dram_allowance(&[(MAX_ALLOCATION, None)], worker), Duration::ZERO);
+        assert_eq!(large_dram_allowance(&[(384 * MIB, Some(MemoryRegion::Dram))], worker), Duration::ZERO);
+    }
+
+    #[test]
+    fn pmd_fault_limit_applies_per_page_and_respects_the_deadline() {
+        // Simulate 1024 PMDs without allocating 2 GiB. Each pair of clock
+        // reads represents a single fault, including a possible long tail.
+        let start = Instant::now();
+        let mut mapping = [0; 1024];
+        let deadline = start + Duration::from_secs(3);
+        let mut tick = 0;
+        assert!(!pmd_fault_stalled(&mut mapping, 1, deadline, || {
+            tick += 1;
+            start + Duration::from_millis(tick)
+        }));
+        assert_eq!(mapping, [1; 1024]);
+        mapping.fill(0);
+        let mut times = [0, 1, 2, 23].into_iter();
+        assert!(pmd_fault_stalled(&mut mapping, 1, deadline, || {
+            start + Duration::from_millis(times.next().unwrap())
+        }));
+        assert_eq!(&mapping[..3], &[1, 1, 0]);
+        mapping.fill(0);
+        assert!(!pmd_fault_stalled(&mut mapping, 1, deadline, || deadline));
+        assert_eq!(mapping, [0; 1024]);
+    }
+
+    #[test]
+    fn consecutive_slow_pmd_faults_reset_after_a_fast_page() {
+        let start = Instant::now();
+        let mut mapping = [0; 8];
+        let mut times = [0, 6, 6, 12, 12, 13, 13, 19, 19, 25, 25, 31].into_iter();
+        assert!(pmd_fault_stalled(&mut mapping, 1, start + LATENCY_LIMIT, || {
+            start + Duration::from_millis(times.next().unwrap())
+        }));
+        assert_eq!(mapping, [1, 1, 1, 1, 1, 1, 0, 0]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_stalled_fault_with_pages_remaining_withdraws_thp() {
+        let pmd = 2 * MIB;
+        let mut storage = pages::AnonymousPages::allocate(2 * pmd, Some(pmd)).unwrap();
+        if storage.advice.value() != Some(true) {
+            return; // No THP support on this kernel.
+        }
+        let start = Instant::now();
+        let deadline = start + LATENCY_LIMIT;
+        let mut times = [0, 1, 500, 501].into_iter();
+        prefault_dram(&mut storage, pmd, deadline, || {
+            start + Duration::from_millis(times.next().unwrap())
+        });
+        assert_eq!(storage.advice.value(), Some(true));
+        let mut times = [0, 21].into_iter();
+        prefault_dram(&mut storage, pmd, deadline, || {
+            start + Duration::from_millis(times.next().unwrap())
+        });
+        assert_eq!(
+            storage.advice,
+            yabs_core::metric::Metric::Unavailable(yabs_core::metric::UnavailReason::BudgetExceeded)
+        );
+        let nodes = ring_nodes(storage.as_mut_bytes(), 2 * pmd).unwrap();
+        assert_eq!(nodes.as_ptr() as usize % pmd, 0);
+        assert!(saturate_ring(nodes, 7, 2, deadline));
     }
 
     #[test]
@@ -627,6 +1074,7 @@ mod tests {
                     dram_target_bytes: dram_target(&cache),
                     pmd_alignment_bytes: Some(2 * MIB as u64),
                     bytes_per_bandwidth_array: array,
+                    bandwidth_cv_pct: None,
                     bandwidth_llc_bytes: Some(llc),
                     bandwidth_target_array_bytes: Some(target),
                     latency_cpu: Some(0),
@@ -698,17 +1146,21 @@ mod tests {
     }
 
     #[test]
-    fn sattolo_ring_visits_every_node_in_one_cycle() {
-        let mut nodes = vec![CacheLineNode::default(); 512];
-        assert!(saturate_ring(&mut nodes, 7, 2));
-        let mut visited = vec![false; nodes.len()];
-        let mut index = 0;
-        for _ in 0..nodes.len() {
-            assert!(!visited[index]);
-            visited[index] = true;
-            index = nodes[index].next as usize;
+    fn feistel_ring_visits_every_node_in_one_cycle() {
+        // Scale giant mappings by 1/1024, including CI's 1920 MiB endpoint.
+        for count in [1, 2, 3, 512, 8193, 32_749, 32_768, 1920 * 16, 2016 * 16] {
+            let mut nodes = vec![CacheLineNode::default(); count];
+            assert!(saturate_ring(&mut nodes, 7, 2, Instant::now() + LATENCY_LIMIT));
+            let mut visited = vec![false; count];
+            let mut index = 0;
+            for _ in 0..count {
+                assert!(!visited[index]);
+                visited[index] = true;
+                assert_eq!(nodes[index].next % 64, 0);
+                index = nodes[index].next as usize / 64;
+            }
+            assert_eq!(index, 0);
         }
-        assert_eq!(index, 0);
     }
 
     #[test]
@@ -780,6 +1232,7 @@ mod tests {
         assert!(result.seq_copy_gbps > 0.0);
         assert!(result.dram_lat_ns.is_none());
         let method = result.method.unwrap();
+        assert!(method.bandwidth_cv_pct.unwrap().iter().all(|cv| cv.is_finite() && *cv >= 0.0));
         assert_eq!(method.allocation_budget_bytes, 32 * MIB as u64);
         assert!(!method.latency.is_empty());
         assert!(method.bytes_per_bandwidth_array * 2 <= method.allocation_budget_bytes);

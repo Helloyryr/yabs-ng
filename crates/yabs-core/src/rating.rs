@@ -163,6 +163,9 @@ pub struct StabilityTelemetry {
     pub cpu_psi_basis: Option<CpuPsiBasis>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_cpu_psi_pct: Option<Metric<f64>>,
+    /// Guest CPU work during the quiet baseline, excluding steal and I/O wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_cpu_busy_pct: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub single_core_cpu_psi_pct: Option<Metric<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

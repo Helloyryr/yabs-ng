@@ -9,7 +9,7 @@ use yabs_core::metric::{Metric, UnavailReason};
 use yabs_core::rating::CpuPsiBasis;
 
 pub const SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
-const IDLE_PSI_WINDOW: Duration = Duration::from_millis(300);
+const IDLE_PSI_WINDOW: Duration = Duration::from_millis(200);
 const MIN_OBSERVER_WINDOW_MS: u64 = 200;
 
 pub struct SamplerConfig {
@@ -104,7 +104,7 @@ pub fn start_isolated_sampler(
                 samples.push(TelemetrySample {
                     elapsed_ms: now.duration_since(wall_start).as_millis() as u64,
                     interval_us: now.duration_since(prev_tick).as_micros() as u64,
-                    steal_pct: steal_pct(prev_steal, cur_steal),
+                    steal_pct: tick_pct(prev_steal, cur_steal),
                     cgroup_throttled_us: counter_delta(prev_thr, cur_thr),
                     psi_cpu_some_us: counter_delta(
                         pressure_total(prev_psi_cpu),
@@ -191,26 +191,52 @@ impl CpuPsiWindow {
     }
 }
 
-/// Measure CPU pressure during a full quiet window before benchmark workers start.
-pub fn sample_idle_cpu_psi(wait: impl FnOnce(Duration) -> bool) -> Metric<f64> {
+/// Consecutive quiet windows share endpoints. No extra wait for /proc/stat.
+pub fn sample_idle_cpu(mut wait: impl FnMut(Duration) -> bool) -> (Metric<f64>, Option<f64>) {
     let mut reader = HotReaders::open(None, &[]);
-    quiet_pressure_pct(|| reader.sample_cpu_pressure(), |duration| {
-        let started = Instant::now();
-        wait(duration).then(|| started.elapsed())
-    })
+    let started = Instant::now();
+    quiet_baseline(
+        || (pressure_total(reader.sample_cpu_pressure()), reader.sample_busy_ticks()),
+        |duration| {
+            if started.elapsed() + duration > Duration::from_millis(750) {
+                return None;
+            }
+            let before = Instant::now();
+            wait(duration).then(|| before.elapsed())
+        },
+    )
 }
 
-fn quiet_pressure_pct(
-    mut read: impl FnMut() -> Metric<CpuPressure>,
-    wait: impl FnOnce(Duration) -> Option<Duration>,
-) -> Metric<f64> {
-    let first = pressure_total(read());
-    first.and_then(|_| {
+fn median3(values: [Metric<f64>; 3]) -> Metric<f64> {
+    let mut measured = [0.0; 3];
+    for (dst, metric) in measured.iter_mut().zip(values) {
+        let Metric::Measured(value) = metric else { return metric };
+        *dst = value;
+    }
+    measured.sort_by(f64::total_cmp);
+    Metric::Measured(measured[1])
+}
+
+fn quiet_baseline(
+    mut read: impl FnMut() -> (Metric<u64>, Metric<(u64, u64)>),
+    mut wait: impl FnMut(Duration) -> Option<Duration>,
+) -> (Metric<f64>, Option<f64>) {
+    let (mut pressure, mut ticks) = read();
+    if pressure.value().is_none() && ticks.value().is_none() {
+        return (pressure.map(|_| 0.0), None);
+    }
+    let mut psi = [Metric::default(); 3];
+    let mut busy = [Metric::default(); 3];
+    for i in 0..3 {
         let Some(elapsed) = wait(IDLE_PSI_WINDOW).filter(|&elapsed| elapsed >= IDLE_PSI_WINDOW) else {
-            return Metric::Unavailable(UnavailReason::InsufficientSamples);
+            return (Metric::Unavailable(UnavailReason::InsufficientSamples), None);
         };
-        window_pressure_pct(first, pressure_total(read()), elapsed)
-    })
+        let (next_pressure, next_ticks) = read();
+        psi[i] = window_pressure_pct(pressure, next_pressure, elapsed);
+        busy[i] = tick_pct(ticks, next_ticks);
+        (pressure, ticks) = (next_pressure, next_ticks);
+    }
+    (median3(psi), median3(busy).value())
 }
 
 fn pressure_pct(
@@ -250,18 +276,18 @@ fn counter_delta(prev: Metric<u64>, cur: Metric<u64>) -> Metric<u64> {
     cur.and_then(|cur| prev.and_then(|prev| checked_delta(prev, cur)))
 }
 
-fn steal_pct(prev: Metric<(u64, u64)>, cur: Metric<(u64, u64)>) -> Metric<f64> {
-    cur.and_then(|(cur_total, cur_steal)| {
-        prev.and_then(|(prev_total, prev_steal)| {
+fn tick_pct(prev: Metric<(u64, u64)>, cur: Metric<(u64, u64)>) -> Metric<f64> {
+    cur.and_then(|(cur_total, cur_active)| {
+        prev.and_then(|(prev_total, prev_active)| {
             checked_delta(prev_total, cur_total).and_then(|total| {
                 if total == 0 {
                     return Metric::Unavailable(UnavailReason::InvalidData);
                 }
-                checked_delta(prev_steal, cur_steal).and_then(|steal| {
-                    if steal > total {
+                checked_delta(prev_active, cur_active).and_then(|active| {
+                    if active > total {
                         return Metric::Unavailable(UnavailReason::InvalidData);
                     }
-                    Metric::Measured(steal as f64 / total as f64 * 100.0)
+                    Metric::Measured(active as f64 / total as f64 * 100.0)
                 })
             })
         })
@@ -329,18 +355,44 @@ mod window_tests {
 
     #[test]
     fn idle_psi_excludes_preflight_stalls_and_rejects_an_interrupted_window() {
-        let reading = |total_us| Metric::Measured(CpuPressure { total_us, avg10: Some(85.1) });
+        let reading = |total_us| {
+            let psi = pressure_total(Metric::Measured(CpuPressure { total_us, avg10: Some(85.1) }));
+            (psi, Metric::default())
+        };
         // The first read already includes 73 ms of stall during an 86 ms preflight.
-        let mut samples = [reading(Some(73_186)), reading(Some(80_086))].into_iter();
-        let measured = quiet_pressure_pct(|| samples.next().unwrap(), |duration| {
-            assert_eq!(duration, Duration::from_millis(300));
+        let mut samples = [73_186, 77_786, 82_386, 86_986].into_iter();
+        let (measured, _) = quiet_baseline(|| reading(samples.next()), |duration| {
+            assert_eq!(duration, Duration::from_millis(200));
             Some(duration)
         });
         assert!((measured.value().unwrap() - 2.3).abs() < 1e-9);
-        assert_eq!(quiet_pressure_pct(|| reading(Some(73_186)), |_| Some(Duration::from_millis(86))),
+        assert_eq!(quiet_baseline(|| reading(Some(73_186)), |_| Some(Duration::from_millis(86))).0,
             Metric::Unavailable(UnavailReason::InsufficientSamples));
-        assert_eq!(quiet_pressure_pct(|| reading(None), |_| panic!("avg10 is not an idle sample")),
+        assert_eq!(quiet_baseline(|| reading(None), |_| panic!("avg10 is not an idle sample")).0,
             Metric::Unavailable(UnavailReason::KernelUnexposed));
+    }
+
+    #[test]
+    fn quiet_medians_reject_a_wakeup_but_keep_sustained_guest_work() {
+        let sample = |stalls: [u64; 4], busy: [u64; 4]| {
+            let mut counters = stalls.into_iter().zip(busy).enumerate();
+            let mut elapsed = Duration::ZERO;
+            let result = quiet_baseline(|| {
+                let (i, (stall, ticks)) = counters.next().unwrap();
+                (Metric::Measured(stall), Metric::Measured((100 * i as u64, ticks)))
+            }, |duration| {
+                elapsed += duration;
+                Some(duration)
+            });
+            assert_eq!(elapsed, Duration::from_millis(600));
+            result
+        };
+        assert_eq!(sample([0, 0, 180_000, 182_000], [0, 1, 91, 91]),
+                   (Metric::Measured(1.0), Some(1.0)));
+        assert_eq!(sample([0, 68_000, 68_000, 136_000], [0, 70, 70, 150]),
+                   (Metric::Measured(34.0), Some(70.0)));
+        assert_eq!(sample([0, 68_000, 68_000, 136_000], [0, 1, 0, 0]),
+                   (Metric::Measured(34.0), None));
     }
 
     #[test]

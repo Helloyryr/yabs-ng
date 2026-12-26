@@ -24,6 +24,7 @@ pub struct RatingContext<'a> {
     pub native_v2: bool,
     pub single_score: f64,
     pub cpu_max_cv_pct: Option<f64>,
+    pub cpu_confidence: Option<yabs_core::bench_model::Confidence>,
     pub cpu_observation_window: Option<CpuObservationWindow>,
     pub unoptimized_cpu: bool,
     pub multi_core_capped: bool,
@@ -93,17 +94,17 @@ impl RatingContext<'_> {
     fn local_load(&self) -> bool {
         let tel = self.telemetry;
         let high_load = self.load_per_core.is_some_and(|load| load >= 0.5);
-        // The one-minute average can outlive the workload that caused it.
-        let busy = match tel.idle_cpu_psi_pct.and_then(Metric::value) {
-            None => high_load,
-            Some(idle) => {
-                let pressure = idle >= 2.0
-                    || tel.single_core_cpu_psi_pct.and_then(Metric::value).is_some_and(|v| v >= 5.0)
-                    || tel.multi_core_cpu_psi_pct.and_then(Metric::value).is_some_and(|v| v >= 5.0);
-                idle >= 10.0 || (high_load && pressure)
-            }
-        };
-        busy && tel.avg_steal_pct.value().is_some_and(|steal| steal < 3.0)
+        // PSI measures queueing, not who caused it. Load can also outlive
+        // the job that caused it, so require current pressure when available.
+        let guest_busy = tel.idle_cpu_busy_pct.is_some_and(|v| v >= 20.0);
+        let pressure = tel.idle_cpu_psi_pct.and_then(Metric::value).map_or(high_load, |idle| {
+            idle >= 2.0
+                || tel.single_core_cpu_psi_pct.and_then(Metric::value).is_some_and(|v| v >= 5.0)
+                || (tel.self_induced_cpu_psi != Some(true)
+                    && tel.multi_core_cpu_psi_pct.and_then(Metric::value).is_some_and(|v| v >= 5.0))
+        });
+        (high_load || guest_busy) && pressure
+            && tel.avg_steal_pct.value().is_some_and(|steal| steal < 3.0)
             && tel.cgroup_throttled_pct.value().is_none_or(|pct| pct < 2.0)
     }
 }

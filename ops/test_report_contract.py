@@ -14,6 +14,27 @@ class WriterContractTest(unittest.TestCase):
         self.schema = read_json(ROOT / "schema/yabs-report-1.schema.json")
         self.report = read_json(ROOT / "schema/fixtures/macos-arm64.json")
 
+    def test_optional_idle_busy_and_bandwidth_cv_are_bounded_and_declared(self):
+        validator = Draft7Validator(self.schema)
+        validator.validate(self.report)
+        stability = self.report["stability"]
+        memory = self.report["memory"]["method"]
+        stability["idle_cpu_busy_pct"] = 0.0
+        memory["bandwidth_cv_pct"] = [0.0, 11.5, 120.0]
+        validator.validate(self.report)
+        check_declared_fields(self.report, self.schema)
+        for parent, key, invalid in [
+            (stability, "idle_cpu_busy_pct", -1),
+            (stability, "idle_cpu_busy_pct", 101),
+            (memory, "bandwidth_cv_pct", [1.0, 2.0]),
+            (memory, "bandwidth_cv_pct", [1.0, 2.0, -0.1]),
+        ]:
+            with self.subTest(key=key, invalid=invalid):
+                original = parent[key]
+                parent[key] = invalid
+                self.assertFalse(validator.is_valid(self.report))
+                parent[key] = original
+
     def test_parity_observations_are_optional_and_declared(self):
         report = read_json(ROOT / "crates/yabs-core/tests/compat_fixtures/v092-http-no-iperf.json")
         validator = Draft7Validator(self.schema)
