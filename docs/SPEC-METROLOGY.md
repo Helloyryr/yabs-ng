@@ -145,8 +145,16 @@ arrays for Copy. Report the median and population CV across complete
 rounds, requiring at least three if time runs out. The bandwidth target
 sizes both arrays for the active cache domains. A working set within 5% of
 that target supports cache bypass when affinity is verified and pointer chase
-measured at least twice the local LLC. Pointer chase uses a seeded dependent
-Sattolo cycle on 64-byte nodes. A scoped worker pins to one allowed
+measured at least twice the local LLC.
+
+Pointer chase uses one cycle of 64-byte nodes. A seeded four-round
+Feistel permutation relabels the positions of a sequential cycle.
+For each physical node, invert the permutation to find its position,
+advance one position with wraparound, and permute back to the next node.
+Both directions use cycle walking for non-power-of-two node counts.
+This builds the ring in one sequential write pass without a shuffle
+buffer. Timed loads follow the resulting random byte offsets.
+A scoped worker pins to one allowed
 CPU where supported. Measure a feasible DRAM target first, followed by
 the smallest working set, the first LLC point and the 128 KiB reference.
 Sort completed samples by size before comparing adjacent tiers.
@@ -160,17 +168,24 @@ traversal includes translation costs, including nested paging on VMs.
 Report the median and observed min and max without imposing a cache
 hierarchy. When time is short, reduce the window duration while retaining
 the minimum hop count. Skip points that cannot complete all seven
-windows within the shared latency budget (up to 2.4 s).
-The combined memory safety deadline is 5.5 s or the shorter worker budget.
+windows within the shared latency budget.
+
+The default latency and combined memory limits are 2.4 s and 5.5 s.
+For a feasible, aligned DRAM point of at least 512 MiB, add 4 ms per
+MiB to both limits, capped at the worker's remaining time beyond 5.5 s.
+This leaves the bandwidth reserve intact. Shorter worker deadlines
+always take precedence.
 The DRAM target is max(64 MiB, 4 × local LLC). A measurement receives the DRAM label only
 with known cache coverage and a large enough working set.
 
 Linux requests THP for eligible mappings. The common PMD size is 2 MiB. Use the
 size exposed by the running kernel and align both mapping and eligible
 working-set length to it. For DRAM, write one byte per PMD before building
-the ring. If this takes more than 400 ms, try to withdraw huge-page advice
-for the mapping. Report BudgetExceeded for the advice if withdrawal
-succeeds. Record observed PMD backing before and after measurement
+the ring. If one write takes over 20 ms or three consecutive writes each
+take over 5 ms, try to withdraw huge-page advice for the remaining faults.
+Scale these thresholds in proportion to PMD sizes above 2 MiB.
+Report BudgetExceeded for the advice if withdrawal succeeds.
+Record observed PMD backing before and after measurement
 independently from the allocation advice. Darwin uses its measured cache
 geometry and reports Linux THP probes as unsupported.
 

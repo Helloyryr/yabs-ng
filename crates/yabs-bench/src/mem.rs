@@ -143,34 +143,80 @@ fn latency_working_sets(
     work
 }
 
+// Four alternating Feistel rounds on the smallest power-of-two domain.
+// Unequal halves allow odd bit widths (2 GiB has 2^25 cache lines).
+struct RingPermutation {
+    count: u32,
+    low_bits: u32,
+    low_mask: u32,
+    high_mask: u32,
+    keys: [u32; 4],
+}
+
+impl RingPermutation {
+    fn new(count: u32, seed: u64, stream_id: u64) -> Self {
+        let bits = u32::BITS - (count - 1).leading_zeros();
+        let low_bits = bits.div_ceil(2);
+        let mut rng = ChaCha8Rng::new(seed, stream_id);
+        Self {
+            count,
+            low_bits,
+            low_mask: (1 << low_bits) - 1,
+            high_mask: (1 << (bits - low_bits)) - 1,
+            keys: std::array::from_fn(|_| rng.next_u64() as u32),
+        }
+    }
+
+    #[inline]
+    fn round(value: u32, key: u32) -> u32 {
+        let x = (value ^ key).wrapping_mul(0x7feb_352d);
+        (x ^ (x >> 15)).wrapping_mul(0x846c_a68b) >> 16
+    }
+
+    #[inline]
+    fn permute<const INVERSE: bool>(&self, mut index: u32) -> u32 {
+        // Each XOR updates one half using only the other, so undo the
+        // rounds in reverse order. Cycle-walk both ways to restrict to N.
+        loop {
+            let mut hi = index >> self.low_bits;
+            let mut lo = index & self.low_mask;
+            let [a, b, c, d] = self.keys;
+            if INVERSE {
+                lo ^= Self::round(hi, d) & self.low_mask;
+                hi ^= Self::round(lo, c) & self.high_mask;
+                lo ^= Self::round(hi, b) & self.low_mask;
+                hi ^= Self::round(lo, a) & self.high_mask;
+            } else {
+                hi ^= Self::round(lo, a) & self.high_mask;
+                lo ^= Self::round(hi, b) & self.low_mask;
+                hi ^= Self::round(lo, c) & self.high_mask;
+                lo ^= Self::round(hi, d) & self.low_mask;
+            }
+            index = (hi << self.low_bits) | lo;
+            if index < self.count {
+                return index;
+            }
+        }
+    }
+
+    #[inline]
+    fn successor(&self, index: u32) -> u32 {
+        // Relabel the single cycle 0 -> 1 -> ... -> N-1 -> 0 by perm.
+        let next = self.permute::<true>(index) + 1;
+        self.permute::<false>(if next == self.count { 0 } else { next })
+    }
+}
+
 fn saturate_ring(nodes: &mut [CacheLineNode], seed: u64, stream_id: u64, end: Instant) -> bool {
-    let mut rng = ChaCha8Rng::new(seed, stream_id);
-    let count = nodes.len();
-    // Shuffle packed offsets in the mapping itself. This gives the same
-    // seeded Sattolo cycle with 1/8 the random-write footprint and no extra
-    // allocation. Expand backwards so unread offsets are never overwritten.
-    // SAFETY: CacheLineNode is eight aligned u64s with no implicit padding.
-    let (_, words, _) = unsafe { nodes.align_to_mut::<u64>() };
-    for (i, offset) in words[..count].iter_mut().enumerate() {
-        if i % 4096 == 0 && (is_aborted() || Instant::now() >= end) {
-            return false;
-        }
-        // Store byte offsets so a dependent load needs no 64x index scaling.
-        *offset = (i * size_of::<CacheLineNode>()) as u64;
+    if nodes.is_empty() {
+        return false;
     }
-    for i in (1..count).rev() {
-        if i % 4096 == 0 && (is_aborted() || Instant::now() >= end) {
+    let ring = RingPermutation::new(nodes.len() as u32, seed, stream_id);
+    for (i, node) in nodes.iter_mut().enumerate() {
+        if i % HOP_BATCH == 0 && (is_aborted() || Instant::now() >= end) {
             return false;
         }
-        let j = (rng.next_u64() % i as u64) as usize;
-        words.swap(i, j);
-    }
-    const STRIDE: usize = size_of::<CacheLineNode>() / size_of::<u64>();
-    for i in (0..count).rev() {
-        if i % 4096 == 0 && (is_aborted() || Instant::now() >= end) {
-            return false;
-        }
-        words[i * STRIDE] = words[i];
+        node.next = u64::from(ring.successor(i as u32)) * size_of::<CacheLineNode>() as u64;
     }
     true
 }
@@ -218,30 +264,54 @@ fn minimum_window_hops(nodes: usize) -> usize {
     nodes.min(max_cycle).div_ceil(WINDOWS).max(MIN_WINDOW_HOPS)
 }
 
-#[cfg(target_os = "linux")]
-fn prefault_dram(storage: &mut pages::AnonymousPages, pmd: usize, end: Instant) {
-    // MADV_HUGEPAGE can trigger synchronous compaction on every first
-    // write. Stop requesting huge pages if those faults alone run long.
-    // Keep the aligned mapping, and still measure its actual PMD backing.
-    let mapping = storage.as_mut_bytes();
+#[cfg(any(target_os = "linux", test))]
+fn pmd_fault_stalled(
+    mapping: &mut [u8],
+    pmd: usize,
+    deadline: Instant,
+    mut now: impl FnMut() -> Instant,
+) -> bool {
+    // Normal first-touch time grows with the mapping. Check individual
+    // faults for synchronous compaction, not cumulative allocation time.
+    let scale = pmd.div_ceil(2 * MIB) as u32;
+    let mut slow_faults = 0;
     for offset in (0..mapping.len()).step_by(pmd) {
-        if is_aborted() {
-            return;
+        let start = now();
+        if is_aborted() || start >= deadline {
+            return false;
         }
-        if Instant::now() >= end {
-            // SAFETY: the entire page-aligned mapping is exclusively owned.
-            let rc = unsafe {
-                libc::madvise(mapping.as_mut_ptr().cast(), mapping.len(), libc::MADV_NOHUGEPAGE)
-            };
-            if rc == 0 {
-                storage.advice = yabs_core::metric::Metric::Unavailable(
-                    yabs_core::metric::UnavailReason::BudgetExceeded,
-                );
-            }
-            return;
-        }
-        // The shuffle overwrites each of these bytes before the chase.
         *black_box(&mut mapping[offset]) = 1;
+        let elapsed = now().duration_since(start);
+        if elapsed > Duration::from_millis(5) * scale {
+            slow_faults += 1;
+        } else {
+            slow_faults = 0;
+        }
+        if elapsed > Duration::from_millis(20) * scale || slow_faults == 3 {
+            return offset + pmd < mapping.len();
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn prefault_dram(
+    storage: &mut pages::AnonymousPages,
+    pmd: usize,
+    deadline: Instant,
+    now: impl FnMut() -> Instant,
+) {
+    let mapping = storage.as_mut_bytes();
+    if pmd_fault_stalled(mapping, pmd, deadline, now) {
+        // SAFETY: the entire page-aligned mapping is exclusively owned.
+        let rc = unsafe {
+            libc::madvise(mapping.as_mut_ptr().cast(), mapping.len(), libc::MADV_NOHUGEPAGE)
+        };
+        if rc == 0 {
+            storage.advice = yabs_core::metric::Metric::Unavailable(
+                yabs_core::metric::UnavailReason::BudgetExceeded,
+            );
+        }
     }
 }
 
@@ -258,8 +328,7 @@ fn measure_latency(
     let mut storage = pages::AnonymousPages::allocate(bytes, pmd_size).ok()?;
     #[cfg(target_os = "linux")]
     if let (Some(MemoryRegion::Dram), Some(true), Some(pmd)) = (region, storage.advice.value(), pmd_size) {
-        let fault_deadline = deadline.min(Instant::now() + LATENCY_LIMIT / 6);
-        prefault_dram(&mut storage, pmd, fault_deadline);
+        prefault_dram(&mut storage, pmd, deadline, Instant::now);
     }
     if !saturate_ring(
         ring_nodes(storage.as_mut_bytes(), bytes)?,
@@ -550,6 +619,21 @@ fn measure_bandwidth(
     })
 }
 
+fn large_dram_allowance(
+    plan: &[(usize, Option<MemoryRegion>)],
+    worker_left: Option<Duration>,
+) -> Duration {
+    // Allow 4 ms/MiB for first touch and streaming initialization only when
+    // the planned endpoint is real DRAM. Keep the original bandwidth reserve.
+    match plan.last() {
+        Some(&(bytes, Some(MemoryRegion::Dram))) if bytes >= 512 * MIB => {
+            let extra = Duration::from_millis(4 * (bytes / MIB) as u64);
+            worker_left.map_or(extra, |left| extra.min(left.saturating_sub(MEMORY_LIMIT)))
+        }
+        _ => Duration::ZERO,
+    }
+}
+
 pub fn run_memory_benchmark(cfg: &MemBenchConfig<'_>) -> MemoryBenchResult {
     run_memory_with_updates(cfg, |_| {})
 }
@@ -577,7 +661,7 @@ pub fn run_memory_with_updates(
     let bandwidth_target = bandwidth_cache.as_ref().map(|plan| plan.target_array_bytes);
     let array_bytes = bandwidth_array_bytes(budget, threads, page, bandwidth_target);
     let mut result = MemoryBenchResult {
-        engine: "native-stream-chase (64B Sattolo)".into(),
+        engine: "native-stream-chase (64B Feistel)".into(),
         ..Default::default()
     };
     if array_bytes / threads < MIN_WORKING_SET {
@@ -588,9 +672,8 @@ pub fn run_memory_with_updates(
     }
 
     let started = Instant::now();
-    let budget_left = crate::cmd::worker_time_remaining().unwrap_or(MEMORY_LIMIT).min(MEMORY_LIMIT);
-    let deadline = started + budget_left;
-    let latency_deadline = started + LATENCY_LIMIT.min(budget_left / 2);
+    let worker_left = crate::cmd::worker_time_remaining();
+    let budget_left = worker_left.unwrap_or(MEMORY_LIMIT).min(MEMORY_LIMIT);
     // Pin only the scoped chase thread. Joining it leaves caller affinity intact.
     let requested_cpu = bandwidth_cpus.first().copied();
     let latency = thread::scope(|scope| {
@@ -602,18 +685,21 @@ pub fn run_memory_with_updates(
                 _ => None,
             });
             let geometry = cache::latency_cache_geometry(cache_cpu);
-            let measurements = sample_latency_points(
-                latency_working_sets(&geometry, budget, pmd_size),
-                |bytes, region| measure_latency(bytes, region, cfg.seed, pmd_size, latency_deadline),
-            );
-            (cpu, geometry, measurements)
+            let plan = latency_working_sets(&geometry, budget, pmd_size);
+            let extra = large_dram_allowance(&plan, worker_left);
+            let latency_deadline = started + LATENCY_LIMIT.min(budget_left / 2) + extra;
+            let measurements = sample_latency_points(plan, |bytes, region| {
+                measure_latency(bytes, region, cfg.seed, pmd_size, latency_deadline)
+            });
+            (cpu, geometry, measurements, extra)
         })?;
         worker
             .join()
             .map_err(|_| std::io::Error::other("memory latency worker stopped"))
     });
 
-    let (latency_cpu, cache, mut latency) = latency.unwrap_or_default();
+    let (latency_cpu, cache, mut latency, extra) = latency.unwrap_or_default();
+    let deadline = started + budget_left + extra;
     mark_latency_transitions(&mut latency);
     let mut method = MemoryMethod {
         available_memory_bytes: cfg.avail_mem_bytes,
@@ -795,42 +881,127 @@ mod tests {
     }
 
     #[test]
-    fn packed_shuffle_preserves_seeded_offsets_and_cross_page_sampling() {
-        let mut nodes = vec![CacheLineNode::default(); MIB / 64];
-        assert!(saturate_ring(&mut nodes, 7, 2, Instant::now() + LATENCY_LIMIT));
-        let mut expected: Vec<_> = (0..MIB as u64).step_by(64).collect();
-        let mut rng = ChaCha8Rng::new(7, 2);
-        for i in (1..expected.len()).rev() {
-            expected.swap(i, (rng.next_u64() % i as u64) as usize);
+    fn feistel_round_trips_odd_widths_and_cycle_walked_domains() {
+        for count in [1, 2, 3, 127, 256, 257, 8192, 8193, 32_749, 32_768] {
+            let ring = RingPermutation::new(count, 7, 2);
+            for i in 0..count {
+                let permuted = ring.permute::<false>(i);
+                assert!(permuted < count);
+                assert_eq!(ring.permute::<true>(permuted), i);
+            }
         }
-        assert!(nodes.iter().map(|node| node.next).eq(expected));
+        let prefix = |seed, stream| {
+            let ring = RingPermutation::new(65_537, seed, stream);
+            (0..128).map(|i| ring.successor(i)).collect::<Vec<_>>()
+        };
+        assert_eq!(prefix(7, 2), prefix(7, 2));
+        assert_ne!(prefix(7, 2), prefix(8, 2));
+        assert_ne!(prefix(7, 2), prefix(7, 3));
+    }
 
-        // Even a short prefix must span the mapping, not just the packed area.
-        let mut pages = [false; MIB / 4096];
-        let mut offset = 0;
-        for _ in 0..HOP_BATCH {
-            pages[offset / 4096] = true;
-            offset = nodes[offset / 64].next as usize;
+    #[test]
+    fn feistel_prefix_spans_pages_without_local_strides() {
+        for count in [32_768, 32_749, 2016 * 16, 1920 * 16] {
+            let ring = RingPermutation::new(count, 0x59414253, 2);
+            let mut visits = vec![0; count.div_ceil(64) as usize];
+            let mut index = 0;
+            let mut local = 0;
+            for _ in 0..8192 {
+                let next = ring.successor(index);
+                visits[(next / 64) as usize] += 1;
+                local += usize::from(index / 64 == next / 64);
+                index = next;
+            }
+            // About 16 hits per 4 KiB page. Reject clustering and page-local rings.
+            assert!(visits.iter().all(|&hits| (1..=40).contains(&hits)));
+            assert!(local < 82);
         }
-        assert!(pages.into_iter().all(|visited| visited));
+    }
+
+    #[test]
+    fn only_feasible_large_dram_can_use_spare_worker_time() {
+        let worker = Some(Duration::from_secs(44));
+        for mib in [512, 1024, 1920, 2016, 2048] {
+            let cache = CacheGeometry {
+                llc_bytes: Some(mib * MIB as u64 / 4),
+                ..geometry()
+            };
+            let plan = latency_working_sets(&cache, MAX_ALLOCATION, Some(2 * MIB));
+            let extra = large_dram_allowance(&plan, worker);
+            assert_eq!(extra, Duration::from_millis(4 * mib));
+            assert_eq!(large_dram_allowance(&plan, Some(MEMORY_LIMIT)), Duration::ZERO);
+            let spare = Duration::from_millis(150);
+            assert_eq!(large_dram_allowance(&plan, Some(MEMORY_LIMIT + spare)), spare);
+            for budget in [32 * MIB, 512 * MIB - 4096] {
+                let capped = latency_working_sets(&cache, budget, None);
+                assert_eq!(large_dram_allowance(&capped, worker), Duration::ZERO);
+            }
+        }
+        assert_eq!(large_dram_allowance(&[(MAX_ALLOCATION, None)], worker), Duration::ZERO);
+        assert_eq!(large_dram_allowance(&[(384 * MIB, Some(MemoryRegion::Dram))], worker), Duration::ZERO);
+    }
+
+    #[test]
+    fn pmd_fault_limit_applies_per_page_and_respects_the_deadline() {
+        // Simulate 1024 PMDs without allocating 2 GiB. Each pair of clock
+        // reads represents a single fault, including a possible long tail.
+        let start = Instant::now();
+        let mut mapping = [0; 1024];
+        let deadline = start + Duration::from_secs(3);
+        let mut tick = 0;
+        assert!(!pmd_fault_stalled(&mut mapping, 1, deadline, || {
+            tick += 1;
+            start + Duration::from_millis(tick)
+        }));
+        assert_eq!(mapping, [1; 1024]);
+        mapping.fill(0);
+        let mut times = [0, 1, 2, 23].into_iter();
+        assert!(pmd_fault_stalled(&mut mapping, 1, deadline, || {
+            start + Duration::from_millis(times.next().unwrap())
+        }));
+        assert_eq!(&mapping[..3], &[1, 1, 0]);
+        mapping.fill(0);
+        assert!(!pmd_fault_stalled(&mut mapping, 1, deadline, || deadline));
+        assert_eq!(mapping, [0; 1024]);
+    }
+
+    #[test]
+    fn consecutive_slow_pmd_faults_reset_after_a_fast_page() {
+        let start = Instant::now();
+        let mut mapping = [0; 8];
+        let mut times = [0, 6, 6, 12, 12, 13, 13, 19, 19, 25, 25, 31].into_iter();
+        assert!(pmd_fault_stalled(&mut mapping, 1, start + LATENCY_LIMIT, || {
+            start + Duration::from_millis(times.next().unwrap())
+        }));
+        assert_eq!(mapping, [1, 1, 1, 1, 1, 1, 0, 0]);
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn exhausted_huge_page_budget_keeps_the_aligned_ring_usable() {
+    fn only_a_stalled_fault_with_pages_remaining_withdraws_thp() {
         let pmd = 2 * MIB;
-        let mut storage = pages::AnonymousPages::allocate(pmd, Some(pmd)).unwrap();
+        let mut storage = pages::AnonymousPages::allocate(2 * pmd, Some(pmd)).unwrap();
         if storage.advice.value() != Some(true) {
             return; // No THP support on this kernel.
         }
-        prefault_dram(&mut storage, pmd, Instant::now());
+        let start = Instant::now();
+        let deadline = start + LATENCY_LIMIT;
+        let mut times = [0, 1, 500, 501].into_iter();
+        prefault_dram(&mut storage, pmd, deadline, || {
+            start + Duration::from_millis(times.next().unwrap())
+        });
+        assert_eq!(storage.advice.value(), Some(true));
+        let mut times = [0, 21].into_iter();
+        prefault_dram(&mut storage, pmd, deadline, || {
+            start + Duration::from_millis(times.next().unwrap())
+        });
         assert_eq!(
             storage.advice,
             yabs_core::metric::Metric::Unavailable(yabs_core::metric::UnavailReason::BudgetExceeded)
         );
-        let nodes = ring_nodes(storage.as_mut_bytes(), pmd).unwrap();
+        let nodes = ring_nodes(storage.as_mut_bytes(), 2 * pmd).unwrap();
         assert_eq!(nodes.as_ptr() as usize % pmd, 0);
-        assert!(saturate_ring(nodes, 7, 2, Instant::now() + LATENCY_LIMIT));
+        assert!(saturate_ring(nodes, 7, 2, deadline));
     }
 
     #[test]
@@ -975,18 +1146,21 @@ mod tests {
     }
 
     #[test]
-    fn sattolo_ring_visits_every_node_in_one_cycle() {
-        let mut nodes = vec![CacheLineNode::default(); 512];
-        assert!(saturate_ring(&mut nodes, 7, 2, Instant::now() + LATENCY_LIMIT));
-        let mut visited = vec![false; nodes.len()];
-        let mut index = 0;
-        for _ in 0..nodes.len() {
-            assert!(!visited[index]);
-            visited[index] = true;
-            assert_eq!(nodes[index].next % 64, 0);
-            index = nodes[index].next as usize / 64;
+    fn feistel_ring_visits_every_node_in_one_cycle() {
+        // Scale giant mappings by 1/1024, including CI's 1920 MiB endpoint.
+        for count in [1, 2, 3, 512, 8193, 32_749, 32_768, 1920 * 16, 2016 * 16] {
+            let mut nodes = vec![CacheLineNode::default(); count];
+            assert!(saturate_ring(&mut nodes, 7, 2, Instant::now() + LATENCY_LIMIT));
+            let mut visited = vec![false; count];
+            let mut index = 0;
+            for _ in 0..count {
+                assert!(!visited[index]);
+                visited[index] = true;
+                assert_eq!(nodes[index].next % 64, 0);
+                index = nodes[index].next as usize / 64;
+            }
+            assert_eq!(index, 0);
         }
-        assert_eq!(index, 0);
     }
 
     #[test]
