@@ -1,5 +1,10 @@
 # 更新日志
 
+## v0.15.1
+
+- 修复抢占型 KVM 上 `prefault_dram` 误撤回透明大页（THP）请求的问题。Linux 改用线程 CPU 时间（`CLOCK_THREAD_CPUTIME_ID`）判断单页首触卡顿，并按工作集大小设置独立的累计墙钟预算，避免宿主机短暂抢占导致后续映射从 2 MiB 大页退化为 4 KiB 小页、DRAM 延迟虚高。
+- 当 Read、Write、Copy 实测的 `bandwidth_cv_pct` 最大值达到 20% 或以上时，Simple 和 Audit 视图的 Verdict 备注会显示该值，并提示测试期间可能存在宿主机资源争抢。此提示不影响 MEM 评级和健康状态。
+
 ## v0.15.0
 
 报告沿用 Schema 1.4.0，套件修订号保持为 11。Native Index v3 的内核、权重和 `REF_OPS_V3` 标定值保持不变。
